@@ -46,6 +46,7 @@ plot = [
 convert = "ceptr.ceptr:main"
 qssa = "ceptr.qssa:main"
 check-mechanisms = "ceptr.check_mechanisms:main"
+planck-mean = "ceptr.planck_mean:main"
 
 [dependency-groups]
 # Only ruff, so that CI can lint without installing CEPTR
