@@ -278,7 +278,12 @@ class Converter:
             )
             cck.cksyme_str(cpp, self.mechanism, self.species_info)
             cck.cksyms_str(cpp, self.mechanism, self.species_info)
-            csp.sparsity(cpp, self.species_info)
+            csp.sparsity(
+                cpp,
+                self.species_info,
+                precond_available=self.jacobian
+                and self.species_info.n_qssa_species == 0,
+            )
             if self.interface is not None:
                 cck.ckinu(
                     cpp,
@@ -459,7 +464,7 @@ class Converter:
                     self.reaction_info,
                     jacobian=self.jacobian,
                     precond=True,
-                    syms=self.syms,
+                    csr=True,
                 )
                 cj.dproduction_rate(
                     hdr,
@@ -513,6 +518,7 @@ class Converter:
                     self.reaction_info,
                     jacobian=self.jacobian,
                     precond=True,
+                    csr=True,
                 )
                 cj.dproduction_rate(
                     hdr,
