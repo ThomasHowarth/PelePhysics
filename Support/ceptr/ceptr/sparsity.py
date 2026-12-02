@@ -3,9 +3,21 @@
 import ceptr.writer as cw
 
 
-def sparsity(fstream, species_info):
-    """Write sparsity pattern of Jacobian."""
+def sparsity(fstream, species_info, precond_available=True):
+    """Write sparsity pattern of Jacobian.
+
+    Without precond_available (QSS mechanisms, or -nj), the simplified
+    functions abort: aJacobian_precond_csr does too.
+    """
     n_species = species_info.n_species
+
+    def precond_guard():
+        if not precond_available:
+            cw.writer(
+                fstream,
+                'amrex::Abort("This mechanism has no preconditioner Jacobian:'
+                ' re-build it in ceptr without -nj (and without QSS species)");',
+            )
 
     cw.writer(fstream)
     cw.writer(
@@ -107,55 +119,18 @@ def sparsity(fstream, species_info):
     cw.writer(
         fstream,
         cw.comment(
-            "compute the sparsity pattern of the simplified (for"
-            " preconditioning) system Jacobian"
+            "number of entries of the simplified (for preconditioning) system"
+            " Jacobian: the pattern of aJacobian_precond_csr"
         ),
     )
     cw.writer(
         fstream,
-        "void SPARSITY_INFO_SYST_SIMPLIFIED( int * nJdata, const int * consP)",
+        "void SPARSITY_INFO_SYST_SIMPLIFIED( int * nJdata, const int * /*consP*/)",
     )
     cw.writer(fstream, "{")
-
-    cw.writer(
-        fstream,
-        f"amrex::GpuArray<amrex::Real,{(n_species + 1) ** 2}> Jac = {{0.0}};",
-    )
-    cw.writer(fstream, f"amrex::GpuArray<amrex::Real,{n_species}> conc = {{0.0}};")
-    cw.writer(fstream, f"for (int n=0; n<{n_species}; n++) {{")
-    cw.writer(fstream, f"    conc[n] = 1.0/ {n_species:f} ;")
+    precond_guard()
+    cw.writer(fstream, "nJdata[0] = NUM_PRECOND_JAC_ENTRIES;")
     cw.writer(fstream, "}")
-    cw.writer(fstream, "aJacobian_precond(Jac.data(), conc.data(), 1500.0, *consP);")
-    cw.writer(fstream)
-
-    cw.writer(fstream, "int nJdata_tmp = 0;")
-    cw.writer(fstream, f"for (int k=0; k<{n_species + 1}; k++) {{")
-
-    cw.writer(fstream, f"for (int l=0; l<{n_species + 1}; l++) {{")
-
-    cw.writer(fstream, "if(k == l){")
-
-    cw.writer(fstream, "nJdata_tmp = nJdata_tmp + 1;")
-
-    cw.writer(fstream, "} else {")
-
-    cw.writer(fstream, f"if(Jac[ {n_species + 1} * k + l] != 0.0){{")
-
-    cw.writer(fstream, "nJdata_tmp = nJdata_tmp + 1;")
-
-    cw.writer(fstream, "}")
-
-    cw.writer(fstream, "}")
-
-    cw.writer(fstream, "}")
-
-    cw.writer(fstream, "}")
-
-    cw.writer(fstream)
-    cw.writer(fstream, "nJdata[0] = nJdata_tmp;")
-
-    cw.writer(fstream, "}")
-    cw.writer(fstream)
     cw.writer(fstream)
 
     cw.writer(
@@ -389,145 +364,59 @@ def sparsity(fstream, species_info):
     cw.writer(
         fstream,
         cw.comment(
-            "compute the sparsity pattern of the simplified (for precond)"
-            " system Jacobian on CPU"
+            "sparsity pattern of the simplified (for precond) system Jacobian"
+            " in CSC format, base 0, with the position of each entry in the"
+            " dense matrix"
         ),
     )
-    cw.writer(fstream, cw.comment("BASE 0"))
     cw.writer(
         fstream,
         "void SPARSITY_PREPROC_SYST_SIMPLIFIED_CSC(int * rowVals, int *"
-        " colPtrs, int * indx, const int * consP)",
+        " colPtrs, int * indx, const int * /*consP*/)",
     )
     cw.writer(fstream, "{")
-
-    cw.writer(
-        fstream,
-        f"amrex::GpuArray<amrex::Real,{(n_species + 1) ** 2}> Jac = {{0.0}};",
-    )
-    cw.writer(fstream, f"amrex::GpuArray<amrex::Real,{n_species}> conc = {{0.0}};")
-    cw.writer(fstream, f"for (int n=0; n<{n_species}; n++) {{")
-    cw.writer(fstream, f"    conc[n] = 1.0/ {n_species:f} ;")
-    cw.writer(fstream, "}")
-    cw.writer(fstream, "aJacobian_precond(Jac.data(), conc.data(), 1500.0, *consP);")
-    cw.writer(fstream)
-
+    precond_guard()
+    cw.writer(fstream, f"int row_ptr[{n_species + 2}];")
+    cw.writer(fstream, "int col_idx[NUM_PRECOND_JAC_ENTRIES];")
+    cw.writer(fstream, "aJacobian_precond_csr_pattern(row_ptr, col_idx);")
     cw.writer(fstream, "colPtrs[0] = 0;")
     cw.writer(fstream, "int nJdata_tmp = 0;")
     cw.writer(fstream, f"for (int k=0; k<{n_species + 1}; k++) {{")
-
     cw.writer(fstream, f"for (int l=0; l<{n_species + 1}; l++) {{")
-
-    cw.writer(fstream, "if (k == l) {")
-
-    cw.writer(fstream, "rowVals[nJdata_tmp] = l; ")
+    cw.writer(fstream, "for (int p = row_ptr[l]; p < row_ptr[l+1]; p++) {")
+    cw.writer(fstream, "if (col_idx[p] == k) {")
+    cw.writer(fstream, "rowVals[nJdata_tmp] = l;")
     cw.writer(fstream, f"indx[nJdata_tmp] = {n_species + 1}*k + l;")
-    cw.writer(fstream, "nJdata_tmp = nJdata_tmp + 1; ")
-
-    cw.writer(fstream, "} else {")
-
-    cw.writer(fstream, f"if(Jac[{n_species + 1}*k + l] != 0.0) {{")
-
-    cw.writer(fstream, "rowVals[nJdata_tmp] = l; ")
-    cw.writer(fstream, f"indx[nJdata_tmp] = {n_species + 1}*k + l;")
-    cw.writer(fstream, "nJdata_tmp = nJdata_tmp + 1; ")
-
+    cw.writer(fstream, "nJdata_tmp = nJdata_tmp + 1;")
     cw.writer(fstream, "}")
-
     cw.writer(fstream, "}")
-
     cw.writer(fstream, "}")
     cw.writer(fstream, "colPtrs[k+1] = nJdata_tmp;")
-
     cw.writer(fstream, "}")
-
     cw.writer(fstream, "}")
     cw.writer(fstream)
 
     cw.writer(
         fstream,
         cw.comment(
-            "compute the sparsity pattern of the simplified (for precond)"
-            " system Jacobian"
+            "sparsity pattern of the simplified (for precond) system Jacobian"
+            " in CSR format, base 0 or 1"
         ),
     )
-    cw.writer(fstream, cw.comment("CSR format BASE is under choice"))
     cw.writer(
         fstream,
         "void SPARSITY_PREPROC_SYST_SIMPLIFIED_CSR(int * colVals, int *"
-        " rowPtr, const int * consP, int base)",
+        " rowPtr, const int * /*consP*/, int base)",
     )
     cw.writer(fstream, "{")
-
-    cw.writer(
-        fstream,
-        f"amrex::GpuArray<amrex::Real,{(n_species + 1) ** 2}> Jac = {{0.0}};",
-    )
-    cw.writer(fstream, f"amrex::GpuArray<amrex::Real,{n_species}> conc = {{0.0}};")
-    cw.writer(fstream, f"for (int n=0; n<{n_species}; n++) {{")
-    cw.writer(fstream, f"    conc[n] = 1.0/ {n_species:f} ;")
+    precond_guard()
+    cw.writer(fstream, f"int row_ptr[{n_species + 2}];")
+    cw.writer(fstream, "int col_idx[NUM_PRECOND_JAC_ENTRIES];")
+    cw.writer(fstream, "aJacobian_precond_csr_pattern(row_ptr, col_idx);")
+    cw.writer(fstream, f"for (int l=0; l<{n_species + 2}; l++) {{")
+    cw.writer(fstream, "rowPtr[l] = row_ptr[l] + base;")
     cw.writer(fstream, "}")
-    cw.writer(fstream, "aJacobian_precond(Jac.data(), conc.data(), 1500.0, *consP);")
-    cw.writer(fstream)
-
-    cw.writer(fstream, "if (base == 1) {")
-
-    cw.writer(fstream, "rowPtr[0] = 1;")
-    cw.writer(fstream, "int nJdata_tmp = 1;")
-    cw.writer(fstream, f"for (int l=0; l<{n_species + 1}; l++) {{")
-
-    cw.writer(fstream, f"for (int k=0; k<{n_species + 1}; k++) {{")
-
-    cw.writer(fstream, "if (k == l) {")
-
-    cw.writer(fstream, "colVals[nJdata_tmp-1] = l+1; ")
-    cw.writer(fstream, "nJdata_tmp = nJdata_tmp + 1; ")
-
-    cw.writer(fstream, "} else {")
-
-    cw.writer(fstream, f"if(Jac[{n_species + 1}*k + l] != 0.0) {{")
-
-    cw.writer(fstream, "colVals[nJdata_tmp-1] = k+1; ")
-    cw.writer(fstream, "nJdata_tmp = nJdata_tmp + 1; ")
-
+    cw.writer(fstream, "for (int p=0; p<NUM_PRECOND_JAC_ENTRIES; p++) {")
+    cw.writer(fstream, "colVals[p] = col_idx[p] + base;")
     cw.writer(fstream, "}")
-
-    cw.writer(fstream, "}")
-
-    cw.writer(fstream, "}")
-    cw.writer(fstream, "rowPtr[l+1] = nJdata_tmp;")
-
-    cw.writer(fstream, "}")
-
-    cw.writer(fstream, "} else {")
-
-    cw.writer(fstream, "rowPtr[0] = 0;")
-    cw.writer(fstream, "int nJdata_tmp = 0;")
-    cw.writer(fstream, f"for (int l=0; l<{n_species + 1}; l++) {{")
-
-    cw.writer(fstream, f"for (int k=0; k<{n_species + 1}; k++) {{")
-
-    cw.writer(fstream, "if (k == l) {")
-
-    cw.writer(fstream, "colVals[nJdata_tmp] = l; ")
-    cw.writer(fstream, "nJdata_tmp = nJdata_tmp + 1; ")
-
-    cw.writer(fstream, "} else {")
-
-    cw.writer(fstream, f"if(Jac[{n_species + 1}*k + l] != 0.0) {{")
-
-    cw.writer(fstream, "colVals[nJdata_tmp] = k; ")
-    cw.writer(fstream, "nJdata_tmp = nJdata_tmp + 1; ")
-
-    cw.writer(fstream, "}")
-
-    cw.writer(fstream, "}")
-
-    cw.writer(fstream, "}")
-    cw.writer(fstream, "rowPtr[l+1] = nJdata_tmp;")
-
-    cw.writer(fstream, "}")
-
-    cw.writer(fstream, "}")
-
     cw.writer(fstream, "}")
