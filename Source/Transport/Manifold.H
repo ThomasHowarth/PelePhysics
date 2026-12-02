@@ -1,6 +1,13 @@
 #ifndef MANIFOLDTRANSPORT_H
 #define MANIFOLDTRANSPORT_H
 
+// eos::ManifoldFunctionType comes from Eos/Manifold.H, which EOS.H only
+// includes for the Manifold EOS. Fail clearly here rather than on an
+// undeclared name (PelePhysicsConstraints.H holds the same rule as a trait).
+#if !defined(USE_MANIFOLD_EOS)
+#error "Manifold transport requires the Manifold EOS (USE_MANIFOLD_EOS)"
+#endif
+
 #include "TransportParams.H"
 
 namespace pele::physics::transport {

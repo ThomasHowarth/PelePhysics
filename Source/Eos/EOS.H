@@ -10,29 +10,36 @@
 #include "mechanism.H"
 #include "PhysicsConstants.H"
 #include "EosParams.H"
+// Not used here: kept so code using pele::physics::utilities through
+// EOS.H/PelePhysics.H still gets it now that Manifold.H is not always included
 #include "Utilities.H"
+
+// Only the selected EOS model's header is included
 #if defined(USE_GAMMALAW_EOS)
 #include "GammaLaw.H"
+namespace pele::physics {
+using EosType = eos::GammaLaw;
+}
 #elif defined(USE_FUEGO_EOS)
 #include "Fuego.H"
+namespace pele::physics {
+using EosType = eos::Fuego;
+}
 #elif defined(USE_SRK_EOS)
 #include "SRK.H"
+namespace pele::physics {
+using EosType = eos::SRK;
+}
 #elif defined(USE_MANIFOLD_EOS)
 #include "Manifold.H"
+namespace pele::physics {
+using EosType = eos::Manifold;
+}
+#else
+#error "Invalid EOS specified"
 #endif
 
 namespace pele::physics {
-#if defined(USE_GAMMALAW_EOS)
-using EosType = eos::GammaLaw;
-#elif defined(USE_FUEGO_EOS)
-using EosType = eos::Fuego;
-#elif defined(USE_SRK_EOS)
-using EosType = eos::SRK;
-#elif defined(USE_MANIFOLD_EOS)
-using EosType = eos::Manifold;
-#else
-static_assert(false, "Invalid EOS specified");
-#endif
 namespace eos {
 
 template <typename EOSType>
