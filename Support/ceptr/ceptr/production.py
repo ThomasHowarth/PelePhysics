@@ -134,6 +134,12 @@ def production_rate(
             cw.writer(fstream, "mixture += sc_qss[i];")
             cw.writer(fstream, "}")
             cw.writer(fstream)
+        tb_names = cu.shared_enhancements(
+            mechanism,
+            reaction_info,
+            lambda r: enhancement_d_with_qss(mechanism, species_info, r),
+        )
+        cu.write_shared_enhancements(fstream, tb_names)
 
         # Kc stuff
         cw.writer(fstream, cw.comment("compute the Gibbs free energy"))
@@ -276,11 +282,13 @@ def production_rate(
                 cw.writer(fstream, f"qf[{idx}] *= k_f;")
             elif not falloff:
                 alpha = enhancement_d_with_qss(mechanism, species_info, reaction)
+                alpha = tb_names.get(alpha, alpha)
                 cw.writer(fstream, f"Corr  = {alpha};")
                 cw.writer(fstream, f"qf[{idx}] *= Corr * k_f;")
             else:
                 # Falloff, TB
                 alpha = enhancement_d_with_qss(mechanism, species_info, reaction)
+                alpha = tb_names.get(alpha, alpha)
                 cu.write_collider(fstream, "Corr ", "Corr", alpha, reaction)
                 cw.writer(
                     fstream,
@@ -513,6 +521,13 @@ def production_rate(
             cw.writer(fstream, "comp_sc_qss(sc_qss, qf_qss, qr_qss);")
             cw.writer(fstream)
 
+        tb_names = cu.shared_enhancements(
+            mechanism,
+            reaction_info,
+            lambda r: enhancement_d_with_qss(mechanism, species_info, r),
+        )
+        cu.write_shared_enhancements(fstream, tb_names)
+
         # Loop like you're going through them in the mech.Linp order
         for orig_idx, _ in reaction_info.idxmap.items():
             reaction = mechanism.reaction(orig_idx)
@@ -645,6 +660,7 @@ def production_rate(
                 alpha, alpha_smp = enhancement_d_with_qss(
                     mechanism, species_info, reaction, syms
                 )
+                alpha = tb_names.get(alpha, alpha)
                 cw.writer(fstream, f"const amrex::Real Corr = {alpha};")
                 corr_smp = alpha_smp
                 qf_smp = corr_smp * k_f_smp * forward_sc_smp
@@ -652,6 +668,7 @@ def production_rate(
                 alpha, alpha_smp = enhancement_d_with_qss(
                     mechanism, species_info, reaction, syms
                 )
+                alpha = tb_names.get(alpha, alpha)
                 cu.write_collider(fstream, "amrex::Real Corr", "Corr", alpha, reaction)
                 corr_smp = alpha_smp
                 low_coeff = low_pef.m
@@ -1050,6 +1067,13 @@ def production_rate_light(fstream, mechanism, species_info, reaction_info):
             cw.writer(fstream, "comp_sc_qss(sc_qss, qf_qss, qr_qss);")
             cw.writer(fstream)
 
+        tb_names = cu.shared_enhancements(
+            mechanism,
+            reaction_info,
+            lambda r: enhancement_d_with_qss(mechanism, species_info, r),
+        )
+        cu.write_shared_enhancements(fstream, tb_names)
+
         # Loop like you're going through them in the mech.Linp order
         for orig_idx, _ in reaction_info.idxmap.items():
             reaction = mechanism.reaction(orig_idx)
@@ -1150,9 +1174,11 @@ def production_rate_light(fstream, mechanism, species_info, reaction_info):
                 pass
             elif not falloff:
                 alpha = enhancement_d_with_qss(mechanism, species_info, reaction)
+                alpha = tb_names.get(alpha, alpha)
                 cw.writer(fstream, f"const amrex::Real Corr = {alpha};")
             else:
                 alpha = enhancement_d_with_qss(mechanism, species_info, reaction)
+                alpha = tb_names.get(alpha, alpha)
                 cu.write_collider(fstream, "amrex::Real Corr", "Corr", alpha, reaction)
                 cw.writer(
                     fstream,
