@@ -12,9 +12,14 @@
 #include "mechanism.H"
 #include "TransportTypes.H"
 #include "TransportParams.H"
+#if defined(USE_CONSTANT_TRANSPORT)
 #include "Constant.H"
+#elif defined(USE_SIMPLE_TRANSPORT)
 #include "Simple.H"
+#elif defined(USE_SUTHERLAND_TRANSPORT)
 #include "Sutherland.H"
+#elif defined(USE_MANIFOLD_TRANSPORT)
 #include "Manifold.H"
+#endif
 
 #endif

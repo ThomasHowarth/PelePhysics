@@ -10,19 +10,24 @@
 #include "mechanism.H"
 #include "PhysicsConstants.H"
 #include "EosParams.H"
+#if defined(USE_GAMMALAW_EOS)
 #include "GammaLaw.H"
+#elif defined(USE_FUEGO_EOS)
 #include "Fuego.H"
+#elif defined(USE_SRK_EOS)
 #include "SRK.H"
+#elif defined(USE_MANIFOLD_EOS)
 #include "Manifold.H"
+#endif
 
 namespace pele::physics {
-#ifdef USE_GAMMALAW_EOS
+#if defined(USE_GAMMALAW_EOS)
 using EosType = eos::GammaLaw;
-#elif USE_FUEGO_EOS
+#elif defined(USE_FUEGO_EOS)
 using EosType = eos::Fuego;
-#elif USE_SRK_EOS
+#elif defined(USE_SRK_EOS)
 using EosType = eos::SRK;
-#elif USE_MANIFOLD_EOS
+#elif defined(USE_MANIFOLD_EOS)
 using EosType = eos::Manifold;
 #else
 static_assert(false, "Invalid EOS specified");
