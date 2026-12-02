@@ -5,7 +5,6 @@
 #include <AMReX_VisMF.H>
 #include <AMReX_FPC.H>
 #include <AMReX_PlotFileUtil.H>
-#include <regex>
 #include <cstdio>
 
 void

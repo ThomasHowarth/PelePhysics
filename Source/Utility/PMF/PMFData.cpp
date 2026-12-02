@@ -1,6 +1,5 @@
 #include <PMFData.H>
 #include <AMReX_Arena.H>
-#include <AMReX_Gpu.H>
 
 static std::string
 read_pmf_file(std::ifstream& in)
