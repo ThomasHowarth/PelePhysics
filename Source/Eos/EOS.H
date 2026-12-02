@@ -10,6 +10,7 @@
 #include "mechanism.H"
 #include "PhysicsConstants.H"
 #include "EosParams.H"
+#include "Utilities.H"
 #if defined(USE_GAMMALAW_EOS)
 #include "GammaLaw.H"
 #elif defined(USE_FUEGO_EOS)

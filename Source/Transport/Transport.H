@@ -19,6 +19,9 @@
 #elif defined(USE_SUTHERLAND_TRANSPORT)
 #include "Sutherland.H"
 #elif defined(USE_MANIFOLD_TRANSPORT)
+#ifndef USE_MANIFOLD_EOS
+#error "Manifold transport requires the Manifold EOS (USE_MANIFOLD_EOS)"
+#endif
 #include "Manifold.H"
 #endif
 

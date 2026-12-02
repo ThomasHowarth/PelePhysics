@@ -44,13 +44,13 @@ struct TransportOutputs
   amrex::Real* chit{nullptr};
 };
 } // namespace transport
-#ifdef USE_CONSTANT_TRANSPORT
+#if defined(USE_CONSTANT_TRANSPORT)
 using TransportType = transport::ConstTransport;
-#elif USE_SIMPLE_TRANSPORT
+#elif defined(USE_SIMPLE_TRANSPORT)
 using TransportType = transport::SimpleTransport;
-#elif USE_SUTHERLAND_TRANSPORT
+#elif defined(USE_SUTHERLAND_TRANSPORT)
 using TransportType = transport::SutherlandTransport;
-#elif USE_MANIFOLD_TRANSPORT
+#elif defined(USE_MANIFOLD_TRANSPORT)
 using TransportType = transport::ManifoldTransport;
 #else
 static_assert(false, "Invalid Transport specified");
