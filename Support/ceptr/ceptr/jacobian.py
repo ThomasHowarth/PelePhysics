@@ -31,6 +31,8 @@ def ajac(
     # Jacobian, or no Jacobian), the arguments are unused
     stub = species_info.n_qssa_species > 0 or not jacobian
     used = n_reactions > 0 and not stub
+    # restrict only where the arrays are used
+    restrict = " AMREX_RESTRICT" if used else ""
 
     def arg(name, is_used):
         return name if is_used else f"/*{name}*/"
@@ -39,8 +41,8 @@ def ajac(
     flag = "HP" if precond else "consP"
     cw.writer(
         fstream,
-        f"void {function}(amrex::Real * {arg('J', not stub)},"
-        f" const amrex::Real * {arg('sc', used)},"
+        f"void {function}(amrex::Real *{restrict} {arg('J', not stub)},"
+        f" const amrex::Real *{restrict} {arg('sc', used)},"
         f" const amrex::Real {arg('T', used)}, const int {arg(flag, used)})",
     )
     cw.writer(fstream, "{")
@@ -304,8 +306,8 @@ def ajac_symbolic(
     cw.writer(
         fstream,
         "AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void "
-        " aJacobian(amrex::Real * J, amrex::Real * sc, amrex::Real T,"
-        " const int consP)",
+        " aJacobian(amrex::Real * AMREX_RESTRICT J,"
+        " amrex::Real * AMREX_RESTRICT sc, amrex::Real T, const int consP)",
     )
     cw.writer(fstream, "{")
 
