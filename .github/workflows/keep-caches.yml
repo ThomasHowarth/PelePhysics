@@ -59,7 +59,8 @@ jobs:
           CACHE_PATH: ${{ inputs.path }}
         run: |
           KEY_PREFIX=${KEY_PREFIX:-ccache-}
-          CACHE_PATH=${CACHE_PATH:-$'~/.cache/ccache\n~/.cache/ctcache'}
+          # Quoted: the restore must give the path as saved, unexpanded.
+          CACHE_PATH=${CACHE_PATH:-'~/.cache/ccache'}
           { echo "path<<PATH_EOF"; echo "${CACHE_PATH}"; echo "PATH_EOF"; } >> "$GITHUB_OUTPUT"
           # Only those unused for 2 days: with the schedule's gaps of up to 4
           # days, each is then restored within 6 days of its last use.
