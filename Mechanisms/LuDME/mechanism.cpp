@@ -294,32 +294,12 @@ SPARSITY_INFO_SYST(int* nJdata, const int* consP, int NCELLS)
   *nJdata = NCELLS * nJdata_tmp;
 }
 
-// compute the sparsity pattern of the simplified (for preconditioning) system
-// Jacobian
+// number of entries of the simplified (for preconditioning) system Jacobian:
+// the pattern of aJacobian_precond_csr
 void
-SPARSITY_INFO_SYST_SIMPLIFIED(int* nJdata, const int* consP)
+SPARSITY_INFO_SYST_SIMPLIFIED(int* nJdata, const int* /*consP*/)
 {
-  amrex::GpuArray<amrex::Real, 1600> Jac = {0.0};
-  amrex::GpuArray<amrex::Real, 39> conc = {0.0};
-  for (int n = 0; n < 39; n++) {
-    conc[n] = 1.0 / 39.000000;
-  }
-  aJacobian_precond(Jac.data(), conc.data(), 1500.0, *consP);
-
-  int nJdata_tmp = 0;
-  for (int k = 0; k < 40; k++) {
-    for (int l = 0; l < 40; l++) {
-      if (k == l) {
-        nJdata_tmp = nJdata_tmp + 1;
-      } else {
-        if (Jac[40 * k + l] != 0.0) {
-          nJdata_tmp = nJdata_tmp + 1;
-        }
-      }
-    }
-  }
-
-  nJdata[0] = nJdata_tmp;
+  nJdata[0] = NUM_PRECOND_JAC_ENTRIES;
 }
 
 // compute the sparsity pattern of the chemistry Jacobian in CSC format -- base
@@ -453,29 +433,21 @@ SPARSITY_PREPROC_SYST_CSR(
   }
 }
 
-// compute the sparsity pattern of the simplified (for precond) system Jacobian
-// on CPU BASE 0
+// sparsity pattern of the simplified (for precond) system Jacobian in CSC
+// format, base 0, with the position of each entry in the dense matrix
 void
 SPARSITY_PREPROC_SYST_SIMPLIFIED_CSC(
-  int* rowVals, int* colPtrs, int* indx, const int* consP)
+  int* rowVals, int* colPtrs, int* indx, const int* /*consP*/)
 {
-  amrex::GpuArray<amrex::Real, 1600> Jac = {0.0};
-  amrex::GpuArray<amrex::Real, 39> conc = {0.0};
-  for (int n = 0; n < 39; n++) {
-    conc[n] = 1.0 / 39.000000;
-  }
-  aJacobian_precond(Jac.data(), conc.data(), 1500.0, *consP);
-
+  int row_ptr[41];
+  int col_idx[NUM_PRECOND_JAC_ENTRIES];
+  aJacobian_precond_csr_pattern(row_ptr, col_idx);
   colPtrs[0] = 0;
   int nJdata_tmp = 0;
   for (int k = 0; k < 40; k++) {
     for (int l = 0; l < 40; l++) {
-      if (k == l) {
-        rowVals[nJdata_tmp] = l;
-        indx[nJdata_tmp] = 40 * k + l;
-        nJdata_tmp = nJdata_tmp + 1;
-      } else {
-        if (Jac[40 * k + l] != 0.0) {
+      for (int p = row_ptr[l]; p < row_ptr[l + 1]; p++) {
+        if (col_idx[p] == k) {
           rowVals[nJdata_tmp] = l;
           indx[nJdata_tmp] = 40 * k + l;
           nJdata_tmp = nJdata_tmp + 1;
@@ -486,52 +458,19 @@ SPARSITY_PREPROC_SYST_SIMPLIFIED_CSC(
   }
 }
 
-// compute the sparsity pattern of the simplified (for precond) system Jacobian
-// CSR format BASE is under choice
+// sparsity pattern of the simplified (for precond) system Jacobian in CSR
+// format, base 0 or 1
 void
 SPARSITY_PREPROC_SYST_SIMPLIFIED_CSR(
-  int* colVals, int* rowPtr, const int* consP, int base)
+  int* colVals, int* rowPtr, const int* /*consP*/, int base)
 {
-  amrex::GpuArray<amrex::Real, 1600> Jac = {0.0};
-  amrex::GpuArray<amrex::Real, 39> conc = {0.0};
-  for (int n = 0; n < 39; n++) {
-    conc[n] = 1.0 / 39.000000;
+  int row_ptr[41];
+  int col_idx[NUM_PRECOND_JAC_ENTRIES];
+  aJacobian_precond_csr_pattern(row_ptr, col_idx);
+  for (int l = 0; l < 41; l++) {
+    rowPtr[l] = row_ptr[l] + base;
   }
-  aJacobian_precond(Jac.data(), conc.data(), 1500.0, *consP);
-
-  if (base == 1) {
-    rowPtr[0] = 1;
-    int nJdata_tmp = 1;
-    for (int l = 0; l < 40; l++) {
-      for (int k = 0; k < 40; k++) {
-        if (k == l) {
-          colVals[nJdata_tmp - 1] = l + 1;
-          nJdata_tmp = nJdata_tmp + 1;
-        } else {
-          if (Jac[40 * k + l] != 0.0) {
-            colVals[nJdata_tmp - 1] = k + 1;
-            nJdata_tmp = nJdata_tmp + 1;
-          }
-        }
-      }
-      rowPtr[l + 1] = nJdata_tmp;
-    }
-  } else {
-    rowPtr[0] = 0;
-    int nJdata_tmp = 0;
-    for (int l = 0; l < 40; l++) {
-      for (int k = 0; k < 40; k++) {
-        if (k == l) {
-          colVals[nJdata_tmp] = l;
-          nJdata_tmp = nJdata_tmp + 1;
-        } else {
-          if (Jac[40 * k + l] != 0.0) {
-            colVals[nJdata_tmp] = k;
-            nJdata_tmp = nJdata_tmp + 1;
-          }
-        }
-      }
-      rowPtr[l + 1] = nJdata_tmp;
-    }
+  for (int p = 0; p < NUM_PRECOND_JAC_ENTRIES; p++) {
+    colVals[p] = col_idx[p] + base;
   }
 }

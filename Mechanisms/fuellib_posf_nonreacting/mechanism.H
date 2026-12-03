@@ -24151,20 +24151,109 @@ CKCHRGMASS(amrex::Real zk[])
 
 // compute an approx to the reaction Jacobian
 AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void
-aJacobian_precond(
-  amrex::Real* J,
-  const amrex::Real* /*sc*/,
+aJacobian_precond_csr(
+  amrex::Real* AMREX_RESTRICT Jv,
+  const amrex::Real* AMREX_RESTRICT /*sc*/,
   const amrex::Real /*T*/,
   const int /*HP*/)
 {
 
 #if defined(PELE_COMPILE_AJACOBIAN) || !defined(AMREX_USE_HIP)
-  for (int i = 0; i < 8836; i++) {
-    J[i] = 0.0;
+  for (int i = 0; i < 187; i++) {
+    Jv[i] = 0.0;
   }
 #else
   amrex::Abort();
 #endif
+}
+
+// entries of aJacobian_precond_csr: rows dwdot[k]/dt then dT/dt, columns d/d[k]
+// then d/dT
+#define NUM_PRECOND_JAC_ENTRIES 187
+
+// CSR pattern of aJacobian_precond_csr, base 0
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void
+aJacobian_precond_csr_pattern(int* row_ptr, int* col_idx)
+{
+  constexpr int rp[95] = {
+    0,  1,  2,  3,  4,  5,  6,  7,  8,  9,  10, 11, 12, 13, 14, 15,
+    16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31,
+    32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47,
+    48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63,
+    64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79,
+    80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 187};
+  constexpr int ci[187] = {
+    0,  1,  2,  3,  4,  5,  6,  7,  8,  9,  10, 11, 12, 13, 14, 15, 16, 17, 18,
+    19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37,
+    38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56,
+    57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75,
+    76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 0,  1,
+    2,  3,  4,  5,  6,  7,  8,  9,  10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
+    21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39,
+    40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58,
+    59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77,
+    78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93};
+  for (int i = 0; i < 95; ++i) {
+    row_ptr[i] = rp[i];
+  }
+  for (int i = 0; i < 187; ++i) {
+    col_idx[i] = ci[i];
+  }
+}
+
+// compute an approx to the reaction Jacobian, as a dense matrix
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void
+aJacobian_precond(
+  amrex::Real* AMREX_RESTRICT J,
+  const amrex::Real* AMREX_RESTRICT sc,
+  const amrex::Real T,
+  const int HP)
+{
+  amrex::Real Jv[187] = {0.0};
+  aJacobian_precond_csr(Jv, sc, T, HP);
+  for (int i = 0; i < 8836; i++) {
+    J[i] = 0.0;
+  }
+  constexpr int pos[187] = {
+    0,    95,   190,  285,  380,  475,  570,  665,  760,  855,  950,  1045,
+    1140, 1235, 1330, 1425, 1520, 1615, 1710, 1805, 1900, 1995, 2090, 2185,
+    2280, 2375, 2470, 2565, 2660, 2755, 2850, 2945, 3040, 3135, 3230, 3325,
+    3420, 3515, 3610, 3705, 3800, 3895, 3990, 4085, 4180, 4275, 4370, 4465,
+    4560, 4655, 4750, 4845, 4940, 5035, 5130, 5225, 5320, 5415, 5510, 5605,
+    5700, 5795, 5890, 5985, 6080, 6175, 6270, 6365, 6460, 6555, 6650, 6745,
+    6840, 6935, 7030, 7125, 7220, 7315, 7410, 7505, 7600, 7695, 7790, 7885,
+    7980, 8075, 8170, 8265, 8360, 8455, 8550, 8645, 8740, 93,   187,  281,
+    375,  469,  563,  657,  751,  845,  939,  1033, 1127, 1221, 1315, 1409,
+    1503, 1597, 1691, 1785, 1879, 1973, 2067, 2161, 2255, 2349, 2443, 2537,
+    2631, 2725, 2819, 2913, 3007, 3101, 3195, 3289, 3383, 3477, 3571, 3665,
+    3759, 3853, 3947, 4041, 4135, 4229, 4323, 4417, 4511, 4605, 4699, 4793,
+    4887, 4981, 5075, 5169, 5263, 5357, 5451, 5545, 5639, 5733, 5827, 5921,
+    6015, 6109, 6203, 6297, 6391, 6485, 6579, 6673, 6767, 6861, 6955, 7049,
+    7143, 7237, 7331, 7425, 7519, 7613, 7707, 7801, 7895, 7989, 8083, 8177,
+    8271, 8365, 8459, 8553, 8647, 8741, 8835};
+  for (int i = 0; i < 187; i++) {
+    J[pos[i]] = Jv[i];
+  }
+}
+
+// aJacobian_precond_csr in CGS units (DWDOT_SIMPLIFIED, in the
+// aJacobian_precond_csr_pattern entries)
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void
+DWDOT_SIMPLIFIED_CSR(
+  amrex::Real* AMREX_RESTRICT Jv,
+  const amrex::Real* sc,
+  const amrex::Real* Tp,
+  const int* HP)
+{
+  amrex::Real c[93];
+  for (int k = 0; k < 93; k++) {
+    c[k] = 1.e6 * sc[k];
+  }
+  aJacobian_precond_csr(Jv, c, *Tp, *HP);
+  // dTdot/d[X]: the temperature row has every column
+  for (int k = 0; k < 93; k++) {
+    Jv[93 + k] *= 1.e6;
+  }
 }
 
 // compute an approx to the reaction Jacobian (for preconditioning)
