@@ -23574,16 +23574,85 @@ CKCHRGMASS(amrex::Real zk[])
 
 // compute an approx to the reaction Jacobian
 AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void
+aJacobian_precond_csr(
+  amrex::Real* AMREX_RESTRICT /*Jv*/,
+  const amrex::Real* AMREX_RESTRICT /*sc*/,
+  const amrex::Real /*T*/,
+  const int /*HP*/)
+{
+
+  // Analytical Jacobian with QSSA is only supported with symbolic
+  // implementation. Re-build in ceptr with -qsj flag.
+  amrex::Abort();
+}
+
+// entries of aJacobian_precond_csr: rows dwdot[k]/dt then dT/dt, columns d/d[k]
+// then d/dT
+#define NUM_PRECOND_JAC_ENTRIES 71
+
+// CSR pattern of aJacobian_precond_csr, base 0
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void
+aJacobian_precond_csr_pattern(int* row_ptr, int* col_idx)
+{
+  constexpr int rp[37] = {0,  1,  2,  3,  4,  5,  6,  7,  8,  9,  10, 11, 12,
+                          13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
+                          26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 71};
+  constexpr int ci[71] = {
+    0,  1,  2,  3,  4,  5,  6,  7,  8,  9,  10, 11, 12, 13, 14, 15, 16, 17,
+    18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 0,
+    1,  2,  3,  4,  5,  6,  7,  8,  9,  10, 11, 12, 13, 14, 15, 16, 17, 18,
+    19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35};
+  for (int i = 0; i < 37; ++i) {
+    row_ptr[i] = rp[i];
+  }
+  for (int i = 0; i < 71; ++i) {
+    col_idx[i] = ci[i];
+  }
+}
+
+// compute an approx to the reaction Jacobian, as a dense matrix
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void
 aJacobian_precond(
   amrex::Real* AMREX_RESTRICT J,
   const amrex::Real* AMREX_RESTRICT sc,
   const amrex::Real T,
   const int HP)
 {
+  amrex::Real Jv[71] = {0.0};
+  aJacobian_precond_csr(Jv, sc, T, HP);
+  for (int i = 0; i < 1296; i++) {
+    J[i] = 0.0;
+  }
+  constexpr int pos[71] = {
+    0,   37,  74,   111,  148,  185,  222,  259,  296,  333,  370,  407,
+    444, 481, 518,  555,  592,  629,  666,  703,  740,  777,  814,  851,
+    888, 925, 962,  999,  1036, 1073, 1110, 1147, 1184, 1221, 1258, 35,
+    71,  107, 143,  179,  215,  251,  287,  323,  359,  395,  431,  467,
+    503, 539, 575,  611,  647,  683,  719,  755,  791,  827,  863,  899,
+    935, 971, 1007, 1043, 1079, 1115, 1151, 1187, 1223, 1259, 1295};
+  for (int i = 0; i < 71; i++) {
+    J[pos[i]] = Jv[i];
+  }
+}
 
-  // Analytical Jacobian with QSSA is only supported with symbolic
-  // implementation. Re-build in ceptr with -qsj flag.
-  amrex::Abort();
+// aJacobian_precond_csr in CGS units (DWDOT_SIMPLIFIED, in the
+// aJacobian_precond_csr_pattern entries)
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void
+DWDOT_SIMPLIFIED_CSR(
+  amrex::Real* AMREX_RESTRICT Jv,
+  const amrex::Real* sc,
+  const amrex::Real* Tp,
+  const int* HP)
+{
+  amrex::Real c[35];
+  for (int k = 0; k < 35; k++) {
+    c[k] = 1.e6 * sc[k];
+  }
+  aJacobian_precond_csr(Jv, c, *Tp, *HP);
+  // dTdot/d[X]: the temperature row has every column
+  for (int k = 0; k < 35; k++) {
+    Jv[35 + k] *= 1.e6;
+  }
 }
 
 // compute an approx to the reaction Jacobian (for preconditioning)
