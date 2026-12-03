@@ -1,4 +1,5 @@
 #include "mechanism.H"
+#include <AMReX_Array.H>
 
 // Returns 0-based map of reaction order
 void
