@@ -1,4 +1,5 @@
 #include "mechanism.H"
+#include <AMReX_Array.H>
 const int rmap[NUM_REACTIONS] = {
   28, 29, 31, 33, 38, 0,  1,  8,  15, 16, 17, 18, 20, 21, 22, 23, 24, 69, 70,
   2,  3,  4,  5,  6,  7,  9,  10, 11, 12, 13, 14, 19, 25, 26, 27, 30, 32, 34,
