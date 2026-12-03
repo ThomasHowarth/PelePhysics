@@ -8,6 +8,26 @@
  foreach( TEST ${sparse_testing_all} )
      string( REGEX REPLACE "\\.(cpp|f90|F90)"     "" EXE ${TEST} )
      string( REGEX REPLACE "${SPARSE_TEST_DIR}/" "" EXE ${EXE} )
+@@ -667,16 +666,12 @@
+ 
+ 
+ # ----------------------------------------
+-# what to install
+-install( TARGETS magma magma_sparse ${blas_fix}
++# what to install: Pele builds only the dense library (the magma target)
++install( TARGETS magma ${blas_fix}
+          RUNTIME DESTINATION bin
+          LIBRARY DESTINATION lib
+          ARCHIVE DESTINATION lib )
+-if (MAGMA_ENABLE_CUDA)
+-  file( GLOB headers include/*.h sparse/include/*.h "${CMAKE_BINARY_DIR}/include/*.h" )
+-else()
+-  file( GLOB headers include/*.h sparse_hip/include/*.h "${CMAKE_BINARY_DIR}/include/*.h" )
+-endif()
++file( GLOB headers include/*.h "${CMAKE_BINARY_DIR}/include/*.h" )
+ if (USE_FORTRAN)
+     install( FILES ${headers} ${modules}
+              DESTINATION include )
 --- a/interface_cuda/interface.cpp
 +++ b/interface_cuda/interface.cpp
 @@ -451,10 +451,19 @@

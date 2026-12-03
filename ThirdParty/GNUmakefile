@@ -8,6 +8,11 @@ AMD_ARCH        ?= gfx90a
 
 SS_VERSION=5.4.0
 MAGMA_VERSION=2.9.0
+# Precisions of the MAGMA routines built (magma_precisions.py): the real ones
+MAGMA_PRECISIONS ?= s,d
+# LAPACK and BLAS for MAGMA, e.g. "/usr/lib/liblapack.so.3;/usr/lib/libblas.so.3",
+# where its CMake does not find them (machines below set their own)
+MAGMA_LAPACK_LIBRARIES ?=
 
 include $(AMREX_HOME)/Tools/GNUMake/Make.defs
 
@@ -254,13 +259,15 @@ $(ONE_MAGMA_LIB_FILE): $(ONE_MAGMA_SRC_FILE)
           -DUSE_FORTRAN:BOOL=OFF \
           -DBUILD_SHARED_LIBS:BOOL=ON \
           $(MAGMA_COMPILER_OPT) \
+          $(if $(MAGMA_LAPACK_LIBRARIES),-DLAPACK_LIBRARIES="$(MAGMA_LAPACK_LIBRARIES)") \
           $(MAGMA_SOURCE_DIR) && \
-        cmake --build $(MAGMA_BUILD_DIR) --parallel 10 && \
+        cmake --build $(MAGMA_BUILD_DIR) --parallel 10 --target magma && \
         cmake --install $(MAGMA_BUILD_DIR)
 
-$(ONE_MAGMA_SRC_FILE): $(MAGMA_DIST_DIR)/$(MAGMA_DIST_FILE) $(MAGMA_PATCH_FILE)
+$(ONE_MAGMA_SRC_FILE): $(MAGMA_DIST_DIR)/$(MAGMA_DIST_FILE) $(MAGMA_PATCH_FILE) $(PWD)/magma_precisions.py
 	@cd $(MAGMA_DIST_DIR)/..; tar xf $(MAGMA_DIST_DIR)/$(MAGMA_DIST_FILE)
 	$(if $(MAGMA_PATCH_FILE),cd $(MAGMA_SOURCE_DIR) && patch -p1 < $(MAGMA_PATCH_FILE))
+	python3 $(PWD)/magma_precisions.py $(MAGMA_SOURCE_DIR) $(MAGMA_PRECISIONS)
 	@find $(MAGMA_SOURCE_DIR) -type f -exec touch {} +
 
 $(MAGMA_DIST_DIR)/$(MAGMA_DIST_FILE):
