@@ -83,8 +83,8 @@ runs:
         done
         # SUNDIALS writes its configure time into sundials_config.h
         # (SUN_JOB_ID, SUN_JOB_START_TIME) unless these are set, which changes
-        # the header, and with it every file's ccache key and clang-tidy
-        # database hash (setup-clang-tidy), on every run. Non-zero: SUNDIALS
+        # the header, and with it every file's ccache key, on every run (as
+        # setup-clang-tidy, for its database hashes). Non-zero: SUNDIALS
         # tests them with if($ENV{...}), and 0 is false.
         echo "CI_JOB_ID=1" >> "${GITHUB_ENV}"
         echo "CI_JOB_STARTED_AT=1" >> "${GITHUB_ENV}"
