@@ -846,7 +846,7 @@ AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void
 CKRP(amrex::Real& ru, amrex::Real& ruc, amrex::Real& pa)
 {
   ru = 8.31446261815324e+07;
-  ruc = 1.98721558317399615845;
+  ruc = 1.98720425864083161116;
   pa = 1.01325e+06;
 }
 
@@ -9614,6 +9614,63 @@ CKSMS(const amrex::Real T, amrex::Real sms[])
   sms[60] *= 9.230292211364862e+05; // C3KET13
 }
 
+// A PLOG rate at ln P: ln k interpolated linearly in ln P between the tabulated
+// pressures (logp), and the value at the nearer end outside them, as Cantera's
+// PlogRate; k at a tabulated pressure is the sum of its Arrhenius terms off[i]
+// to off[i + 1] - 1 (a, b, ea = Ea/R). Also d ln k/dT at fixed P and d ln k/d
+// ln P, for the Jacobian.
+template <int NP, int NT>
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE amrex::Real
+plog_rate(
+  const amrex::Real logP,
+  const amrex::Real logT,
+  const amrex::Real invT,
+  const amrex::Real (&logp)[NP],
+  const int (&off)[NP + 1],
+  const amrex::Real (&a)[NT],
+  const amrex::Real (&b)[NT],
+  const amrex::Real (&ea)[NT],
+  amrex::Real& dlnkdT,
+  amrex::Real& dlnkdlnP)
+{
+  // k and dk/dT at the tabulated pressure i
+  auto k_at = [&](const int i, amrex::Real& dkdT) {
+    amrex::Real k = 0.0;
+    dkdT = 0.0;
+    for (int t = off[i]; t < off[i + 1]; ++t) {
+      const amrex::Real kt = a[t] * exp(b[t] * logT - ea[t] * invT);
+      k += kt;
+      dkdT += kt * (b[t] + ea[t] * invT) * invT;
+    }
+    return k;
+  };
+  amrex::Real dk0dT, dk1dT;
+  if (NP == 1 || logP <= logp[0]) {
+    const amrex::Real k = k_at(0, dk0dT);
+    dlnkdT = dk0dT / k;
+    dlnkdlnP = 0.0;
+    return k;
+  }
+  if (logP >= logp[NP - 1]) {
+    const amrex::Real k = k_at(NP - 1, dk0dT);
+    dlnkdT = dk0dT / k;
+    dlnkdlnP = 0.0;
+    return k;
+  }
+  int i = 0;
+  while (logP >= logp[i + 1]) {
+    ++i;
+  }
+  const amrex::Real k0 = k_at(i, dk0dT);
+  const amrex::Real k1 = k_at(i + 1, dk1dT);
+  const amrex::Real lnk0 = log(k0);
+  const amrex::Real lnk1 = log(k1);
+  dlnkdlnP = (lnk1 - lnk0) / (logp[i + 1] - logp[i]);
+  const amrex::Real f = (logP - logp[i]) / (logp[i + 1] - logp[i]);
+  dlnkdT = (1.0 - f) * dk0dT / k0 + f * dk1dT / k1;
+  return exp(lnk0 + f * (lnk1 - lnk0));
+}
+
 // GPU version of productionRate: no more use of thermo namespace vectors
 AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void
 comp_qfqr(
@@ -11704,6 +11761,9 @@ comp_qfqr(
     mixture += sc[i];
   }
 
+  // ln of the pressure for the PLOG rates: 101325 Pa
+  const amrex::Real logP = 11.5260884514965;
+
   // compute the Gibbs free energy
   amrex::Real g_RT[61];
   gibbs(g_RT, T);
@@ -11721,7 +11781,7 @@ comp_qfqr(
   }
 
   // reference concentration: P_atm / (RT) in inverse mol/m^3
-  amrex::Real refC = 101325 / 8.31446 * invT;
+  amrex::Real refC = 101325 / 8.31446261815324 * invT;
   amrex::Real refCinv = 1 / refC;
 
   // Evaluate the kfs
@@ -11729,7 +11789,7 @@ comp_qfqr(
   amrex::Real redP, F, logPred, logFcent, troe_c, troe_n, troe, F_troe;
 
   // reaction 0:  H2 + M <=> 2 H + M
-  k_f = 45770000000000 * exp((-1.4) * logT - (52535.8199100127) * invT);
+  k_f = 45770000000000 * exp((-1.4) * logT - (52536.1192972712) * invT);
   Corr = mixture + (-0.17) * sc[0] + (1.5) * sc[1] + (11) * sc[5] +
          (-1) * sc[6] + (2.8) * sc[25] + (0.9) * sc[26] + sc[27] + (2) * sc[39];
   qf[30] *= Corr * k_f;
@@ -11738,29 +11798,29 @@ comp_qfqr(
                      : exp(-(g_RT[1] - 2.000000 * g_RT[2]))) *
             (refCinv);
   // reaction 1:  H2 + O <=> H + OH
-  k_f = 124 * exp((1.686) * logT - (4042.33947640931) * invT);
+  k_f = 124 * exp((1.686) * logT - (4042.36251259559) * invT);
   qf[47] *= k_f;
   qr[47] *= k_f * (kc_fast ? (ge[1] * inv_ge[4] * ge[3] * inv_ge[2])
                            : exp(-(g_RT[1] - g_RT[2] + g_RT[3] - g_RT[4])));
   // reaction 2:  H2 + O <=> H + OH
-  k_f = 43800000000 * exp((-0.34) * logT - (17916.0229526454) * invT);
+  k_f = 43800000000 * exp((-0.34) * logT - (17916.1250511566) * invT);
   qf[48] *= k_f;
   qr[48] *= k_f * (kc_fast ? (ge[1] * inv_ge[4] * ge[3] * inv_ge[2])
                            : exp(-(g_RT[1] - g_RT[2] + g_RT[3] - g_RT[4])));
   // reaction 3:  H2 + OH <=> H + H2O
-  k_f = 220 * exp((1.51) * logT - (1726.03316371019) * invT);
+  k_f = 220 * exp((1.51) * logT - (1726.04299990077) * invT);
   qf[49] *= k_f;
   qr[49] *= k_f * (kc_fast ? (ge[1] * ge[4] * inv_ge[2] * inv_ge[5])
                            : exp(-(g_RT[1] - g_RT[2] + g_RT[4] - g_RT[5])));
   // reaction 4:  2 H + O2 <=> H2 + O2
-  k_f = 88000000000 * exp((-1.835) * logT - (402.573332643776) * invT);
+  k_f = 88000000000 * exp((-1.835) * logT - (402.575626799013) * invT);
   qf[31] *= k_f;
   qr[31] *= k_f *
             (kc_fast ? (inv_ge[1] * ge[2] * ge[2])
                      : exp(-(-g_RT[1] + 2.000000 * g_RT[2]))) *
             (refC);
   // reaction 5:  2 H + O2 <=> 2 OH
-  k_f = 40000000000 * exp((-1.835) * logT - (402.573332643776) * invT);
+  k_f = 40000000000 * exp((-1.835) * logT - (402.575626799013) * invT);
   qf[50] *= k_f;
   qr[50] *=
     k_f *
@@ -11768,14 +11828,14 @@ comp_qfqr(
              : exp(-(2.000000 * g_RT[2] - 2.000000 * g_RT[4] + g_RT[6]))) *
     (refC);
   // reaction 6:  H + O + O2 <=> OH + O2
-  k_f = 73500000000 * exp((-1.835) * logT - (402.573332643776) * invT);
+  k_f = 73500000000 * exp((-1.835) * logT - (402.575626799013) * invT);
   qf[32] *= k_f;
   qr[32] *= k_f *
             (kc_fast ? (inv_ge[4] * ge[2] * ge[3])
                      : exp(-(g_RT[2] + g_RT[3] - g_RT[4]))) *
             (refC);
   // reaction 7:  H + OH + O2 <=> H2O + O2
-  k_f = 25600000000 * exp((-1.835) * logT - (402.573332643776) * invT);
+  k_f = 25600000000 * exp((-1.835) * logT - (402.575626799013) * invT);
   qf[33] *= k_f;
   qr[33] *= k_f *
             (kc_fast ? (ge[4] * ge[2] * inv_ge[5])
@@ -11792,16 +11852,16 @@ comp_qfqr(
                      : exp(-(2.000000 * g_RT[3] - g_RT[6]))) *
             (refC);
   // reaction 9:  H + O2 <=> O + OH
-  k_f = 104000000 * exp(-(7692.16995349094) * invT);
+  k_f = 104000000 * exp(-(7692.21378906213) * invT);
   qf[51] *= k_f;
   qr[51] *= k_f * (kc_fast ? (inv_ge[4] * ge[6] * ge[2] * inv_ge[3])
                            : exp(-(g_RT[2] - g_RT[3] - g_RT[4] + g_RT[6])));
   // reaction 10:  H + OH (+M) <=> H2O (+M)
-  k_f = 25000000 * exp((0.234) * logT - (-57.366699901738) * invT);
+  k_f = 25000000 * exp((0.234) * logT - (-57.3670268188593) * invT);
   Corr = mixture + (-0.43) * sc[0] + (0.5) * sc[1] + (12) * sc[5] +
          (-1) * sc[6] + (-0.6) * sc[8];
   redP =
-    Corr / k_f * 4530000000 * exp(-1.81 * logT - (247.582599575922) * invT);
+    Corr / k_f * 4530000000 * exp(-1.81 * logT - (247.584010481393) * invT);
   F = redP / (1.0 + redP);
   logPred = log10(redP);
   logFcent = log10(
@@ -11817,7 +11877,7 @@ comp_qfqr(
                     : exp(-(g_RT[2] + g_RT[4] - g_RT[5]))) *
            (refC);
   // reaction 11:  2 OH <=> H2O + O
-  k_f = 2.88 * exp((1.79) * logT - (-880.629165158259) * invT);
+  k_f = 2.88 * exp((1.79) * logT - (-880.63418362284) * invT);
   qf[52] *= k_f;
   qr[52] *= k_f * (kc_fast ? (ge[4] * ge[4] * inv_ge[3] * inv_ge[5])
                            : exp(-(-g_RT[3] + 2.000000 * g_RT[4] - g_RT[5])));
@@ -11832,11 +11892,11 @@ comp_qfqr(
                      : exp(-(g_RT[2] + g_RT[3] - g_RT[4]))) *
             (refC);
   // reaction 13:  H2O2 (+M) <=> 2 OH (+M)
-  k_f = 2000000000000 * exp((0.9) * logT - (24531.3092413143) * invT);
+  k_f = 2000000000000 * exp((0.9) * logT - (24531.4490385313) * invT);
   Corr = mixture + (-0.12) * sc[0] + sc[1] + (8) * sc[5] + (0.5) * sc[6] +
          (0.5) * sc[7] + (8.9) * sc[9] + (0.86) * sc[25] + (1.4) * sc[26];
   redP =
-    Corr / k_f * 2.35302e+18 * exp(-2.2929 * logT - (24528.4912279858) * invT);
+    Corr / k_f * 2.35302e+18 * exp(-2.2929 * logT - (24528.6310091437) * invT);
   F = redP / (1.0 + redP);
   logPred = log10(redP);
   logFcent = log10((0.57) * exp(-T * 1e+30) + 0.43 * exp(-T * 1e-30) + 0.0);
@@ -11851,37 +11911,37 @@ comp_qfqr(
                     : exp(-(-2.000000 * g_RT[4] + g_RT[9]))) *
            (refCinv);
   // reaction 14:  H + H2O2 <=> H2O + OH
-  k_f = 24100000 * exp(-(1997.77016324474) * invT);
+  k_f = 24100000 * exp(-(1997.7815479901) * invT);
   qf[53] *= k_f;
   qr[53] *= k_f * (kc_fast ? (inv_ge[4] * ge[9] * ge[2] * inv_ge[5])
                            : exp(-(g_RT[2] - g_RT[4] - g_RT[5] + g_RT[9])));
   // reaction 15:  H + H2O2 <=> H2 + HO2
-  k_f = 16500 * exp((1) * logT - (3019.29999482832) * invT);
+  k_f = 16500 * exp((1) * logT - (3019.31720099259) * invT);
   qf[54] *= k_f;
   qr[54] *= k_f * (kc_fast ? (inv_ge[1] * inv_ge[10] * ge[9] * ge[2])
                            : exp(-(-g_RT[1] + g_RT[2] + g_RT[9] - g_RT[10])));
   // reaction 16:  H2O2 + O <=> HO2 + OH
-  k_f = 9.55 * exp((2) * logT - (1997.77016324474) * invT);
+  k_f = 9.55 * exp((2) * logT - (1997.7815479901) * invT);
   qf[55] *= k_f;
   qr[55] *= k_f * (kc_fast ? (inv_ge[4] * inv_ge[10] * ge[9] * ge[3])
                            : exp(-(g_RT[3] - g_RT[4] + g_RT[9] - g_RT[10])));
   // reaction 17:  H2O2 + OH <=> H2O + HO2
-  k_f = 1740000 * exp(-(160.022899725901) * invT);
+  k_f = 1740000 * exp(-(160.023811652608) * invT);
   qf[56] *= k_f;
   qr[56] *= k_f * (kc_fast ? (ge[4] * inv_ge[10] * ge[9] * inv_ge[5])
                            : exp(-(g_RT[4] - g_RT[5] + g_RT[9] - g_RT[10])));
   // reaction 18:  H2O2 + OH <=> H2O + HO2
-  k_f = 75900000 * exp(-(3657.88194373451) * invT);
+  k_f = 75900000 * exp(-(3657.90278900253) * invT);
   qf[57] *= k_f;
   qr[57] *= k_f * (kc_fast ? (ge[4] * inv_ge[10] * ge[9] * inv_ge[5])
                            : exp(-(g_RT[4] - g_RT[5] + g_RT[9] - g_RT[10])));
   // reaction 19:  H + HO2 <=> H2 + O2
-  k_f = 2.8 * exp((2.09) * logT - (-730.167382082648) * invT);
+  k_f = 2.8 * exp((2.09) * logT - (-730.171543106709) * invT);
   qf[58] *= k_f;
   qr[58] *= k_f * (kc_fast ? (inv_ge[1] * ge[10] * inv_ge[6] * ge[2])
                            : exp(-(-g_RT[1] + g_RT[2] - g_RT[6] + g_RT[10])));
   // reaction 20:  H + HO2 <=> 2 OH
-  k_f = 70790000 * exp(-(148.448916412392) * invT);
+  k_f = 70790000 * exp(-(148.449762382136) * invT);
   qf[59] *= k_f;
   qr[59] *= k_f * (kc_fast ? (inv_ge[4] * ge[10] * inv_ge[4] * ge[2])
                            : exp(-(g_RT[2] - 2.000000 * g_RT[4] + g_RT[10])));
@@ -11891,22 +11951,22 @@ comp_qfqr(
   qr[60] *= k_f * (kc_fast ? (inv_ge[4] * ge[10] * inv_ge[6] * ge[3])
                            : exp(-(g_RT[3] - g_RT[4] - g_RT[6] + g_RT[10])));
   // reaction 22:  HO2 + OH <=> H2O + O2
-  k_f = 193000000000000 * exp((-2.49) * logT - (293.999304829749) * invT);
+  k_f = 193000000000000 * exp((-2.49) * logT - (294.000980251319) * invT);
   qf[61] *= k_f;
   qr[61] *= k_f * (kc_fast ? (ge[4] * inv_ge[6] * ge[10] * inv_ge[5])
                            : exp(-(g_RT[4] - g_RT[5] - g_RT[6] + g_RT[10])));
   // reaction 23:  HO2 + OH <=> H2O + O2
-  k_f = 1210 * exp((1.24) * logT - (-657.996047872935) * invT);
+  k_f = 1210 * exp((1.24) * logT - (-657.999797612316) * invT);
   qf[62] *= k_f;
   qr[62] *= k_f * (kc_fast ? (ge[4] * inv_ge[6] * ge[10] * inv_ge[5])
                            : exp(-(g_RT[4] - g_RT[5] - g_RT[6] + g_RT[10])));
   // reaction 24:  2 HO2 <=> H2O2 + O2
-  k_f = 1.93e-08 * exp((4.12) * logT - (-2495.95466239141) * invT);
+  k_f = 1.93e-08 * exp((4.12) * logT - (-2495.96888615388) * invT);
   qf[63] *= k_f;
   qr[63] *= k_f * (kc_fast ? (inv_ge[6] * ge[10] * ge[10] * inv_ge[9])
                            : exp(-(-g_RT[6] - g_RT[9] + 2.000000 * g_RT[10])));
   // reaction 25:  2 HO2 <=> O2 + 2 OH
-  k_f = 641000000000 * exp((-1.54) * logT - (4297.47032597231) * invT);
+  k_f = 641000000000 * exp((-1.54) * logT - (4297.49481607946) * invT);
   qf[64] *= k_f;
   qr[64] *=
     k_f *
@@ -11917,7 +11977,7 @@ comp_qfqr(
   k_f = 4660000 * exp((0.44) * logT);
   Corr = mixture + (-1) * sc[0] + sc[1] + (16.6) * sc[5] + (-1) * sc[7] +
          (-1) * sc[8] + (2.25) * sc[25] + (3) * sc[26] + sc[27];
-  redP = Corr / k_f * 40662000 * exp(-1.4 * logT - (-90.8492271943867) * invT);
+  redP = Corr / k_f * 40662000 * exp(-1.4 * logT - (-90.8497449192667) * invT);
   F = redP / (1.0 + redP);
   logPred = log10(redP);
   logFcent =
@@ -11936,7 +11996,7 @@ comp_qfqr(
   k_f = 4660000 * exp((0.44) * logT);
   Corr = mixture;
   redP =
-    Corr / k_f * 191000000 * exp(-1.5568 * logT - (127.746582781186) * invT);
+    Corr / k_f * 191000000 * exp(-1.5568 * logT - (127.747310773997) * invT);
   F = redP / (1.0 + redP);
   logPred = log10(redP);
   logFcent =
@@ -11970,18 +12030,37 @@ comp_qfqr(
                     : exp(-(g_RT[2] + g_RT[6] - g_RT[10]))) *
            (refC);
   // reaction 29:  H + O2 + AR <=> HO2 + AR
-  k_f = 6885210 * exp((-1.1925) * logT - (30.869172182125) * invT);
+  {
+    const amrex::Real logp[11] = {
+      6.92091826550842, 9.22350335850246, 11.5260884514965, 13.1355263639306,
+      13.8286735444906, 14.5218207250505, 14.9272858331587, 15.2149679056104,
+      15.4381114569247, 16.1312586374846, 17.2298709261527};
+    const int off[12] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11};
+    const amrex::Real a[11] = {6937020,   6779140,   6885210,   8114740,
+                               9852410,   13745100,  266805000, 388385000,
+                               511621000, 871701000, 290584000};
+    const amrex::Real b[11] = {-1.1912, -1.1893, -1.1925, -1.2141,
+                               -1.2389, -1.2808, -1.6788, -1.7252,
+                               -1.7589, -1.8195, -1.6631};
+    const amrex::Real ea[11] = {
+      5.74062779424722, 11.8283764227019, 30.8693480970882, 74.6873399423533,
+      115.233750634483, 180.641219159585, 307.208480127528, 375.540157361791,
+      431.303926746924, 599.832651735194, 751.553341085072};
+    amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+    k_f = plog_rate(
+      logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+  }
   qf[36] *= k_f;
   qr[36] *= k_f *
             (kc_fast ? (ge[6] * inv_ge[10] * ge[2])
                      : exp(-(g_RT[2] + g_RT[6] - g_RT[10]))) *
             (refC);
   // reaction 30:  CO + O (+M) <=> CO2 (+M)
-  k_f = 13620 * exp(-(1199.66853127845) * invT);
+  k_f = 13620 * exp(-(1199.67536786106) * invT);
   Corr = mixture + (-0.3) * sc[0] + sc[1] + (11) * sc[5] + (-0.3) * sc[8] +
          (2.6) * sc[25] + (0.75) * sc[26];
   redP =
-    Corr / k_f * 1173000000000 * exp(-2.79 * logT - (2108.98104638758) * invT);
+    Corr / k_f * 1173000000000 * exp(-2.79 * logT - (2108.99306489333) * invT);
   Corr = redP / (1. + redP);
   qf[28] *= Corr * k_f;
   qr[28] *= Corr * k_f *
@@ -11989,18 +12068,30 @@ comp_qfqr(
                      : exp(-(g_RT[3] - g_RT[25] + g_RT[26]))) *
             (refC);
   // reaction 31:  CO + OH <=> CO2 + H
-  k_f = 0.750086818110789 *
-        exp((1.74783886292387) * logT - (-366.128076728112) * invT);
+  {
+    const amrex::Real logp[5] = {
+      7.19475493113815, 9.49734002413219, 11.7999251171262, 14.1031183901603,
+      16.4057034831544};
+    const int off[6] = {0, 1, 2, 3, 4, 5};
+    const amrex::Real a[5] = {0.21, 0.25, 0.87, 6.8, 23};
+    const amrex::Real b[5] = {1.9, 1.88, 1.73, 1.48, 1.35};
+    const amrex::Real ea[5] = {
+      -535.425583642687, -524.857973439213, -344.705380446655, 24.1545376079408,
+      490.135825627798};
+    amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+    k_f = plog_rate(
+      logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+  }
   qf[65] *= k_f;
   qr[65] *= k_f * (kc_fast ? (ge[4] * ge[26] * inv_ge[25] * inv_ge[2])
                            : exp(-(-g_RT[2] + g_RT[4] - g_RT[25] + g_RT[26])));
   // reaction 32:  CO + HO2 <=> CO2 + OH
-  k_f = 0.00835 * exp((2.55) * logT - (8333.26798572616) * invT);
+  k_f = 0.00835 * exp((2.55) * logT - (8333.31547473956) * invT);
   qf[66] *= k_f;
   qr[66] *= k_f * (kc_fast ? (inv_ge[4] * ge[10] * ge[26] * inv_ge[25])
                            : exp(-(-g_RT[4] + g_RT[10] - g_RT[25] + g_RT[26])));
   // reaction 33:  CO + O2 <=> CO2 + O
-  k_f = 1119000 * exp(-(24003.4349588851) * invT);
+  k_f = 1119000 * exp(-(24003.5717478911) * invT);
   qf[67] *= k_f;
   qr[67] *= k_f * (kc_fast ? (ge[6] * ge[26] * inv_ge[25] * inv_ge[3])
                            : exp(-(-g_RT[3] + g_RT[6] - g_RT[25] + g_RT[26])));
@@ -12010,7 +12101,7 @@ comp_qfqr(
          (0.43) * sc[7] + (1.86) * sc[25] + (1.14) * sc[26] + (1.86) * sc[27] +
          (3.29) * sc[39];
   redP =
-    Corr / k_f * 1.134e+19 * exp(-4.115 * logT - (1126.19889807096) * invT);
+    Corr / k_f * 1.134e+19 * exp(-4.115 * logT - (1126.20531597024) * invT);
   F = redP / (1.0 + redP);
   logPred = log10(redP);
   logFcent = log10(
@@ -12027,37 +12118,37 @@ comp_qfqr(
                     : exp(-(g_RT[2] - g_RT[27] + g_RT[28]))) *
            (refC);
   // reaction 35:  CH4 + H <=> CH3 + H2
-  k_f = 0.00408 * exp((3.16) * logT - (4406.16512578613) * invT);
+  k_f = 0.00408 * exp((3.16) * logT - (4406.19023531519) * invT);
   qf[68] *= k_f;
   qr[68] *= k_f * (kc_fast ? (inv_ge[1] * ge[27] * ge[2] * inv_ge[28])
                            : exp(-(-g_RT[1] + g_RT[2] + g_RT[27] - g_RT[28])));
   // reaction 36:  CH4 + O <=> CH3 + OH
-  k_f = 4.9 * exp((2.2) * logT - (3819.91771012363) * invT);
+  k_f = 4.9 * exp((2.2) * logT - (3819.93947878913) * invT);
   qf[69] *= k_f;
   qr[69] *= k_f * (kc_fast ? (inv_ge[4] * ge[27] * ge[3] * inv_ge[28])
                            : exp(-(g_RT[3] - g_RT[4] + g_RT[27] - g_RT[28])));
   // reaction 37:  CH4 + OH <=> CH3 + H2O
-  k_f = 5.65476 * exp((1.9369) * logT - (1336.6793328771) * invT);
+  k_f = 5.65476 * exp((1.9369) * logT - (1336.68695024677) * invT);
   qf[70] *= k_f;
   qr[70] *= k_f * (kc_fast ? (ge[4] * inv_ge[28] * inv_ge[5] * ge[27])
                            : exp(-(g_RT[4] - g_RT[5] + g_RT[27] - g_RT[28])));
   // reaction 38:  CH4 + HO2 <=> CH3 + H2O2
-  k_f = 1.12e-05 * exp((3.74) * logT - (10572.0789318914) * invT);
+  k_f = 1.12e-05 * exp((3.74) * logT - (10572.1391792756) * invT);
   qf[71] *= k_f;
   qr[71] *= k_f * (kc_fast ? (ge[10] * inv_ge[28] * inv_ge[9] * ge[27])
                            : exp(-(-g_RT[9] + g_RT[10] + g_RT[27] - g_RT[28])));
   // reaction 39:  CH3O2 + CH4 <=> CH3 + CH3O2H
-  k_f = 4.45e-09 * exp((4.691) * logT - (9997.90871620817) * invT);
+  k_f = 4.45e-09 * exp((4.691) * logT - (9997.96569155348) * invT);
   qf[72] *= k_f;
   qr[72] *= k_f * (kc_fast ? (ge[29] * inv_ge[30] * ge[27] * inv_ge[28])
                            : exp(-(g_RT[27] - g_RT[28] + g_RT[29] - g_RT[30])));
   // reaction 40:  CH3 + HO2 <=> CH4 + O2
-  k_f = 0.00194633 * exp((2.83) * logT - (-1876.9981634516) * invT);
+  k_f = 0.00194633 * exp((2.83) * logT - (-1877.0088599504) * invT);
   qf[73] *= k_f;
   qr[73] *= k_f * (kc_fast ? (inv_ge[6] * ge[10] * ge[28] * inv_ge[27])
                            : exp(-(-g_RT[6] + g_RT[10] - g_RT[27] + g_RT[28])));
   // reaction 41:  CH2 + CH4 <=> 2 CH3
-  k_f = 2.46 * exp((2) * logT - (4161.60182620503) * invT);
+  k_f = 2.46 * exp((2) * logT - (4161.62554203479) * invT);
   qf[74] *= k_f;
   qr[74] *= k_f * (kc_fast ? (inv_ge[28] * inv_ge[28] * ge[31] * ge[27])
                            : exp(-(g_RT[27] - 2.000000 * g_RT[28] + g_RT[31])));
@@ -12066,7 +12157,7 @@ comp_qfqr(
   Corr = mixture + sc[1] + (5) * sc[5] + (-0.3) * sc[8] + sc[25] +
          (0.5) * sc[26] + sc[27] + (2) * sc[39];
   redP = Corr / k_f * 104000000000000 *
-         exp(-2.76 * logT - (805.146665287552) * invT);
+         exp(-2.76 * logT - (805.151253598025) * invT);
   F = redP / (1.0 + redP);
   logPred = log10(redP);
   logFcent = log10(
@@ -12083,7 +12174,7 @@ comp_qfqr(
                     : exp(-(g_RT[2] - g_RT[28] + g_RT[31]))) *
            (refC);
   // reaction 43:  CH2 + O2 => CO2 + 2 H
-  k_f = 4620 * exp((0.993) * logT - (100.643333160944) * invT);
+  k_f = 4620 * exp((0.993) * logT - (100.643906699753) * invT);
   qf[75] *= k_f;
   qr[75] *=
     k_f *
@@ -12091,7 +12182,7 @@ comp_qfqr(
              : exp(-(-2.000000 * g_RT[2] + g_RT[6] - g_RT[25] + g_RT[31]))) *
     (refCinv);
   // reaction 44:  CH2 + O2 <=> CH2O + O
-  k_f = 0.156 * exp((2.42) * logT - (807.15953195077) * invT);
+  k_f = 0.156 * exp((2.42) * logT - (807.16413173202) * invT);
   qf[76] *= k_f;
   qr[76] *= k_f * (kc_fast ? (ge[6] * inv_ge[33] * inv_ge[3] * ge[31])
                            : exp(-(-g_RT[3] + g_RT[6] + g_RT[31] - g_RT[33])));
@@ -12104,17 +12195,17 @@ comp_qfqr(
              : exp(-(-2.000000 * g_RT[2] + g_RT[3] - g_RT[26] + g_RT[31]))) *
     (refCinv);
   // reaction 46:  CH2 + H2 <=> CH3 + H
-  k_f = 0.44 * exp((2.39) * logT - (3698.64249366469) * invT);
+  k_f = 0.44 * exp((2.39) * logT - (3698.66357121593) * invT);
   qf[78] *= k_f;
   qr[78] *= k_f * (kc_fast ? (ge[1] * inv_ge[28] * ge[31] * inv_ge[2])
                            : exp(-(g_RT[1] - g_RT[2] - g_RT[28] + g_RT[31])));
   // reaction 47:  CH2 + OH <=> CH2O + H
-  k_f = 28000000 * exp((0.1228) * logT - (-81.0178831945599) * invT);
+  k_f = 28000000 * exp((0.1228) * logT - (-81.0183448933013) * invT);
   qf[79] *= k_f;
   qr[79] *= k_f * (kc_fast ? (ge[4] * inv_ge[33] * inv_ge[2] * ge[31])
                            : exp(-(-g_RT[2] + g_RT[4] + g_RT[31] - g_RT[33])));
   // reaction 48:  2 CH2 => C2H2 + 2 H
-  k_f = 70000000 * exp((0.0022) * logT - (4.02573332643776) * invT);
+  k_f = 70000000 * exp((0.0022) * logT - (4.02575626799013) * invT);
   qf[80] *= k_f;
   qr[80] *=
     k_f *
@@ -12122,12 +12213,12 @@ comp_qfqr(
              : exp(-(-2.000000 * g_RT[2] + 2.000000 * g_RT[31] - g_RT[43]))) *
     (refCinv);
   // reaction 49:  2 CH2 <=> C2H2 + H2
-  k_f = 18000000 * exp((0.0022) * logT - (4.02573332643776) * invT);
+  k_f = 18000000 * exp((0.0022) * logT - (4.02575626799013) * invT);
   qf[81] *= k_f;
   qr[81] *= k_f * (kc_fast ? (inv_ge[1] * inv_ge[43] * ge[31] * ge[31])
                            : exp(-(-g_RT[1] + 2.000000 * g_RT[31] - g_RT[43])));
   // reaction 50:  CH2 + CH3 <=> C2H4 + H
-  k_f = 1200000000 * exp((-0.3432) * logT - (76.9921498681221) * invT);
+  k_f = 1200000000 * exp((-0.3432) * logT - (76.9925886253112) * invT);
   qf[82] *= k_f;
   qr[82] *= k_f * (kc_fast ? (inv_ge[34] * ge[28] * inv_ge[2] * ge[31])
                            : exp(-(-g_RT[2] + g_RT[28] + g_RT[31] - g_RT[34])));
@@ -12151,54 +12242,106 @@ comp_qfqr(
                     : exp(-(g_RT[6] + g_RT[28] - g_RT[29]))) *
            (refC);
   // reaction 52:  CH3 + O2 <=> CH3O + O
-  k_f = 7546000 * exp(-(14251.0959755897) * invT);
+  k_f = 7546000 * exp(-(14251.177188685) * invT);
   qf[83] *= k_f;
   qr[83] *= k_f * (kc_fast ? (ge[6] * inv_ge[35] * ge[28] * inv_ge[3])
                            : exp(-(-g_RT[3] + g_RT[6] + g_RT[28] - g_RT[35])));
   // reaction 53:  CH3 + O2 <=> CH2O + OH
-  k_f = 6.969e-05 * exp((2.858) * logT - (4916.95017024455) * invT);
+  k_f = 6.969e-05 * exp((2.858) * logT - (4916.97819059778) * invT);
   qf[84] *= k_f;
   qr[84] *= k_f * (kc_fast ? (inv_ge[4] * ge[6] * ge[28] * inv_ge[33])
                            : exp(-(-g_RT[4] + g_RT[6] + g_RT[28] - g_RT[33])));
   // reaction 54:  CH3O2 <=> CH2O + OH
-  k_f = 4.45e+24 * exp((-6.39) * logT - (16772.2114712713) * invT);
+  {
+    const amrex::Real logp[5] = {
+      6.92091826550842, 9.22350335850246, 11.5260884514965, 13.8286735444906,
+      16.1312586374846};
+    const int off[6] = {0, 1, 2, 3, 4, 5};
+    const amrex::Real a[5] = {6.33e+27, 5.07e+26, 4.45e+24, 8.79e+20, 4.31e+19};
+    const amrex::Real b[5] = {-7.76, -7.27, -6.39, -4.86, -3.86};
+    const amrex::Real ea[5] = {
+      16460.3109407446, 16591.1480194543, 16772.3070515139, 16993.7236462533,
+      18251.7724800002};
+    amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+    k_f = plog_rate(
+      logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+  }
   qf[85] *= k_f;
   qr[85] *= k_f *
             (kc_fast ? (inv_ge[4] * ge[29] * inv_ge[33])
                      : exp(-(-g_RT[4] + g_RT[29] - g_RT[33]))) *
             (refCinv);
   // reaction 55:  CH3O2 <=> CH2O2H
-  k_f = 227231 * exp((2.3807) * logT - (20938.6944991346) * invT);
+  k_f = 227231 * exp((2.3807) * logT - (20938.8138230236) * invT);
   qf[86] *= k_f;
   qr[86] *=
     k_f * (kc_fast ? (ge[29] * inv_ge[36]) : exp(-(g_RT[29] - g_RT[36])));
   // reaction 56:  CH3 + O <=> CH2O + H
-  k_f = 55400000 * exp((0.05) * logT - (-68.4374665494419) * invT);
+  k_f = 55400000 * exp((0.05) * logT - (-68.4378565558322) * invT);
   qf[87] *= k_f;
   qr[87] *= k_f * (kc_fast ? (ge[28] * inv_ge[2] * inv_ge[33] * ge[3])
                            : exp(-(-g_RT[2] + g_RT[3] + g_RT[28] - g_RT[33])));
   // reaction 57:  CH3 + OH <=> CH2 + H2O
-  k_f = 0.04293 * exp((2.568) * logT - (2011.75958655411) * invT);
+  k_f = 0.04293 * exp((2.568) * logT - (2011.77105102137) * invT);
   qf[88] *= k_f;
   qr[88] *= k_f * (kc_fast ? (ge[4] * ge[28] * inv_ge[31] * inv_ge[5])
                            : exp(-(g_RT[4] - g_RT[5] + g_RT[28] - g_RT[31])));
   // reaction 58:  CH3 + OH <=> CH2O + H2
-  k_f = 16.5 * exp((0.973) * logT - (-1011.46549826749) * invT);
+  {
+    const amrex::Real logp[5] = {
+      6.92091826550842, 9.22350335850246, 11.5260884514965, 13.8286735444906,
+      16.1312586374846};
+    const int off[6] = {0, 1, 2, 3, 4, 5};
+    const amrex::Real a[5] = {0.3502, 0.8854, 16.5, 5374, 9494000000000};
+    const amrex::Real b[5] = {1.441, 1.327, 0.973, 0.287, -2.199};
+    const amrex::Real ea[5] = {
+      -1632.44416667, -1497.07811215883, -1011.47126233252, 140.901469379654,
+      4915.95162274944};
+    amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+    k_f = plog_rate(
+      logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+  }
   qf[89] *= k_f;
   qr[89] *= k_f * (kc_fast ? (inv_ge[1] * ge[4] * ge[28] * inv_ge[33])
                            : exp(-(-g_RT[1] + g_RT[4] + g_RT[28] - g_RT[33])));
   // reaction 59:  CH3 + OH <=> CH2OH + H
-  k_f = 30459 * exp((0.833) * logT - (1796.48349692285) * invT);
+  {
+    const amrex::Real logp[5] = {
+      6.92091826550842, 9.22350335850246, 11.5260884514965, 13.8286735444906,
+      16.1312586374846};
+    const int off[6] = {0, 1, 2, 3, 4, 5};
+    const amrex::Real a[5] = {10536.5, 11745.5, 30459, 9912500, 233350000};
+    const amrex::Real b[5] = {0.965, 0.95, 0.833, 0.134, -0.186};
+    const amrex::Real ea[5] = {
+      1615.33470253104, 1635.46348387099, 1796.49373459059, 2838.15816893304,
+      4327.68798808939};
+    amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+    k_f = plog_rate(
+      logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+  }
   qf[90] *= k_f;
   qr[90] *= k_f * (kc_fast ? (ge[4] * inv_ge[44] * inv_ge[2] * ge[28])
                            : exp(-(-g_RT[2] + g_RT[4] + g_RT[28] - g_RT[44])));
   // reaction 60:  CH3 + OH <=> CH3O + H
-  k_f = 1230 * exp((1.011) * logT - (6013.4391563664) * invT);
+  {
+    const amrex::Real logp[5] = {
+      6.92091826550842, 9.22350335850246, 11.5260884514965, 13.8286735444906,
+      16.1312586374846};
+    const int off[6] = {0, 1, 2, 3, 4, 5};
+    const amrex::Real a[5] = {1186, 1188, 1230, 1798, 52420};
+    const amrex::Real b[5] = {1.016, 1.016, 1.011, 0.965, 0.551};
+    const amrex::Real ea[5] = {
+      6008.44122997526, 6008.44122997526, 6013.47342531025, 6068.82757399512,
+      6577.07930282887};
+    amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+    k_f = plog_rate(
+      logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+  }
   qf[91] *= k_f;
   qr[91] *= k_f * (kc_fast ? (ge[4] * inv_ge[35] * ge[28] * inv_ge[2])
                            : exp(-(-g_RT[2] + g_RT[4] + g_RT[28] - g_RT[35])));
   // reaction 61:  CH3 + HO2 <=> CH3O + OH
-  k_f = 1000000 * exp((0.269) * logT - (-345.961457740745) * invT);
+  k_f = 1000000 * exp((0.269) * logT - (-345.963429280401) * invT);
   qf[92] *= k_f;
   qr[92] *= k_f * (kc_fast ? (inv_ge[4] * ge[10] * inv_ge[35] * ge[28])
                            : exp(-(-g_RT[4] + g_RT[10] + g_RT[28] - g_RT[35])));
@@ -12213,7 +12356,7 @@ comp_qfqr(
   qr[94] *= k_f * (kc_fast ? (inv_ge[4] * ge[29] * inv_ge[35] * ge[2])
                            : exp(-(g_RT[2] - g_RT[4] + g_RT[29] - g_RT[35])));
   // reaction 64:  CH3O2 + HO2 <=> CH3O2H + O2
-  k_f = 166000 * exp(-(-880.629165158259) * invT);
+  k_f = 166000 * exp(-(-880.63418362284) * invT);
   qf[95] *= k_f;
   qr[95] *= k_f * (kc_fast ? (inv_ge[6] * ge[10] * ge[29] * inv_ge[30])
                            : exp(-(-g_RT[6] + g_RT[10] + g_RT[29] - g_RT[30])));
@@ -12223,17 +12366,30 @@ comp_qfqr(
   qr[96] *= k_f * (kc_fast ? (ge[4] * inv_ge[10] * ge[29] * inv_ge[35])
                            : exp(-(g_RT[4] - g_RT[10] + g_RT[29] - g_RT[35])));
   // reaction 66:  CH3O2 + OH <=> CH3OH + O2
-  k_f = 222 * exp((1.04) * logT - (1787.92881360417) * invT);
+  {
+    const amrex::Real logp[5] = {
+      6.92091826550842, 9.22350335850246, 11.5260884514965, 13.8286735444906,
+      16.1312586374846};
+    const int off[6] = {0, 1, 2, 3, 4, 5};
+    const amrex::Real a[5] = {271, 259, 222, 857, 310000};
+    const amrex::Real b[5] = {1.01, 1.02, 1.04, 0.87, 0.17};
+    const amrex::Real ea[5] = {
+      1748.68787890821, 1756.73939144419, 1787.93900252111, 1570.04494451615,
+      497.180899096781};
+    amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+    k_f = plog_rate(
+      logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+  }
   qf[97] *= k_f;
   qr[97] *= k_f * (kc_fast ? (ge[4] * inv_ge[6] * ge[29] * inv_ge[37])
                            : exp(-(g_RT[4] - g_RT[6] + g_RT[29] - g_RT[37])));
   // reaction 67:  CH3 + CH3O2 <=> CH2O + CH3OH
-  k_f = 4.39 * exp((1.55) * logT - (-950.827890038018) * invT);
+  k_f = 4.39 * exp((1.55) * logT - (-950.833308545918) * invT);
   qf[98] *= k_f;
   qr[98] *= k_f * (kc_fast ? (ge[29] * inv_ge[33] * ge[28] * inv_ge[37])
                            : exp(-(g_RT[28] + g_RT[29] - g_RT[33] - g_RT[37])));
   // reaction 68:  CH3O2 + HO2 => CH2O + H2O + O2
-  k_f = 24700 * exp(-(-790.05016531341) * invT);
+  k_f = 24700 * exp(-(-790.054667593062) * invT);
   qf[99] *= k_f;
   qr[99] *=
     k_f *
@@ -12241,19 +12397,19 @@ comp_qfqr(
              : exp(-(-g_RT[5] - g_RT[6] + g_RT[10] + g_RT[29] - g_RT[33]))) *
     (refCinv);
   // reaction 69:  CH3O2H + HO2 <=> CH3O2 + H2O2
-  k_f = 0.041 * exp((2.5) * logT - (5135.82929120297) * invT);
+  k_f = 0.041 * exp((2.5) * logT - (5135.8585588884) * invT);
   qf[100] *= k_f;
   qr[100] *=
     k_f * (kc_fast ? (ge[10] * inv_ge[29] * ge[30] * inv_ge[9])
                    : exp(-(-g_RT[9] + g_RT[10] - g_RT[29] + g_RT[30])));
   // reaction 70:  CH3 + CH3O2 <=> 2 CH3O
-  k_f = 543957 * exp((0.353) * logT - (-734.696332074891) * invT);
+  k_f = 543957 * exp((0.353) * logT - (-734.700518908198) * invT);
   qf[101] *= k_f;
   qr[101] *=
     k_f * (kc_fast ? (inv_ge[35] * ge[29] * ge[28] * inv_ge[35])
                    : exp(-(g_RT[28] + g_RT[29] - 2.000000 * g_RT[35])));
   // reaction 71:  2 CH3O2 => CH2O + CH3OH + O2
-  k_f = 311000000 * exp((-1.61) * logT - (-528.88071576076) * invT);
+  k_f = 311000000 * exp((-1.61) * logT - (-528.883729707203) * invT);
   qf[102] *= k_f;
   qr[102] *=
     k_f *
@@ -12261,7 +12417,7 @@ comp_qfqr(
              : exp(-(-g_RT[6] + 2.000000 * g_RT[29] - g_RT[33] - g_RT[37]))) *
     (refCinv);
   // reaction 72:  2 CH3O2 => 2 CH3O + O2
-  k_f = 14000000000 * exp((-1.61) * logT - (935.982998396779) * invT);
+  k_f = 14000000000 * exp((-1.61) * logT - (935.988332307704) * invT);
   qf[103] *= k_f;
   qr[103] *=
     k_f *
@@ -12269,7 +12425,7 @@ comp_qfqr(
              : exp(-(-g_RT[6] + 2.000000 * g_RT[29] - 2.000000 * g_RT[35]))) *
     (refCinv);
   // reaction 73:  CH3O2H + H <=> CH2O + H2 + OH
-  k_f = 0.0629 * exp((3.01) * logT - (3526.03917729367) * invT);
+  k_f = 0.0629 * exp((3.01) * logT - (3526.05927122585) * invT);
   qf[104] *= k_f;
   qr[104] *=
     k_f *
@@ -12277,20 +12433,20 @@ comp_qfqr(
              : exp(-(-g_RT[1] + g_RT[2] - g_RT[4] + g_RT[30] - g_RT[33]))) *
     (refCinv);
   // reaction 74:  CH3O2H + H <=> CH3O2 + H2
-  k_f = 5.51e-05 * exp((3.56) * logT - (1315.91158107934) * invT);
+  k_f = 5.51e-05 * exp((3.56) * logT - (1315.91908009927) * invT);
   qf[105] *= k_f;
   qr[105] *= k_f * (kc_fast ? (inv_ge[1] * inv_ge[29] * ge[30] * ge[2])
                             : exp(-(-g_RT[1] + g_RT[2] - g_RT[29] + g_RT[30])));
   // reaction 75:  CH3O2H + H <=> CH3O + H2O
-  k_f = 8.413e-06 * exp((3.83) * logT - (1056.75499818991) * invT);
+  k_f = 8.413e-06 * exp((3.83) * logT - (1056.76102034741) * invT);
   qf[106] *= k_f;
   qr[106] *= k_f * (kc_fast ? (inv_ge[35] * ge[30] * ge[2] * inv_ge[5])
                             : exp(-(g_RT[2] - g_RT[5] + g_RT[30] - g_RT[35])));
   // reaction 76:  CH3O2H (+M) <=> CH3O + OH (+M)
-  k_f = 4.04972e+19 * exp((-1.153) * logT - (22267.5890701917) * invT);
+  k_f = 4.04972e+19 * exp((-1.153) * logT - (22267.7159670871) * invT);
   Corr = mixture;
   redP =
-    Corr / k_f * 3.80285e+36 * exp(-7.502 * logT - (23528.4487480321) * invT);
+    Corr / k_f * 3.80285e+36 * exp(-7.502 * logT - (23528.5828302216) * invT);
   F = redP / (1.0 + redP);
   logPred = log10(redP);
   logFcent = log10(
@@ -12307,41 +12463,53 @@ comp_qfqr(
                     : exp(-(-g_RT[4] + g_RT[30] - g_RT[35]))) *
            (refCinv);
   // reaction 77:  CH2O2H <=> CH2O + OH
-  k_f = 2400000000000 * exp((-0.925) * logT - (788.540515315996) * invT);
+  {
+    const amrex::Real logp[4] = {
+      8.30721262662831, 11.5260884514965, 13.8286735444906, 16.1312586374846};
+    const int off[5] = {0, 1, 2, 3, 4};
+    const amrex::Real a[4] = {
+      96000000000, 2400000000000, 25000000000000, 700000000000000};
+    const amrex::Real b[4] = {-0.925, -0.925, -0.927, -1.064};
+    const amrex::Real ea[4] = {
+      788.545008992566, 788.545008992566, 794.583643394551, 877.614866421848};
+    amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+    k_f = plog_rate(
+      logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+  }
   qf[107] *= k_f;
   qr[107] *= k_f *
              (kc_fast ? (inv_ge[4] * ge[36] * inv_ge[33])
                       : exp(-(-g_RT[4] - g_RT[33] + g_RT[36]))) *
              (refCinv);
   // reaction 78:  CH3O + OH <=> CH2O + H2O
-  k_f = 0.00036192 * exp((2.4976) * logT - (950.802729204727) * invT);
+  k_f = 0.00036192 * exp((2.4976) * logT - (950.808147569243) * invT);
   qf[108] *= k_f;
   qr[108] *= k_f * (kc_fast ? (ge[4] * ge[35] * inv_ge[33] * inv_ge[5])
                             : exp(-(g_RT[4] - g_RT[5] - g_RT[33] + g_RT[35])));
   // reaction 79:  CH3O2H + O <=> CH2O2H + OH
-  k_f = 16000000 * exp(-(2390.27916257242) * invT);
+  k_f = 16000000 * exp(-(2390.29278411914) * invT);
   qf[109] *= k_f;
   qr[109] *= k_f * (kc_fast ? (inv_ge[4] * inv_ge[36] * ge[30] * ge[3])
                             : exp(-(g_RT[3] - g_RT[4] + g_RT[30] - g_RT[36])));
   // reaction 80:  CH3O2H + O <=> CH3O2 + OH
-  k_f = 8700000 * exp(-(2390.27916257242) * invT);
+  k_f = 8700000 * exp(-(2390.29278411914) * invT);
   qf[110] *= k_f;
   qr[110] *= k_f * (kc_fast ? (inv_ge[4] * inv_ge[29] * ge[30] * ge[3])
                             : exp(-(g_RT[3] - g_RT[4] - g_RT[29] + g_RT[30])));
   // reaction 81:  CH3O2H + OH <=> CH3O2 + H2O
-  k_f = 1100000 * exp(-(-219.905682956663) * invT);
+  k_f = 1100000 * exp(-(-219.906936138961) * invT);
   qf[111] *= k_f;
   qr[111] *= k_f * (kc_fast ? (ge[4] * inv_ge[29] * ge[30] * inv_ge[5])
                             : exp(-(g_RT[4] - g_RT[5] - g_RT[29] + g_RT[30])));
   // reaction 82:  CH3O2H + OH <=> CH2O2H + H2O
-  k_f = 720000 * exp(-(-129.829899777618) * invT);
+  k_f = 720000 * exp(-(-129.830639642682) * invT);
   qf[112] *= k_f;
   qr[112] *= k_f * (kc_fast ? (ge[4] * inv_ge[36] * ge[30] * inv_ge[5])
                             : exp(-(g_RT[4] - g_RT[5] + g_RT[30] - g_RT[36])));
   // reaction 83:  CH3OH (+M) <=> CH3 + OH (+M)
-  k_f = 2.084e+18 * exp((-0.615) * logT - (46567.9721835682) * invT);
+  k_f = 2.084e+18 * exp((-0.615) * logT - (46568.2375616959) * invT);
   Corr = mixture;
-  redP = Corr / k_f * 1.5e+37 * exp(-6.995 * logT - (49311.3081588693) * invT);
+  redP = Corr / k_f * 1.5e+37 * exp(-6.995 * logT - (49311.5891705178) * invT);
   F = redP / (1.0 + redP);
   logPred = log10(redP);
   logFcent = log10(
@@ -12358,9 +12526,9 @@ comp_qfqr(
                     : exp(-(-g_RT[4] - g_RT[28] + g_RT[37]))) *
            (refCinv);
   // reaction 84:  CH3OH (+M) <=> CH2OH + H (+M)
-  k_f = 0.007896 * exp((5.038) * logT - (42505.4033971936) * invT);
+  k_f = 0.007896 * exp((5.038) * logT - (42505.6456238536) * invT);
   Corr = mixture;
-  redP = Corr / k_f * 3.39e+36 * exp(-7.244 * logT - (52953.4897426307) * invT);
+  redP = Corr / k_f * 3.39e+36 * exp(-7.244 * logT - (52953.7915100751) * invT);
   F = redP / (1.0 + redP);
   logPred = log10(redP);
   logFcent = log10(
@@ -12377,32 +12545,32 @@ comp_qfqr(
                      : exp(-(-g_RT[2] + g_RT[37] - g_RT[44]))) *
             (refCinv);
   // reaction 85:  CH3OH + H <=> CH2OH + H2
-  k_f = 0.00135 * exp((3.2) * logT - (1755.21973032686) * invT);
+  k_f = 0.00135 * exp((3.2) * logT - (1755.2297328437) * invT);
   qf[113] *= k_f;
   qr[113] *= k_f * (kc_fast ? (inv_ge[1] * inv_ge[44] * ge[37] * ge[2])
                             : exp(-(-g_RT[1] + g_RT[2] + g_RT[37] - g_RT[44])));
   // reaction 86:  CH3OH + H <=> CH3O + H2
-  k_f = 0.041 * exp((2.658) * logT - (4640.16087538532) * invT);
+  k_f = 0.041 * exp((2.658) * logT - (4640.18731839212) * invT);
   qf[114] *= k_f;
   qr[114] *= k_f * (kc_fast ? (inv_ge[1] * inv_ge[35] * ge[37] * ge[2])
                             : exp(-(-g_RT[1] + g_RT[2] - g_RT[35] + g_RT[37])));
   // reaction 87:  CH3OH + O <=> CH3O + OH
-  k_f = 1700000 * exp(-(1149.85008136378) * invT);
+  k_f = 1700000 * exp(-(1149.85663404468) * invT);
   qf[115] *= k_f;
   qr[115] *= k_f * (kc_fast ? (inv_ge[4] * inv_ge[35] * ge[37] * ge[3])
                             : exp(-(g_RT[3] - g_RT[4] - g_RT[35] + g_RT[37])));
   // reaction 88:  CH3OH + O <=> CH2OH + OH
-  k_f = 0.388 * exp((2.5) * logT - (1549.90733067854) * invT);
+  k_f = 0.388 * exp((2.5) * logT - (1549.9161631762) * invT);
   qf[116] *= k_f;
   qr[116] *= k_f * (kc_fast ? (inv_ge[4] * inv_ge[44] * ge[37] * ge[3])
                             : exp(-(g_RT[3] - g_RT[4] + g_RT[37] - g_RT[44])));
   // reaction 89:  CH3OH + OH <=> CH3O + H2O
-  k_f = 0.00015 * exp((3.03) * logT - (-383.954316009001) * invT);
+  k_f = 0.00015 * exp((3.03) * logT - (-383.956504059558) * invT);
   qf[117] *= k_f;
   qr[117] *= k_f * (kc_fast ? (ge[4] * inv_ge[35] * ge[37] * inv_ge[5])
                             : exp(-(g_RT[4] - g_RT[5] - g_RT[35] + g_RT[37])));
   // reaction 90:  CH3OH + OH <=> CH2OH + H2O
-  k_f = 0.0308 * exp((2.65) * logT - (-405.944884304667) * invT);
+  k_f = 0.0308 * exp((2.65) * logT - (-405.947197673454) * invT);
   qf[118] *= k_f;
   qr[118] *= k_f * (kc_fast ? (ge[4] * inv_ge[44] * ge[37] * inv_ge[5])
                             : exp(-(g_RT[4] - g_RT[5] + g_RT[37] - g_RT[44])));
@@ -12413,48 +12581,48 @@ comp_qfqr(
     k_f * (kc_fast ? (inv_ge[6] * ge[10] * ge[35] * inv_ge[37])
                    : exp(-(-g_RT[6] + g_RT[10] + g_RT[35] - g_RT[37])));
   // reaction 92:  CH3OH + O2 <=> CH2OH + HO2
-  k_f = 0.358 * exp((2.27) * logT - (21519.8091048059) * invT);
+  k_f = 0.358 * exp((2.27) * logT - (21519.931740308) * invT);
   qf[120] *= k_f;
   qr[120] *= k_f * (kc_fast ? (ge[6] * inv_ge[10] * inv_ge[44] * ge[37])
                             : exp(-(g_RT[6] - g_RT[10] + g_RT[37] - g_RT[44])));
   // reaction 93:  CH3OH + HO2 <=> CH3O + H2O2
-  k_f = 1220000 * exp(-(10099.9107343668) * invT);
+  k_f = 1220000 * exp(-(10099.9682909937) * invT);
   qf[121] *= k_f;
   qr[121] *=
     k_f * (kc_fast ? (ge[10] * inv_ge[35] * inv_ge[9] * ge[37])
                    : exp(-(-g_RT[9] + g_RT[10] - g_RT[35] + g_RT[37])));
   // reaction 94:  CH3OH + HO2 <=> CH2OH + H2O2
-  k_f = 26100000 * exp(-(9451.5160604774) * invT);
+  k_f = 26100000 * exp(-(9451.56992208052) * invT);
   qf[122] *= k_f;
   qr[122] *=
     k_f * (kc_fast ? (ge[10] * inv_ge[44] * inv_ge[9] * ge[37])
                    : exp(-(-g_RT[9] + g_RT[10] + g_RT[37] - g_RT[44])));
   // reaction 95:  CH3 + CH3OH <=> CH3O + CH4
-  k_f = 0.00322 * exp((2.425) * logT - (4317.34738427159) * invT);
+  k_f = 0.00322 * exp((2.425) * logT - (4317.37198765266) * invT);
   qf[123] *= k_f;
   qr[123] *=
     k_f * (kc_fast ? (inv_ge[35] * ge[28] * ge[37] * inv_ge[27])
                    : exp(-(-g_RT[27] + g_RT[28] - g_RT[35] + g_RT[37])));
   // reaction 96:  CH3OH + HCO <=> CH2O + CH2OH
-  k_f = 0.00963 * exp((2.9) * logT - (6597.17048869988) * invT);
+  k_f = 0.00963 * exp((2.9) * logT - (6597.20808416882) * invT);
   qf[124] *= k_f;
   qr[124] *=
     k_f * (kc_fast ? (ge[32] * inv_ge[44] * ge[37] * inv_ge[33])
                    : exp(-(g_RT[32] - g_RT[33] + g_RT[37] - g_RT[44])));
   // reaction 97:  CH3O + CH3OH <=> CH2OH + CH3OH
-  k_f = 300000 * exp(-(2050.10469648843) * invT);
+  k_f = 300000 * exp(-(2050.11637947397) * invT);
   qf[125] *= k_f;
   qr[125] *=
     k_f * (kc_fast ? (ge[35] * inv_ge[44])
                    : exp(-(g_RT[35] + g_RT[37] - g_RT[37] - g_RT[44])));
   // reaction 98:  CH3O2 + CH3OH <=> CH3O + CH3O2H
-  k_f = 7.94e-10 * exp((4.71) * logT - (6843.74665494419) * invT);
+  k_f = 7.94e-10 * exp((4.71) * logT - (6843.78565558321) * invT);
   qf[126] *= k_f;
   qr[126] *=
     k_f * (kc_fast ? (inv_ge[35] * ge[29] * inv_ge[30] * ge[37])
                    : exp(-(g_RT[29] - g_RT[30] - g_RT[35] + g_RT[37])));
   // reaction 99:  CH2OH + O2 <=> CH2O + HO2
-  k_f = 72000000 * exp(-(1880.01746344643) * invT);
+  k_f = 72000000 * exp(-(1880.02817715139) * invT);
   qf[127] *= k_f;
   qr[127] *= k_f * (kc_fast ? (ge[6] * inv_ge[10] * ge[44] * inv_ge[33])
                             : exp(-(g_RT[6] - g_RT[10] - g_RT[33] + g_RT[44])));
@@ -12464,7 +12632,7 @@ comp_qfqr(
   qr[128] *= k_f * (kc_fast ? (ge[6] * inv_ge[10] * ge[44] * inv_ge[33])
                             : exp(-(g_RT[6] - g_RT[10] - g_RT[33] + g_RT[44])));
   // reaction 101:  CH2OH + H <=> CH2O + H2
-  k_f = 4 * exp((1.86) * logT - (73.9728498732938) * invT);
+  k_f = 4 * exp((1.86) * logT - (73.9732714243186) * invT);
   qf[129] *= k_f;
   qr[129] *= k_f * (kc_fast ? (inv_ge[1] * ge[44] * inv_ge[33] * ge[2])
                             : exp(-(-g_RT[1] + g_RT[2] - g_RT[33] + g_RT[44])));
@@ -12475,7 +12643,7 @@ comp_qfqr(
     k_f * (kc_fast ? (ge[10] * inv_ge[33] * ge[44] * inv_ge[9])
                    : exp(-(-g_RT[9] + g_RT[10] - g_RT[33] + g_RT[44])));
   // reaction 103:  CH2OH + CH3O2 <=> CH2O + CH3O2H
-  k_f = 6.18752e-07 * exp((2.69) * logT - (-1725.02673037858) * invT);
+  k_f = 6.18752e-07 * exp((2.69) * logT - (-1725.03656083377) * invT);
   qf[131] *= k_f;
   qr[131] *=
     k_f * (kc_fast ? (ge[44] * inv_ge[33] * ge[29] * inv_ge[30])
@@ -12503,7 +12671,7 @@ comp_qfqr(
     k_f * (kc_fast ? (ge[44] * inv_ge[33] * ge[44] * inv_ge[37])
                    : exp(-(-g_RT[33] - g_RT[37] + 2.000000 * g_RT[44])));
   // reaction 108:  CH3O + O2 <=> CH2O + HO2
-  k_f = 61770 * exp((0.009) * logT - (1302.82794776842) * invT);
+  k_f = 61770 * exp((0.009) * logT - (1302.8353722283) * invT);
   qf[136] *= k_f;
   qr[136] *= k_f * (kc_fast ? (ge[6] * inv_ge[10] * ge[35] * inv_ge[33])
                             : exp(-(g_RT[6] - g_RT[10] - g_RT[33] + g_RT[35])));
@@ -12525,16 +12693,16 @@ comp_qfqr(
     k_f * (kc_fast ? (ge[35] * inv_ge[27] * ge[28] * inv_ge[33])
                    : exp(-(-g_RT[27] + g_RT[28] - g_RT[33] + g_RT[35])));
   // reaction 112:  2 CH3O <=> CH2O + CH3OH
-  k_f = 0.144 * exp((2.45) * logT - (-1137.26966471867) * invT);
+  k_f = 0.144 * exp((2.45) * logT - (-1137.27614570721) * invT);
   qf[140] *= k_f;
   qr[140] *=
     k_f * (kc_fast ? (ge[35] * inv_ge[33] * ge[35] * inv_ge[37])
                    : exp(-(-g_RT[33] + 2.000000 * g_RT[35] - g_RT[37])));
   // reaction 113:  H + HCO (+M) <=> CH2O (+M)
-  k_f = 1090000 * exp((0.48) * logT - (-130.836333109227) * invT);
+  k_f = 1090000 * exp((0.48) * logT - (-130.837078709679) * invT);
   Corr = mixture;
   redP =
-    Corr / k_f * 1350000000000 * exp(-2.57 * logT - (717.083748771726) * invT);
+    Corr / k_f * 1350000000000 * exp(-2.57 * logT - (717.087835235741) * invT);
   F = redP / (1.0 + redP);
   logPred = log10(redP);
   logFcent = log10(
@@ -12551,9 +12719,9 @@ comp_qfqr(
                      : exp(-(g_RT[2] + g_RT[32] - g_RT[33]))) *
             (refC);
   // reaction 114:  CO + H2 (+M) <=> CH2O (+M)
-  k_f = 43 * exp((1.5) * logT - (40056.0465980557) * invT);
+  k_f = 43 * exp((1.5) * logT - (40056.2748665018) * invT);
   Corr = mixture;
-  redP = Corr / k_f * 5.07e+15 * exp(-3.42 * logT - (42445.3193272965) * invT);
+  redP = Corr / k_f * 5.07e+15 * exp(-3.42 * logT - (42445.5612115539) * invT);
   F = redP / (1.0 + redP);
   logPred = log10(redP);
   logFcent = log10(
@@ -12570,51 +12738,51 @@ comp_qfqr(
                      : exp(-(g_RT[1] + g_RT[26] - g_RT[33]))) *
             (refC);
   // reaction 115:  CH2O + O2 <=> HCO + HO2
-  k_f = 8070000000 * exp(-(26881.8342872881) * invT);
+  k_f = 8070000000 * exp(-(26881.9874795041) * invT);
   qf[141] *= k_f;
   qr[141] *= k_f * (kc_fast ? (ge[6] * inv_ge[10] * inv_ge[32] * ge[33])
                             : exp(-(g_RT[6] - g_RT[10] - g_RT[32] + g_RT[33])));
   // reaction 116:  CH2O + O <=> HCO + OH
-  k_f = 6260 * exp((1.15) * logT - (1137.26966471867) * invT);
+  k_f = 6260 * exp((1.15) * logT - (1137.27614570721) * invT);
   qf[142] *= k_f;
   qr[142] *= k_f * (kc_fast ? (inv_ge[4] * inv_ge[32] * ge[33] * ge[3])
                             : exp(-(g_RT[3] - g_RT[4] - g_RT[32] + g_RT[33])));
   // reaction 117:  CH2O + H <=> H2 + HCO
-  k_f = 0.106912 * exp((2.7309) * logT - (949.640298706719) * invT);
+  k_f = 0.106912 * exp((2.7309) * logT - (949.645710446861) * invT);
   qf[143] *= k_f;
   qr[143] *= k_f * (kc_fast ? (inv_ge[1] * inv_ge[32] * ge[33] * ge[2])
                             : exp(-(-g_RT[1] + g_RT[2] - g_RT[32] + g_RT[33])));
   // reaction 118:  CH2O + OH <=> H2O + HCO
-  k_f = 2185 * exp((1.1782) * logT - (-289.862863836835) * invT);
+  k_f = 2185 * exp((1.1782) * logT - (-289.864515685959) * invT);
   qf[144] *= k_f;
   qr[144] *= k_f * (kc_fast ? (ge[4] * inv_ge[32] * ge[33] * inv_ge[5])
                             : exp(-(g_RT[4] - g_RT[5] - g_RT[32] + g_RT[33])));
   // reaction 119:  CH2O + HO2 <=> H2O2 + HCO
-  k_f = 7.1e-09 * exp((4.517) * logT - (3311.16566099506) * invT);
+  k_f = 7.1e-09 * exp((4.517) * logT - (3311.18453042188) * invT);
   qf[145] *= k_f;
   qr[145] *=
     k_f * (kc_fast ? (inv_ge[32] * ge[10] * inv_ge[9] * ge[33])
                    : exp(-(-g_RT[9] + g_RT[10] - g_RT[32] + g_RT[33])));
   // reaction 120:  CH2O + CH3 <=> CH4 + HCO
-  k_f = 2.93e-08 * exp((4.3) * logT - (1424.60638089316) * invT);
+  k_f = 2.93e-08 * exp((4.3) * logT - (1424.61449933501) * invT);
   qf[146] *= k_f;
   qr[146] *=
     k_f * (kc_fast ? (inv_ge[32] * ge[28] * ge[33] * inv_ge[27])
                    : exp(-(-g_RT[27] + g_RT[28] - g_RT[32] + g_RT[33])));
   // reaction 121:  CH2O + CH3O <=> CH3OH + HCO
-  k_f = 662000 * exp(-(1154.37903135603) * invT);
+  k_f = 662000 * exp(-(1154.38560984617) * invT);
   qf[147] *= k_f;
   qr[147] *=
     k_f * (kc_fast ? (inv_ge[32] * ge[35] * ge[33] * inv_ge[37])
                    : exp(-(-g_RT[32] + g_RT[33] + g_RT[35] - g_RT[37])));
   // reaction 122:  CH2O + CH3O2 <=> CH3O2H + HCO
-  k_f = 1990000 * exp(-(5867.50632328303) * invT);
+  k_f = 1990000 * exp(-(5867.53976059561) * invT);
   qf[148] *= k_f;
   qr[148] *=
     k_f * (kc_fast ? (inv_ge[32] * ge[29] * inv_ge[30] * ge[33])
                    : exp(-(g_RT[29] - g_RT[30] - g_RT[32] + g_RT[33])));
   // reaction 123:  CH2O + OH => CO + H + H2O
-  k_f = 256500 * exp((0.693) * logT - (4714.48597692468) * invT);
+  k_f = 256500 * exp((0.693) * logT - (4714.51284348989) * invT);
   qf[149] *= k_f;
   qr[149] *=
     k_f *
@@ -12622,14 +12790,14 @@ comp_qfqr(
              : exp(-(-g_RT[2] + g_RT[4] - g_RT[5] - g_RT[26] + g_RT[33]))) *
     (refCinv);
   // reaction 124:  CH2O + H => CO + H2 + H
-  k_f = 19.4 * exp((2.192) * logT - (5907.91462154715) * invT);
+  k_f = 19.4 * exp((2.192) * logT - (5907.94828913556) * invT);
   qf[37] *= k_f;
   qr[37] *= k_f *
             (kc_fast ? (inv_ge[1] * ge[33] * inv_ge[26])
                      : exp(-(-g_RT[1] - g_RT[26] + g_RT[33]))) *
             (refCinv);
   // reaction 125:  HCO + M <=> CO + H + M
-  k_f = 475000 * exp((0.66) * logT - (7482.83182051618) * invT);
+  k_f = 475000 * exp((0.66) * logT - (7482.87446312665) * invT);
   Corr = mixture + sc[1] + (5) * sc[5] + sc[25] + (0.5) * sc[26] + sc[27] +
          (2) * sc[39];
   qf[38] *= Corr * k_f;
@@ -12638,7 +12806,7 @@ comp_qfqr(
                      : exp(-(-g_RT[2] - g_RT[26] + g_RT[32]))) *
             (refCinv);
   // reaction 126:  HCO + O2 <=> CO + HO2
-  k_f = 12000 * exp((0.807) * logT - (-365.838516040031) * invT);
+  k_f = 12000 * exp((0.807) * logT - (-365.840600853603) * invT);
   qf[150] *= k_f;
   qr[150] *= k_f * (kc_fast ? (ge[6] * inv_ge[10] * ge[32] * inv_ge[26])
                             : exp(-(g_RT[6] - g_RT[10] - g_RT[26] + g_RT[32])));
@@ -12648,7 +12816,7 @@ comp_qfqr(
   qr[151] *= k_f * (kc_fast ? (inv_ge[4] * ge[32] * inv_ge[26] * ge[3])
                             : exp(-(g_RT[3] - g_RT[4] - g_RT[26] + g_RT[32])));
   // reaction 128:  H + HCO <=> CO + H2
-  k_f = 9360000 * exp((0.325) * logT - (-64.4117332230041) * invT);
+  k_f = 9360000 * exp((0.325) * logT - (-64.412100287842) * invT);
   qf[152] *= k_f;
   qr[152] *= k_f * (kc_fast ? (inv_ge[1] * ge[32] * inv_ge[26] * ge[2])
                             : exp(-(-g_RT[1] + g_RT[2] - g_RT[26] + g_RT[32])));
@@ -12691,11 +12859,11 @@ comp_qfqr(
              : exp(-(-g_RT[1] - 2.000000 * g_RT[26] + 2.000000 * g_RT[32]))) *
     (refCinv);
   // reaction 135:  CH2OH (+M) <=> CH2O + H (+M)
-  k_f = 56692000000 * exp((0.811) * logT - (19919.8317158798) * invT);
+  k_f = 56692000000 * exp((0.811) * logT - (19919.9452335486) * invT);
   Corr = mixture + (-0.33) * sc[0] + sc[1] + (5) * sc[5] + (-0.15) * sc[8] +
          sc[25] + (0.5) * sc[26] + sc[27] + (1.5) * sc[33] + (2) * sc[39];
   redP =
-    Corr / k_f * 2.6923e+15 * exp(-1.99 * logT - (12077.1999793133) * invT);
+    Corr / k_f * 2.6923e+15 * exp(-1.99 * logT - (12077.2688039704) * invT);
   F = redP / (1.0 + redP);
   logPred = log10(redP);
   logFcent = log10(
@@ -12712,11 +12880,11 @@ comp_qfqr(
                      : exp(-(-g_RT[2] - g_RT[33] + g_RT[44]))) *
             (refCinv);
   // reaction 136:  CH3O (+M) <=> CH2O + H (+M)
-  k_f = 11300000000 * exp((1.21) * logT - (12119.9230742401) * invT);
+  k_f = 11300000000 * exp((1.21) * logT - (12119.9921423644) * invT);
   Corr = mixture + (-0.33) * sc[0] + sc[1] + (5) * sc[5] + (-0.15) * sc[8] +
          sc[25] + (0.5) * sc[26] + sc[27] + (2) * sc[39];
   redP =
-    Corr / k_f * 60220000000 * exp(-0.547 * logT - (9069.92686279769) * invT);
+    Corr / k_f * 60220000000 * exp(-0.547 * logT - (9069.97854982841) * invT);
   F = redP / (1.0 + redP);
   logPred = log10(redP);
   logFcent = log10(
@@ -12733,10 +12901,10 @@ comp_qfqr(
                      : exp(-(-g_RT[2] - g_RT[33] + g_RT[35]))) *
             (refCinv);
   // reaction 137:  C2H5 + H (+M) <=> C2H6 (+M)
-  k_f = 521000000000 * exp((-0.99) * logT - (795.082331971457) * invT);
+  k_f = 521000000000 * exp((-0.99) * logT - (795.08686292805) * invT);
   Corr = mixture + (-0.3) * sc[0] + sc[1] + (5) * sc[5] + (-0.3) * sc[8] +
          sc[25] + (0.5) * sc[26] + sc[27] + (2) * sc[39];
-  redP = Corr / k_f * 1.99e+29 * exp(-7.08 * logT - (3364.00341090455) * invT);
+  redP = Corr / k_f * 1.99e+29 * exp(-7.08 * logT - (3364.02258143925) * invT);
   F = redP / (1.0 + redP);
   logPred = log10(redP);
   logFcent = log10(
@@ -12753,9 +12921,9 @@ comp_qfqr(
                      : exp(-(g_RT[2] + g_RT[38] - g_RT[39]))) *
             (refC);
   // reaction 138:  2 CH3 (+M) <=> C2H6 (+M)
-  k_f = 235000000 * exp((-0.337) * logT - (-2.48639354574112) * invT);
+  k_f = 235000000 * exp((-0.337) * logT - (-2.4864077150174) * invT);
   Corr = mixture + (4) * sc[5] + (2) * sc[25] + sc[26];
-  redP = Corr / k_f * 8.054e+19 * exp(-3.75 * logT - (493.957479153913) * invT);
+  redP = Corr / k_f * 8.054e+19 * exp(-3.75 * logT - (493.960294082388) * invT);
   F = redP / (1.0 + redP);
   logPred = log10(redP);
   logFcent = log10(
@@ -12772,72 +12940,86 @@ comp_qfqr(
                      : exp(-(2.000000 * g_RT[28] - g_RT[39]))) *
             (refC);
   // reaction 139:  2 CH3 <=> C2H5 + H
-  k_f = 310000000 * exp((-0.362) * logT - (6729.26486347361) * invT);
+  {
+    const amrex::Real logp[6] = {6.92091826550842, 9.22350335850246,
+                                 11.5260884514965, 13.1355263639306,
+                                 13.8286735444906, 16.1312586374846};
+    const int off[7] = {0, 1, 2, 3, 4, 5, 6};
+    const amrex::Real a[6] = {4740000, 25700000, 310000000,
+                              384100,  10750,    5.16e-05};
+    const amrex::Real b[6] = {0.105, -0.096, -0.362, 0.5096, 0.885, 3.23};
+    const amrex::Real ea[6] = {5366.48407109089, 5739.77232104027,
+                               6729.30321171225, 6786.41862876436,
+                               6809.81833707205, 5654.22500034548};
+    amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+    k_f = plog_rate(
+      logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+  }
   qf[159] *= k_f;
   qr[159] *=
     k_f * (kc_fast ? (inv_ge[38] * ge[28] * ge[28] * inv_ge[2])
                    : exp(-(-g_RT[2] + 2.000000 * g_RT[28] - g_RT[38])));
   // reaction 140:  C2H6 + O2 <=> C2H5 + HO2
-  k_f = 60300000 * exp(-(26101.8484552908) * invT);
+  k_f = 60300000 * exp(-(26101.997202581) * invT);
   qf[160] *= k_f;
   qr[160] *= k_f * (kc_fast ? (ge[6] * inv_ge[10] * inv_ge[38] * ge[39])
                             : exp(-(g_RT[6] - g_RT[10] - g_RT[38] + g_RT[39])));
   // reaction 141:  C2H6 + O <=> C2H5 + OH
-  k_f = 3.55 * exp((2.4) * logT - (2933.75316164152) * invT);
+  k_f = 3.55 * exp((2.4) * logT - (2933.7698802978) * invT);
   qf[161] *= k_f;
   qr[161] *= k_f * (kc_fast ? (inv_ge[4] * ge[39] * ge[3] * inv_ge[38])
                             : exp(-(g_RT[3] - g_RT[4] - g_RT[38] + g_RT[39])));
   // reaction 142:  C2H6 + H <=> C2H5 + H2
-  k_f = 0.00735 * exp((3.1) * logT - (2687.1769953972) * invT);
+  k_f = 0.00735 * exp((3.1) * logT - (2687.19230888341) * invT);
   qf[162] *= k_f;
   qr[162] *= k_f * (kc_fast ? (inv_ge[1] * ge[39] * ge[2] * inv_ge[38])
                             : exp(-(-g_RT[1] + g_RT[2] - g_RT[38] + g_RT[39])));
   // reaction 143:  C2H6 + H <=> C2H5 + H2
-  k_f = 326000000 * exp(-(6894.06832152466) * invT);
+  k_f = 326000000 * exp(-(6894.10760893309) * invT);
   qf[163] *= k_f;
   qr[163] *= k_f * (kc_fast ? (inv_ge[1] * ge[39] * ge[2] * inv_ge[38])
                             : exp(-(-g_RT[1] + g_RT[2] - g_RT[38] + g_RT[39])));
   // reaction 144:  C2H6 + OH <=> C2H5 + H2O
-  k_f = 1.6139 * exp((2.224) * logT - (372.999289194432) * invT);
+  k_f = 1.6139 * exp((2.224) * logT - (373.00141481529) * invT);
   qf[164] *= k_f;
   qr[164] *= k_f * (kc_fast ? (ge[4] * inv_ge[38] * ge[39] * inv_ge[5])
                             : exp(-(g_RT[4] - g_RT[5] - g_RT[38] + g_RT[39])));
   // reaction 145:  C2H6 + HO2 <=> C2H5 + H2O2
-  k_f = 2.216e-05 * exp((3.59) * logT - (7850.17998655363) * invT);
+  k_f = 2.216e-05 * exp((3.59) * logT - (7850.22472258075) * invT);
   qf[165] *= k_f;
   qr[165] *=
     k_f * (kc_fast ? (ge[10] * inv_ge[38] * inv_ge[9] * ge[39])
                    : exp(-(-g_RT[9] + g_RT[10] - g_RT[38] + g_RT[39])));
   // reaction 146:  C2H6 + CH3 <=> C2H5 + CH4
-  k_f = 3.45e-05 * exp((3.44) * logT - (5228.92437437684) * invT);
+  k_f = 3.45e-05 * exp((3.44) * logT - (5228.95417258568) * invT);
   qf[166] *= k_f;
   qr[166] *=
     k_f * (kc_fast ? (inv_ge[38] * ge[28] * ge[39] * inv_ge[27])
                    : exp(-(-g_RT[27] + g_RT[28] - g_RT[38] + g_RT[39])));
   // reaction 147:  C2H6 + CH3O <=> C2H5 + CH3OH
-  k_f = 241000 * exp(-(3567.80616055546) * invT);
+  k_f = 241000 * exp(-(3567.82649250625) * invT);
   qf[167] *= k_f;
   qr[167] *=
     k_f * (kc_fast ? (inv_ge[38] * ge[35] * inv_ge[37] * ge[39])
                    : exp(-(g_RT[35] - g_RT[37] - g_RT[38] + g_RT[39])));
   // reaction 148:  C2H6 + CH3O2 <=> C2H5 + CH3O2H
-  k_f = 4.04e-05 * exp((3.55) * logT - (8504.36165209976) * invT);
+  k_f = 4.04e-05 * exp((3.55) * logT - (8504.41011612914) * invT);
   qf[168] *= k_f;
   qr[168] *=
     k_f * (kc_fast ? (inv_ge[38] * ge[29] * inv_ge[30] * ge[39])
                    : exp(-(g_RT[29] - g_RT[30] - g_RT[38] + g_RT[39])));
   // reaction 149:  C2H5O2 + C2H6 <=> C2H5 + C2H5O2H
-  k_f = 5.88e-05 * exp((3.49) * logT - (8605.00498526071) * invT);
+  k_f = 5.88e-05 * exp((3.49) * logT - (8605.0540228289) * invT);
   qf[169] *= k_f;
   qr[169] *=
     k_f * (kc_fast ? (inv_ge[38] * ge[45] * inv_ge[46] * ge[39])
                    : exp(-(-g_RT[38] + g_RT[39] + g_RT[45] - g_RT[46])));
   // reaction 150:  C2H4 + H (+M) <=> C2H5 (+M)
-  k_f = 956.9 * exp((1.463) * logT - (681.858582165395) * invT);
+  k_f = 956.9 * exp((1.463) * logT - (681.862467890828) * invT);
   Corr = mixture + (-0.5) * sc[0] + sc[1] + (5) * sc[5] + (-0.3) * sc[8] +
          sc[25] + (0.5) * sc[26] + sc[27] + (2) * sc[39];
   redP =
-    Corr / k_f * 1.419e+27 * exp(-6.642 * logT - (2903.05694502743) * invT);
+    Corr / k_f * 1.419e+27 * exp(-6.642 * logT - (2903.07348875438) * invT);
   F = redP / (1.0 + redP);
   logPred = log10(redP);
   logFcent = log10(
@@ -12859,37 +13041,66 @@ comp_qfqr(
   qr[170] *= k_f * (kc_fast ? (inv_ge[1] * ge[38] * inv_ge[34] * ge[2])
                             : exp(-(-g_RT[1] + g_RT[2] - g_RT[34] + g_RT[38])));
   // reaction 152:  2 C2H4 <=> C2H3 + C2H5
-  k_f = 482000000 * exp(-(35995.0881050116) * invT);
+  k_f = 482000000 * exp(-(35995.2932311667) * invT);
   qf[171] *= k_f;
   qr[171] *=
     k_f * (kc_fast ? (ge[34] * inv_ge[38] * ge[34] * inv_ge[40])
                    : exp(-(2.000000 * g_RT[34] - g_RT[38] - g_RT[40])));
   // reaction 153:  C2H5 + CH3 <=> C2H4 + CH4
-  k_f = 0.0118 * exp((2.45) * logT - (-1469.89588081559) * invT);
+  k_f = 0.0118 * exp((2.45) * logT - (-1469.90425734989) * invT);
   qf[172] *= k_f;
   qr[172] *=
     k_f * (kc_fast ? (inv_ge[34] * ge[38] * ge[28] * inv_ge[27])
                    : exp(-(-g_RT[27] + g_RT[28] - g_RT[34] + g_RT[38])));
   // reaction 154:  C2H5 + O <=> C2H5O
-  k_f = 31700000 * exp((0.03) * logT - (-198.26736632706) * invT);
+  k_f = 31700000 * exp((0.03) * logT - (-198.268496198514) * invT);
   qf[173] *= k_f;
   qr[173] *= k_f *
              (kc_fast ? (ge[38] * inv_ge[47] * ge[3])
                       : exp(-(g_RT[3] + g_RT[38] - g_RT[47]))) *
              (refC);
   // reaction 155:  C2H5 + O <=> C2H4 + OH
-  k_f = 3170000 * exp((0.03) * logT - (-198.26736632706) * invT);
+  k_f = 3170000 * exp((0.03) * logT - (-198.268496198514) * invT);
   qf[174] *= k_f;
   qr[174] *= k_f * (kc_fast ? (inv_ge[4] * ge[38] * inv_ge[34] * ge[3])
                             : exp(-(g_RT[3] - g_RT[4] - g_RT[34] + g_RT[38])));
   // reaction 156:  C2H5 + OH <=> C2H4 + H2O
-  k_f =
-    7.94060000000001e+16 * exp((-2.9892) * logT - (1943.72469333731) * invT);
+  {
+    const amrex::Real logp[6] = {4.61833317251437, 6.92091826550842,
+                                 9.22350335850246, 11.5260884514965,
+                                 13.8286735444906, 16.1312586374846};
+    const int off[7] = {0, 1, 2, 3, 4, 5, 6};
+    const amrex::Real a[6] = {12926000000000, 12184000000000, 41052000000000,
+                              7.9406e+16,     2.7926e+18,     4696100000000};
+    const amrex::Real b[6] = {-1.96,   -1.9533, -2.1007,
+                              -2.9892, -3.3287, -1.5805};
+    const amrex::Real ea[6] = {137.227966785113, 120.168824599505,
+                               314.713496250128, 1943.73577009233,
+                               3899.34752117524, 4025.35369236333};
+    amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+    k_f = plog_rate(
+      logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+  }
   qf[175] *= k_f;
   qr[175] *= k_f * (kc_fast ? (ge[4] * inv_ge[34] * ge[38] * inv_ge[5])
                             : exp(-(g_RT[4] - g_RT[5] - g_RT[34] + g_RT[38])));
   // reaction 157:  C2H5 + OH <=> CH2OH + CH3
-  k_f = 6.5278e+15 * exp((-2.3515) * logT - (3030.72301314209) * invT);
+  {
+    const amrex::Real logp[6] = {4.61833317251437, 6.92091826550842,
+                                 9.22350335850246, 11.5260884514965,
+                                 13.8286735444906, 16.1312586374846};
+    const int off[7] = {0, 1, 2, 3, 4, 5, 6};
+    const amrex::Real a[6] = {920170000000, 1098100000000, 5736700000000,
+                              6.5278e+15,   1.8799e+19,    6.5044e+16};
+    const amrex::Real b[6] = {-1.2994, -1.3206, -1.5182,
+                              -2.3515, -3.2495, -2.4427};
+    const amrex::Real ea[6] = {1260.36364360101, 1292.97226937173,
+                               1602.65357028687, 3030.74028440302,
+                               5322.15043018965, 6364.01615234549};
+    amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+    k_f = plog_rate(
+      logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+  }
   qf[176] *= k_f;
   qr[176] *= k_f * (kc_fast ? (ge[4] * inv_ge[44] * inv_ge[28] * ge[38])
                             : exp(-(g_RT[4] - g_RT[28] + g_RT[38] - g_RT[44])));
@@ -12906,28 +13117,69 @@ comp_qfqr(
     k_f * (kc_fast ? (ge[10] * inv_ge[34] * ge[38] * inv_ge[9])
                    : exp(-(-g_RT[9] + g_RT[10] - g_RT[34] + g_RT[38])));
   // reaction 160:  C2H5 + CH3O2 <=> C2H5O + CH3O
-  k_f = 8000000 * exp(-(-503.21666580472) * invT);
+  k_f = 8000000 * exp(-(-503.219533498766) * invT);
   qf[179] *= k_f;
   qr[179] *=
     k_f * (kc_fast ? (ge[38] * inv_ge[35] * ge[29] * inv_ge[47])
                    : exp(-(g_RT[29] - g_RT[35] + g_RT[38] - g_RT[47])));
   // reaction 161:  C2H5 + O2 <=> C2H5O2
-  k_f = 3.97999999999999e+36 * exp((-9.86) * logT - (4088.13219299754) * invT);
+  {
+    const amrex::Real logp[13] = {
+      2.31574807952033, 3.41436036818844, 4.61833317251437, 5.71694546118248,
+      6.92091826550842, 8.01953055417653, 9.22350335850246, 10.3221156471706,
+      11.5260884514965, 12.6247007401646, 13.8286735444906, 14.9272858331587,
+      16.1312586374846};
+    const int off[14] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13};
+    const amrex::Real a[13] = {1.28e+36, 1.95e+37, 1.22e+38, 3.23e+38, 1.31e+39,
+                               1.2e+39,  4.34e+38, 4.87e+37, 3.98e+36, 1.24e+34,
+                               2.16e+31, 1.59e+28, 1.59e+24};
+    const amrex::Real b[13] = {-11.12, -11.3,  -11.36, -11.32, -11.33,
+                               -11.15, -10.83, -10.37, -9.86,  -8.95,
+                               -7.95,  -6.88,  -5.56};
+    const amrex::Real ea[13] = {
+      2585.03874358316, 2760.15914124073, 2943.83427096778, 3118.95466862535,
+      3402.26726598516, 3604.56151845166, 3806.35255138466, 3930.14455662536,
+      4088.15549014397, 3953.7958746998,  3786.72698957821, 3478.75663507697,
+      2973.52422344421};
+    amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+    k_f = plog_rate(
+      logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+  }
   qf[180] *= k_f;
   qr[180] *= k_f *
              (kc_fast ? (ge[6] * inv_ge[45] * ge[38])
                       : exp(-(g_RT[6] + g_RT[38] - g_RT[45]))) *
              (refC);
   // reaction 162:  C2H4 + HO2 <=> C2H5 + O2
-  k_f = 370.875393823943 *
-        exp((0.80733711223654) * logT - (6096.81485132986) * invT);
+  {
+    const amrex::Real logp[4] = {
+      7.19536311117818, 11.5129221549648, 13.8155072479588, 16.1180923409528};
+    const int off[5] = {0, 1, 2, 3, 4};
+    const amrex::Real a[4] = {2800000, 340.7, 950400000, 2.553e+16};
+    const amrex::Real b[4] = {-0.4475, 0.8178, -1.012, -3.0737};
+    const amrex::Real ea[4] = {
+      6370.25607456088, 6083.92416000008, 8344.38630447653, 11390.3741407446};
+    amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+    k_f = plog_rate(
+      logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+  }
   qf[181] *= k_f;
   qr[181] *=
     k_f * (kc_fast ? (inv_ge[6] * ge[10] * inv_ge[38] * ge[34])
                    : exp(-(-g_RT[6] + g_RT[10] + g_RT[34] - g_RT[38])));
   // reaction 163:  C2H4 + HO2 <=> C2H5O2
-  k_f = 6.37279766479263e+41 *
-        exp((-12.1533508749782) * logT - (10511.7425110769) * invT);
+  {
+    const amrex::Real logp[4] = {
+      7.19536311117818, 11.5129221549648, 13.8155072479588, 16.1180923409528};
+    const int off[5] = {0, 1, 2, 3, 4};
+    const amrex::Real a[4] = {2.603e+41, 6.596e+41, 1.602e+39, 1.005e+35};
+    const amrex::Real b[4] = {-12.4497, -12.1594, -11.1015, -9.5433};
+    const amrex::Real ea[4] = {
+      9417.7535694294, 10510.7463961887, 10695.4279649828, 10768.3947973401};
+    amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+    k_f = plog_rate(
+      logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+  }
   qf[182] *= k_f;
   qr[182] *= k_f *
              (kc_fast ? (ge[10] * inv_ge[45] * ge[34])
@@ -12939,42 +13191,42 @@ comp_qfqr(
   qr[183] *= k_f * (kc_fast ? (inv_ge[4] * ge[45] * inv_ge[47] * ge[2])
                             : exp(-(g_RT[2] - g_RT[4] + g_RT[45] - g_RT[47])));
   // reaction 165:  C2H5O2 + O <=> C2H5O + O2
-  k_f = 28500 * exp((1) * logT - (-364.328866042617) * invT);
+  k_f = 28500 * exp((1) * logT - (-364.330942253106) * invT);
   qf[184] *= k_f;
   qr[184] *= k_f * (kc_fast ? (inv_ge[6] * ge[45] * inv_ge[47] * ge[3])
                             : exp(-(g_RT[3] - g_RT[6] + g_RT[45] - g_RT[47])));
   // reaction 166:  C2H5O2 + HO2 <=> C2H5O2H + O2
-  k_f = 362000 * exp(-(-637.57551557458) * invT);
+  k_f = 362000 * exp(-(-637.579148942936) * invT);
   qf[185] *= k_f;
   qr[185] *=
     k_f * (kc_fast ? (inv_ge[6] * ge[10] * ge[45] * inv_ge[46])
                    : exp(-(-g_RT[6] + g_RT[10] + g_RT[45] - g_RT[46])));
   // reaction 167:  C2H5O2 + CO <=> C2H5O + CO2
-  k_f = 0.16 * exp((2.18) * logT - (9027.70698453667) * invT);
+  k_f = 0.16 * exp((2.18) * logT - (9027.75843096786) * invT);
   qf[186] *= k_f;
   qr[186] *=
     k_f * (kc_fast ? (inv_ge[47] * ge[45] * ge[26] * inv_ge[25])
                    : exp(-(-g_RT[25] + g_RT[26] + g_RT[45] - g_RT[47])));
   // reaction 168:  C2H5O2 + CH3 <=> C2H5O + CH3O
-  k_f = 5100000 * exp(-(-710.038715450459) * invT);
+  k_f = 5100000 * exp(-(-710.042761766759) * invT);
   qf[187] *= k_f;
   qr[187] *=
     k_f * (kc_fast ? (inv_ge[35] * ge[45] * inv_ge[47] * ge[28])
                    : exp(-(g_RT[28] - g_RT[35] + g_RT[45] - g_RT[47])));
   // reaction 169:  C2H5O2 + CH4 <=> C2H5O2H + CH3
-  k_f = 1.24e-05 * exp((3.69) * logT - (10718.5149816405) * invT);
+  k_f = 1.24e-05 * exp((3.69) * logT - (10718.5760635237) * invT);
   qf[188] *= k_f;
   qr[188] *=
     k_f * (kc_fast ? (inv_ge[28] * ge[45] * inv_ge[46] * ge[27])
                    : exp(-(g_RT[27] - g_RT[28] + g_RT[45] - g_RT[46])));
   // reaction 170:  C2H5O2 + CH2O <=> C2H5O2H + HCO
-  k_f = 1584.8 * exp((1.111) * logT - (6289.95671422609) * invT);
+  k_f = 1584.8 * exp((1.111) * logT - (6289.99255896782) * invT);
   qf[189] *= k_f;
   qr[189] *=
     k_f * (kc_fast ? (inv_ge[32] * ge[45] * inv_ge[46] * ge[33])
                    : exp(-(-g_RT[32] + g_RT[33] + g_RT[45] - g_RT[46])));
   // reaction 171:  C2H5O2 + CH2O <=> C2H5O2H + CO + H
-  k_f = 245400000 * exp((0.027) * logT - (15163.5787556934) * invT);
+  k_f = 245400000 * exp((0.027) * logT - (15163.6651687784) * invT);
   qf[190] *= k_f;
   qr[190] *=
     k_f *
@@ -12982,13 +13234,13 @@ comp_qfqr(
              : exp(-(-g_RT[2] - g_RT[26] + g_RT[33] + g_RT[45] - g_RT[46]))) *
     (refCinv);
   // reaction 172:  C2H5 + C2H5O2 <=> 2 C2H5O
-  k_f = 5100000 * exp(-(-710.038715450459) * invT);
+  k_f = 5100000 * exp(-(-710.042761766759) * invT);
   qf[191] *= k_f;
   qr[191] *=
     k_f * (kc_fast ? (ge[38] * inv_ge[47] * ge[45] * inv_ge[47])
                    : exp(-(g_RT[38] + g_RT[45] - 2.000000 * g_RT[47])));
   // reaction 173:  2 C2H5O2 <=> 2 C2H5O + O2
-  k_f = 14000000000 * exp((-1.61) * logT - (935.982998396779) * invT);
+  k_f = 14000000000 * exp((-1.61) * logT - (935.988332307704) * invT);
   qf[192] *= k_f;
   qr[192] *=
     k_f *
@@ -12996,144 +13248,197 @@ comp_qfqr(
              : exp(-(-g_RT[6] + 2.000000 * g_RT[45] - 2.000000 * g_RT[47]))) *
     (refCinv);
   // reaction 174:  C2H5O2H + H <=> C2H5O2 + H2
-  k_f = 43000 * exp(-(935.982998396779) * invT);
+  k_f = 43000 * exp(-(935.988332307704) * invT);
   qf[193] *= k_f;
   qr[193] *= k_f * (kc_fast ? (inv_ge[1] * inv_ge[45] * ge[46] * ge[2])
                             : exp(-(-g_RT[1] + g_RT[2] - g_RT[45] + g_RT[46])));
   // reaction 175:  C2H5O2H + H <=> C2H5O + H2O
-  k_f = 12000 * exp(-(935.982998396779) * invT);
+  k_f = 12000 * exp(-(935.988332307704) * invT);
   qf[194] *= k_f;
   qr[194] *= k_f * (kc_fast ? (inv_ge[47] * ge[46] * ge[2] * inv_ge[5])
                             : exp(-(g_RT[2] - g_RT[5] + g_RT[46] - g_RT[47])));
   // reaction 176:  C2H5O2H + O <=> C2H5O2 + OH
-  k_f = 8700000 * exp(-(2390.27916257242) * invT);
+  k_f = 8700000 * exp(-(2390.29278411914) * invT);
   qf[195] *= k_f;
   qr[195] *= k_f * (kc_fast ? (inv_ge[4] * inv_ge[45] * ge[46] * ge[3])
                             : exp(-(g_RT[3] - g_RT[4] - g_RT[45] + g_RT[46])));
   // reaction 177:  C2H5O2H + OH <=> C2H5O2 + H2O
-  k_f = 1100000 * exp(-(-219.905682956663) * invT);
+  k_f = 1100000 * exp(-(-219.906936138961) * invT);
   qf[196] *= k_f;
   qr[196] *= k_f * (kc_fast ? (ge[4] * inv_ge[45] * ge[46] * inv_ge[5])
                             : exp(-(g_RT[4] - g_RT[5] - g_RT[45] + g_RT[46])));
   // reaction 178:  C2H5O2H + HO2 <=> C2H5O2 + H2O2
-  k_f = 0.041 * exp((2.5) * logT - (5135.82929120297) * invT);
+  k_f = 0.041 * exp((2.5) * logT - (5135.8585588884) * invT);
   qf[197] *= k_f;
   qr[197] *=
     k_f * (kc_fast ? (ge[10] * inv_ge[45] * ge[46] * inv_ge[9])
                    : exp(-(-g_RT[9] + g_RT[10] - g_RT[45] + g_RT[46])));
   // reaction 179:  C2H5O2H <=> C2H5O + OH
-  k_f = 9.26e+52 * exp((-11.91) * logT - (26860.6991873243) * invT);
+  {
+    const amrex::Real logp[3] = {
+      9.22350335850246, 11.5260884514965, 16.1312586374846};
+    const int off[4] = {0, 1, 2, 3};
+    const amrex::Real a[3] = {6.05e+58, 9.26e+52, 1.38e+33};
+    const amrex::Real b[3] = {-14.05, -11.91, -5.27};
+    const amrex::Real ea[3] = {
+      27239.7765678217, 26860.8522590971, 24504.7784032559};
+    amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+    k_f = plog_rate(
+      logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+  }
   qf[198] *= k_f;
   qr[198] *= k_f *
              (kc_fast ? (inv_ge[4] * inv_ge[47] * ge[46])
                       : exp(-(-g_RT[4] + g_RT[46] - g_RT[47]))) *
              (refCinv);
   // reaction 180:  C2H3 + H <=> C2H4
-  k_f = 8.81999999999999e+23 * exp((-5.236) * logT - (2556.4211769545) * invT);
+  {
+    const amrex::Real logp[6] = {4.61833317251437, 6.92091826550842,
+                                 9.22350335850246, 11.5260884514965,
+                                 13.8286735444906, 16.1312586374846};
+    const int off[7] = {0, 1, 2, 3, 4, 5, 6};
+    const amrex::Real a[6] = {1.1935e+20, 1.0535e+21, 2.107e+22,
+                              8.82e+23,   3.6239e+16, 12495000000000};
+    const amrex::Real b[6] = {-5.021, -5, -5.085, -5.236, -2.791, -1.592};
+    const amrex::Real ea[6] = {1554.82758582315, 1546.57478547377,
+                               1754.10755328399, 2556.43574529909,
+                               1326.99494203158, 986.858794949095};
+    amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+    k_f = plog_rate(
+      logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+  }
   qf[199] *= k_f;
   qr[199] *= k_f *
              (kc_fast ? (inv_ge[34] * ge[2] * ge[40])
                       : exp(-(g_RT[2] - g_RT[34] + g_RT[40]))) *
              (refC);
   // reaction 181:  C2H4 + O2 <=> C2H3 + HO2
-  k_f = 71700000 * exp(-(30198.0321149412) * invT);
+  k_f = 71700000 * exp(-(30198.2042052609) * invT);
   qf[200] *= k_f;
   qr[200] *= k_f * (kc_fast ? (ge[6] * inv_ge[10] * ge[34] * inv_ge[40])
                             : exp(-(g_RT[6] - g_RT[10] + g_RT[34] - g_RT[40])));
   // reaction 182:  C2H4 + H <=> C2H3 + H2
-  k_f = 6.189 * exp((2.31) * logT - (6456.21950060797) * invT);
+  k_f = 6.189 * exp((2.31) * logT - (6456.25629283581) * invT);
   qf[201] *= k_f;
   qr[201] *= k_f * (kc_fast ? (inv_ge[1] * ge[34] * inv_ge[40] * ge[2])
                             : exp(-(-g_RT[1] + g_RT[2] + g_RT[34] - g_RT[40])));
   // reaction 183:  C2H4 + OH <=> C2H3 + H2O
-  k_f = 1.3488e-07 * exp((4.1965) * logT - (-435.59944242054) * invT);
+  k_f = 1.3488e-07 * exp((4.1965) * logT - (-435.601924782537) * invT);
   qf[202] *= k_f;
   qr[202] *= k_f * (kc_fast ? (ge[4] * ge[34] * inv_ge[40] * inv_ge[5])
                             : exp(-(g_RT[4] - g_RT[5] + g_RT[34] - g_RT[40])));
   // reaction 184:  C2H4 + HO2 <=> C2H3 + H2O2
-  k_f = 0.001914 * exp((3.059) * logT - (10466.202145406) * invT);
+  k_f = 0.001914 * exp((3.059) * logT - (10466.2617894274) * invT);
   qf[203] *= k_f;
   qr[203] *=
     k_f * (kc_fast ? (ge[10] * inv_ge[9] * inv_ge[40] * ge[34])
                    : exp(-(-g_RT[9] + g_RT[10] + g_RT[34] - g_RT[40])));
   // reaction 185:  C2H4 + CH3O <=> C2H3 + CH3OH
-  k_f = 120000 * exp(-(3396.71249418186) * invT);
+  k_f = 120000 * exp(-(3396.73185111667) * invT);
   qf[204] *= k_f;
   qr[204] *=
     k_f * (kc_fast ? (ge[34] * ge[35] * inv_ge[37] * inv_ge[40])
                    : exp(-(g_RT[34] + g_RT[35] - g_RT[37] - g_RT[40])));
   // reaction 186:  C2H4 + CH3O2 <=> C2H3 + CH3O2H
-  k_f = 0.003828 * exp((3.059) * logT - (10466.202145406) * invT);
+  k_f = 0.003828 * exp((3.059) * logT - (10466.2617894274) * invT);
   qf[205] *= k_f;
   qr[205] *=
     k_f * (kc_fast ? (ge[34] * ge[29] * inv_ge[30] * inv_ge[40])
                    : exp(-(g_RT[29] - g_RT[30] + g_RT[34] - g_RT[40])));
   // reaction 187:  C2H4 + C2H5O2 <=> C2H3 + C2H5O2H
-  k_f = 0.003828 * exp((3.059) * logT - (10466.202145406) * invT);
+  k_f = 0.003828 * exp((3.059) * logT - (10466.2617894274) * invT);
   qf[206] *= k_f;
   qr[206] *=
     k_f * (kc_fast ? (ge[34] * ge[45] * inv_ge[46] * inv_ge[40])
                    : exp(-(g_RT[34] - g_RT[40] + g_RT[45] - g_RT[46])));
   // reaction 188:  C2H4 + CH3 <=> C2H3 + CH4
-  k_f = 0.000975564 * exp((2.947) * logT - (7622.72605360989) * invT);
+  k_f = 0.000975564 * exp((2.947) * logT - (7622.7694934393) * invT);
   qf[207] *= k_f;
   qr[207] *=
     k_f * (kc_fast ? (ge[34] * inv_ge[27] * inv_ge[40] * ge[28])
                    : exp(-(-g_RT[27] + g_RT[28] + g_RT[34] - g_RT[40])));
   // reaction 189:  C2H4 + CH3 <=> C2H3 + CH4
-  k_f = 8.1297e-11 * exp((4.417) * logT - (4446.32181571734) * invT);
+  k_f = 8.1297e-11 * exp((4.417) * logT - (4446.34715408839) * invT);
   qf[208] *= k_f;
   qr[208] *=
     k_f * (kc_fast ? (ge[34] * inv_ge[27] * inv_ge[40] * ge[28])
                    : exp(-(-g_RT[27] + g_RT[28] + g_RT[34] - g_RT[40])));
   // reaction 190:  C2H4 + C2H5 <=> C2H3 + C2H6
-  k_f = 0.000487782 * exp((2.947) * logT - (7622.72605360989) * invT);
+  k_f = 0.000487782 * exp((2.947) * logT - (7622.7694934393) * invT);
   qf[209] *= k_f;
   qr[209] *=
     k_f * (kc_fast ? (ge[34] * inv_ge[39] * inv_ge[40] * ge[38])
                    : exp(-(g_RT[34] + g_RT[38] - g_RT[39] - g_RT[40])));
   // reaction 191:  C2H4 + C2H5 <=> C2H3 + C2H6
-  k_f = 4.06485e-11 * exp((4.417) * logT - (4446.32181571734) * invT);
+  k_f = 4.06485e-11 * exp((4.417) * logT - (4446.34715408839) * invT);
   qf[210] *= k_f;
   qr[210] *=
     k_f * (kc_fast ? (ge[34] * inv_ge[39] * inv_ge[40] * ge[38])
                    : exp(-(g_RT[34] + g_RT[38] - g_RT[39] - g_RT[40])));
   // reaction 192:  C2H4 + O <=> CH3 + HCO
-  k_f = 570800000000 * exp((-1.713) * logT - (1453.16895884424) * invT);
+  k_f = 570800000000 * exp((-1.713) * logT - (1453.1772400564) * invT);
   qf[211] *= k_f;
   qr[211] *= k_f * (kc_fast ? (inv_ge[32] * ge[34] * inv_ge[28] * ge[3])
                             : exp(-(g_RT[3] - g_RT[28] - g_RT[32] + g_RT[34])));
   // reaction 193:  C2H4 + O <=> CH2CHO + H
-  k_f = 30050 * exp((0.795) * logT - (982.545636483689) * invT);
+  k_f = 30050 * exp((0.795) * logT - (982.551235742345) * invT);
   qf[212] *= k_f;
   qr[212] *= k_f * (kc_fast ? (ge[34] * inv_ge[41] * inv_ge[2] * ge[3])
                             : exp(-(-g_RT[2] + g_RT[3] + g_RT[34] - g_RT[41])));
   // reaction 194:  C2H4 + O <=> CH2 + CH2O
-  k_f = 116.7 * exp((1.567) * logT - (1615.32549723315) * invT);
+  k_f = 116.7 * exp((1.567) * logT - (1615.33470253104) * invT);
   qf[213] *= k_f;
   qr[213] *= k_f * (kc_fast ? (ge[34] * inv_ge[33] * inv_ge[31] * ge[3])
                             : exp(-(g_RT[3] - g_RT[31] - g_RT[33] + g_RT[34])));
   // reaction 195:  C2H4 + O <=> CH2CO + H2
-  k_f = 21180000000 * exp((-1.617) * logT - (1439.01347403515) * invT);
+  k_f = 21180000000 * exp((-1.617) * logT - (1439.02167457908) * invT);
   qf[214] *= k_f;
   qr[214] *= k_f * (kc_fast ? (inv_ge[1] * ge[34] * inv_ge[42] * ge[3])
                             : exp(-(-g_RT[1] + g_RT[3] + g_RT[34] - g_RT[42])));
   // reaction 196:  C2H4 + OH <=> CH2O + CH3
-  k_f = 0.178 * exp((1.68) * logT - (1036.87793989062) * invT);
+  {
+    const amrex::Real logp[6] = {6.92091826550842, 7.83720899738257,
+                                 9.22350335850246, 11.5260884514965,
+                                 13.8286735444906, 16.1312586374846};
+    const int off[7] = {0, 1, 2, 3, 4, 5, 6};
+    const amrex::Real a[6] = {5.35e-06, 3.19e-05, 0.000555,
+                              0.178,    2370,     27600000};
+    const amrex::Real b[6] = {2.92, 2.71, 2.36, 1.68, 0.56, -0.5};
+    const amrex::Real ea[6] = {-871.928485693311, -589.924259120603,
+                               -90.9820916565769, 1036.88384877421,
+                               3022.68877186704,  5764.43007818171};
+    amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+    k_f = plog_rate(
+      logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+  }
   qf[215] *= k_f;
   qr[215] *= k_f * (kc_fast ? (ge[4] * inv_ge[28] * inv_ge[33] * ge[34])
                             : exp(-(g_RT[4] - g_RT[28] - g_RT[33] + g_RT[34])));
   // reaction 197:  C2H4 + OH <=> CH3CHO + H
-  k_f = 2.38e-08 * exp((3.91) * logT - (866.89135018179) * invT);
+  {
+    const amrex::Real logp[6] = {6.92091826550842, 7.83720899738257,
+                                 9.22350335850246, 11.5260884514965,
+                                 13.8286735444906, 16.1312586374846};
+    const int off[7] = {0, 1, 2, 3, 4, 5, 6};
+    const amrex::Real a[6] = {2.37e-13, 8.73e-11, 4.03e-07,
+                              2.38e-08, 825,      6800};
+    const amrex::Real b[6] = {5.3, 4.57, 3.54, 3.91, 1.01, 0.81};
+    const amrex::Real ea[6] = {-1031.90197539257, -310.989671702237,
+                               946.908196184628,  866.896290358324,
+                               5287.47860433158,  6978.29623688744};
+    amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+    k_f = plog_rate(
+      logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+  }
   qf[216] *= k_f;
   qr[216] *= k_f * (kc_fast ? (ge[4] * ge[34] * inv_ge[2] * inv_ge[48])
                             : exp(-(-g_RT[2] + g_RT[4] + g_RT[34] - g_RT[48])));
   // reaction 198:  C2H2 + H (+M) <=> C2H3 (+M)
-  k_f = 17100 * exp((1.266) * logT - (1363.21394766499) * invT);
+  k_f = 17100 * exp((1.266) * logT - (1363.22171624816) * invT);
   Corr = mixture + (-0.3) * sc[0] + sc[1] + (5) * sc[5] + (0.4) * sc[7] +
          (-0.3) * sc[8] + sc[25] + (0.5) * sc[26] + sc[27] + (2) * sc[39];
   redP =
-    Corr / k_f * 6.346e+19 * exp(-4.664 * logT - (1902.15899674184) * invT);
+    Corr / k_f * 6.346e+19 * exp(-4.664 * logT - (1902.16983662533) * invT);
   F = redP / (1.0 + redP);
   logPred = log10(redP);
   logFcent = log10(
@@ -13149,27 +13454,125 @@ comp_qfqr(
                      : exp(-(g_RT[2] - g_RT[40] + g_RT[43]))) *
             (refC);
   // reaction 199:  C2H3 + O2 <=> CH2CHO + O
-  k_f = 16600 * exp((0.58) * logT - (19.3235199669012) * invT);
+  {
+    const amrex::Real logp[8] = {
+      6.92091826550842, 9.22350335850246, 10.3740753861013, 11.5260884514965,
+      12.6766604790953, 13.8286735444906, 14.9792455720894, 16.1312586374846};
+    const int off[9] = {0, 2, 4, 6, 8, 10, 12, 14, 16};
+    const amrex::Real a[16] = {644000000000000, 11200, 632000000000000, 11600,
+                               807000000000000, 13600, 581000000000000, 16600,
+                               368000000000000, 7970,  1.44e+17,        6000,
+                               2.57e+19,        1290,  8.34e+19,        64.3};
+    const amrex::Real b[16] = {-2.67, 0.62, -2.67, 0.62, -2.7,  0.6,
+                               -2.65, 0.58, -2.53, 0.67, -3.22, 0.72,
+                               -3.77, 0.92, -3.8,  1.28};
+    const amrex::Real ea[16] = {
+      3392.70609484868, -139.693742499257, 3378.11272837721, -124.647478447644,
+      3383.6481432457,  -81.7731741935494, 3265.39155287349, 19.3236300863526,
+      3223.62433159309, 124.798444307694,  4376.50028283877, 391.55511901539,
+      5802.12122124077, 613.424611334995,  6999.78371096783, 705.010566431771};
+    amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+    k_f = plog_rate(
+      logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+  }
   qf[217] *= k_f;
   qr[217] *= k_f * (kc_fast ? (ge[6] * inv_ge[41] * inv_ge[3] * ge[40])
                             : exp(-(-g_RT[3] + g_RT[6] + g_RT[40] - g_RT[41])));
   // reaction 200:  C2H3 + O2 <=> C2H2 + HO2
-  k_f = 4.6e-05 * exp((2.76) * logT - (-247.985172908566) * invT);
+  {
+    const amrex::Real logp[8] = {
+      6.92091826550842, 9.22350335850246, 10.3740753861013, 11.5260884514965,
+      12.6766604790953, 13.8286735444906, 14.9792455720894, 16.1312586374846};
+    const int off[9] = {0, 2, 4, 6, 8, 10, 12, 14, 16};
+    const amrex::Real a[16] = {
+      10.8, 4.76e-05, 7.75,   5.16e-05, 12.1, 5.55e-05, 21.5,         4.6e-05,
+      113,  3.75e-06, 131000, 5.48e-06, 1190, 447,      106000000000, 2.02e-05};
+    const amrex::Real b[16] = {1.28, 2.75, 1.33, 2.73, 1.27, 2.73, 1.19,  2.76,
+                               1,    3.07, 0.12, 3.07, 0.82, 0,    -1.45, 2.94};
+    const amrex::Real ea[16] = {
+      1671.6952902829,  -400.764036478417, 1618.35401973203, -386.623567587102,
+      1666.15987541441, -331.370062808937, 1694.34016929034, -247.986586108192,
+      1859.39617627794, -302.434939632758, 2954.90510070475, 43.1259140208442,
+      2826.58411966257, 480.574654491321,  6154.37489468991, 929.44647837222};
+    amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+    k_f = plog_rate(
+      logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+  }
   qf[218] *= k_f;
   qr[218] *= k_f * (kc_fast ? (ge[6] * inv_ge[10] * inv_ge[43] * ge[40])
                             : exp(-(g_RT[6] - g_RT[10] + g_RT[40] - g_RT[43])));
   // reaction 201:  C2H3 + O2 <=> CH2CO + OH
-  k_f = 5.26e-07 * exp((3.01) * logT - (894.216015134987) * invT);
+  {
+    const amrex::Real logp[8] = {
+      6.92091826550842, 9.22350335850246, 10.3740753861013, 11.5260884514965,
+      12.6766604790953, 13.8286735444906, 14.9792455720894, 16.1312586374846};
+    const int off[9] = {0, 2, 4, 6, 8, 10, 12, 14, 16};
+    const amrex::Real a[16] = {0.000866, 1.82e-07, 0.000891, 2.07e-07,
+                               0.000943, 2.71e-07, 0.00106,  5.26e-07,
+                               0.00109,  1.37e-06, 0.00139,  4.19e-07,
+                               2.49,     1.19e-10, 16600,    1.3e-09};
+    const amrex::Real b[16] = {2.41, 3.12, 2.41, 3.11, 2.4,  3.08, 2.39, 3.01,
+                               2.38, 2.9,  2.36, 2.93, 1.42, 4.21, 0.36, 3.97};
+    const amrex::Real ea[16] = {
+      3050.01359253602, 669.785199086857, 3058.5683246055,  695.952614828793,
+      3075.67778874446, 752.816422114154, 3109.89671702237, 894.221111027307,
+      3109.39349748887, 1119.66346203475, 3056.5554464715,  1032.60648273947,
+      4267.30164406953, 1028.07750693798, 6043.66659732018, 1717.99148736479};
+    amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+    k_f = plog_rate(
+      logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+  }
   qf[219] *= k_f;
   qr[219] *= k_f * (kc_fast ? (inv_ge[4] * ge[6] * inv_ge[42] * ge[40])
                             : exp(-(-g_RT[4] + g_RT[6] + g_RT[40] - g_RT[42])));
   // reaction 202:  C2H3 + O2 <=> CH2O + HCO
-  k_f = 6760000000 * exp((-1.31) * logT - (324.927001110108) * invT);
+  {
+    const amrex::Real logp[8] = {
+      6.92091826550842, 9.22350335850246, 10.3740753861013, 11.5260884514965,
+      12.6766604790953, 13.8286735444906, 14.9792455720894, 16.1312586374846};
+    const int off[9] = {0, 2, 4, 6, 8, 10, 12, 14, 16};
+    const amrex::Real a[16] = {
+      2.77e+30,        5040000000, 2.7e+30,  5100000000,  2.17e+30, 5340000000,
+      3.03e+29,        6760000000, 1.59e+30, 10500000000, 5.76e+29, 2840000000,
+      354000000000000, 1.14e+63,   3.03e+27, 46800};
+    const amrex::Real b[16] = {-7.6,  -1.28,  -7.6,  -1.28, -7.57, -1.29,
+                               -7.32, -1.31,  -7.47, -1.36, -7.2,  -1.18,
+                               -2.57, -19.23, -6.28, 0.19};
+    const amrex::Real ea[16] = {
+      6360.6949034244,  259.309025611914, 6345.59831741944, 258.151620684867,
+      6285.21197339959, 261.976089139457, 5948.05488595541, 324.928852780153,
+      6270.11538739462, 536.432022709684, 6758.23833488843, 719.100713369736,
+      2806.95855785612, 7427.52031444178, 8051.51253598025, 417.974144524075};
+    amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+    k_f = plog_rate(
+      logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+  }
   qf[220] *= k_f;
   qr[220] *= k_f * (kc_fast ? (ge[6] * inv_ge[32] * inv_ge[33] * ge[40])
                             : exp(-(g_RT[6] - g_RT[32] - g_RT[33] + g_RT[40])));
   // reaction 203:  C2H3 + O2 => CH2O + CO + H
-  k_f = 15800000000 * exp((-1.31) * logT - (324.927001110108) * invT);
+  {
+    const amrex::Real logp[8] = {
+      6.92091826550842, 9.22350335850246, 10.3740753861013, 11.5260884514965,
+      12.6766604790953, 13.8286735444906, 14.9792455720894, 16.1312586374846};
+    const int off[9] = {0, 2, 4, 6, 8, 10, 12, 14, 16};
+    const amrex::Real a[16] = {
+      6.47e+30,        11800000000, 6.29e+30, 11900000000,
+      5.06e+30,        12600000000, 7.07e+29, 15800000000,
+      3.72e+30,        24400000000, 1.34e+30, 6640000000,
+      826000000000000, 2.66e+63,    7.07e+27, 109000};
+    const amrex::Real b[16] = {-7.6,  -1.28,  -7.6,  -1.28, -7.57, -1.29,
+                               -7.32, -1.31,  -7.47, -1.36, -7.2,  -1.18,
+                               -2.57, -19.23, -6.28, 0.19};
+    const amrex::Real ea[16] = {
+      6360.6949034244,  259.309025611914, 6345.59831741944, 258.151620684867,
+      6285.21197339959, 261.976089139457, 5948.05488595541, 324.928852780153,
+      6270.11538739462, 536.432022709684, 6758.23833488843, 719.100713369736,
+      2806.95855785612, 7427.52031444178, 8051.51253598025, 417.974144524075};
+    amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+    k_f = plog_rate(
+      logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+  }
   qf[221] *= k_f;
   qr[221] *=
     k_f *
@@ -13177,12 +13580,52 @@ comp_qfqr(
              : exp(-(-g_RT[2] + g_RT[6] - g_RT[26] - g_RT[33] + g_RT[40]))) *
     (refCinv);
   // reaction 204:  C2H3 + O2 <=> CH3O + CO
-  k_f = 5.76999999999999e+15 * exp((-3.54) * logT - (2401.34992922012) * invT);
+  {
+    const amrex::Real logp[8] = {
+      6.92091826550842, 9.22350335850246, 10.3740753861013, 11.5260884514965,
+      12.6766604790953, 13.8286735444906, 14.9792455720894, 16.1312586374846};
+    const int off[9] = {0, 2, 4, 6, 8, 10, 12, 14, 16};
+    const amrex::Real a[16] = {
+      8190000000000, 1290,     406000000, 599000,     434000000, 291000,
+      103000,        5.77e+15, 1890000,   4990000000, 1.93e+18,  93300000000,
+      1100000000000, 1.02e+66, 5.79e+26,  1100};
+    const amrex::Real b[16] = {-2.66, 0.18,   -1.32, -2.93, -1.33, -2.93,
+                               -0.33, -3.54,  -3,    -1.62, -5.63, -1.96,
+                               -2.22, -20.69, -6.45, 0.31};
+    const amrex::Real ea[16] = {
+      1610.80572672955, -864.027939017381, 445.751862773207,  -4812.7916183822,
+      453.199511868988, -5092.58167900751, -376.307567150377, 2401.36361385611,
+      -4526.4597038214, 930.452917439218,  0.905795160297778, 1672.7017293499,
+      2605.67074445661, 7981.06180129043,  8459.12035811425,  515.296802302736};
+    amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+    k_f = plog_rate(
+      logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+  }
   qf[222] *= k_f;
   qr[222] *= k_f * (kc_fast ? (ge[6] * inv_ge[35] * inv_ge[26] * ge[40])
                             : exp(-(g_RT[6] - g_RT[26] - g_RT[35] + g_RT[40])));
   // reaction 205:  C2H3 + O2 <=> CH3 + CO2
-  k_f = 53200000.0000001 * exp((-1.14) * logT - (224.786884614968) * invT);
+  {
+    const amrex::Real logp[8] = {
+      6.92091826550842, 9.22350335850246, 10.3740753861013, 11.5260884514965,
+      12.6766604790953, 13.8286735444906, 14.9792455720894, 16.1312586374846};
+    const int off[9] = {0, 2, 4, 6, 8, 10, 12, 14, 16};
+    const amrex::Real a[16] = {2.37e+29,      62700000,  1.73e+29, 62400000,
+                               4.47e+28,      61200000,  7.25e+25, 53200000,
+                               3.63e+29,      145000000, 2.09e+29, 50200000,
+                               3840000000000, 1.4e+64,   1.21e+26, 921};
+    const amrex::Real b[16] = {-7.76, -1.16,  -7.72, -1.16, -7.55, -1.16,
+                               -6.7,  -1.14,  -7.75, -1.26, -7.53, -1.11,
+                               -2.44, -20.11, -6.32, 0.25};
+    const amrex::Real ea[16] = {
+      6355.66270808941, 204.458096460549, 6300.30855940455, 201.992320746405,
+      6109.08513667502, 199.77815479901,  5253.61192972712, 224.788165613899,
+      6456.30661478916, 497.029933236731, 7070.23444565766, 709.036322699761,
+      2721.41123716133, 7764.67740188596, 8147.12424734502, 430.403667001494};
+    amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+    k_f = plog_rate(
+      logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+  }
   qf[223] *= k_f;
   qr[223] *= k_f * (kc_fast ? (ge[6] * inv_ge[28] * ge[40] * inv_ge[25])
                             : exp(-(g_RT[6] - g_RT[25] - g_RT[28] + g_RT[40])));
@@ -13210,14 +13653,14 @@ comp_qfqr(
     k_f * (kc_fast ? (inv_ge[4] * ge[10] * inv_ge[41] * ge[40])
                    : exp(-(-g_RT[4] + g_RT[10] + g_RT[40] - g_RT[41])));
   // reaction 210:  C2H3 + O <=> CH2CHO
-  k_f = 10300000 * exp((0.2) * logT - (-214.873516298615) * invT);
+  k_f = 10300000 * exp((0.2) * logT - (-214.874740803973) * invT);
   qf[228] *= k_f;
   qr[228] *= k_f *
              (kc_fast ? (inv_ge[41] * ge[3] * ge[40])
                       : exp(-(g_RT[3] + g_RT[40] - g_RT[41]))) *
              (refC);
   // reaction 211:  C2H3 + O <=> C2H2 + OH
-  k_f = 1030000 * exp((0.2) * logT - (-214.873516298615) * invT);
+  k_f = 1030000 * exp((0.2) * logT - (-214.874740803973) * invT);
   qf[229] *= k_f;
   qr[229] *= k_f * (kc_fast ? (inv_ge[4] * inv_ge[43] * ge[40] * ge[3])
                             : exp(-(g_RT[3] - g_RT[4] + g_RT[40] - g_RT[43])));
@@ -13228,61 +13671,166 @@ comp_qfqr(
     k_f * (kc_fast ? (ge[32] * inv_ge[34] * inv_ge[26] * ge[40])
                    : exp(-(-g_RT[26] + g_RT[32] - g_RT[34] + g_RT[40])));
   // reaction 213:  C2H2 + O2 <=> 2 HCO
-  k_f = 6100000 * exp(-(26796.2874541013) * invT);
+  k_f = 6100000 * exp(-(26796.4401588093) * invT);
   qf[231] *= k_f;
   qr[231] *= k_f * (kc_fast ? (ge[6] * inv_ge[32] * inv_ge[32] * ge[43])
                             : exp(-(g_RT[6] - 2.000000 * g_RT[32] + g_RT[43])));
   // reaction 214:  C2H2 + O2 <=> 2 HCO
-  k_f = 17 * exp((1.67) * logT - (35708.2546055029) * invT);
+  k_f = 17 * exp((1.67) * logT - (35708.4580970724) * invT);
   qf[232] *= k_f;
   qr[232] *= k_f * (kc_fast ? (ge[6] * inv_ge[32] * inv_ge[32] * ge[43])
                             : exp(-(g_RT[6] - 2.000000 * g_RT[32] + g_RT[43])));
   // reaction 215:  C2H2 + CH3O2 <=> CH2CHO + CH2O
-  k_f = 4.458e-09 * exp((4.301) * logT - (4550.5983732054) * invT);
+  k_f = 4.458e-09 * exp((4.301) * logT - (4550.62430582001) * invT);
   qf[233] *= k_f;
   qr[233] *=
     k_f * (kc_fast ? (inv_ge[41] * ge[29] * inv_ge[33] * ge[43])
                    : exp(-(g_RT[29] - g_RT[33] - g_RT[41] + g_RT[43])));
   // reaction 216:  C2H2 + OH <=> CH2CO + H
-  k_f = 7.528 * exp((1.55) * logT - (1059.77429818474) * invT);
+  {
+    const amrex::Real logp[6] = {6.92091826550842, 7.83720899738257,
+                                 9.22350335850246, 11.5260884514965,
+                                 13.8286735444906, 16.1312586374846};
+    const int off[7] = {0, 1, 2, 3, 4, 5, 6};
+    const amrex::Real a[6] = {0.001578, 0.01518, 0.3017, 7.528, 5.101, 0.01457};
+    const amrex::Real b[6] = {2.56, 2.28, 1.92, 1.55, 1.65, 2.45};
+    const amrex::Real ea[6] = {-424.968896039708, -146.99042573499,
+                               300.975602985612,  1059.7803375484,
+                               1710.9464138958,   2252.91385147397};
+    amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+    k_f = plog_rate(
+      logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+  }
   qf[234] *= k_f;
   qr[234] *= k_f * (kc_fast ? (ge[4] * inv_ge[42] * inv_ge[2] * ge[43])
                             : exp(-(-g_RT[2] + g_RT[4] - g_RT[42] + g_RT[43])));
   // reaction 217:  C2H2 + OH <=> CH3 + CO
-  k_f = 1277 * exp((0.73) * logT - (1297.79578111037) * invT);
+  {
+    const amrex::Real logp[6] = {6.92091826550842, 7.83720899738257,
+                                 9.22350335850246, 11.5260884514965,
+                                 13.8286735444906, 16.1312586374846};
+    const int off[7] = {0, 1, 2, 3, 4, 5, 6};
+    const amrex::Real a[6] = {0.4757, 4.372, 76.48, 1277, 431.2, 0.825};
+    const amrex::Real b[6] = {1.68, 1.4, 1.05, 0.73, 0.92, 1.77};
+    const amrex::Real ea[6] = {-165.961802147893, 113.97922433747,
+                               561.089779851124,  1297.80317689332,
+                               1880.02817715139,  2363.6221488437};
+    amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+    k_f = plog_rate(
+      logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+  }
   qf[235] *= k_f;
   qr[235] *= k_f * (kc_fast ? (ge[4] * inv_ge[28] * inv_ge[26] * ge[43])
                             : exp(-(g_RT[4] - g_RT[26] - g_RT[28] + g_RT[43])));
   // reaction 218:  C2H2 + O <=> CH2 + CO
-  k_f = 105 * exp((1.35) * logT - (850.436165209976) * invT);
+  k_f = 105 * exp((1.35) * logT - (850.441011612914) * invT);
   qf[236] *= k_f;
   qr[236] *= k_f * (kc_fast ? (inv_ge[26] * inv_ge[31] * ge[43] * ge[3])
                             : exp(-(g_RT[3] - g_RT[26] - g_RT[31] + g_RT[43])));
   // reaction 219:  C2H2 + O <=> H + HCCO
-  k_f = 443000 * exp((0.5) * logT - (1423.34833922865) * invT);
+  k_f = 443000 * exp((0.5) * logT - (1423.35645050126) * invT);
   qf[237] *= k_f;
   qr[237] *= k_f * (kc_fast ? (inv_ge[49] * ge[43] * inv_ge[2] * ge[3])
                             : exp(-(-g_RT[2] + g_RT[3] + g_RT[43] - g_RT[49])));
   // reaction 220:  C2H2 + HO2 <=> CH2CHO + O
-  k_f = 2.48e-10 * exp((4.19) * logT - (4127.88630959612) * invT);
+  {
+    const amrex::Real logp[8] = {
+      6.92091826550842, 9.22350335850246, 10.3740753861013, 11.5260884514965,
+      12.6766604790953, 13.8286735444906, 14.9792455720894, 16.1312586374846};
+    const int off[9] = {0, 2, 4, 6, 8, 10, 12, 14, 16};
+    const amrex::Real a[16] = {
+      5.5,           2.94e-10, 116,           6.14e-09, 12,        5.44e-10,
+      30.2,          2.48e-10, 1.98e+68,      0.0657,   750000000, 2.92e-07,
+      8630000000000, 1.95e-06, 5780000000000, 1.1e-07};
+    const amrex::Real b[16] = {1.19,  4.16, 0.77,   3.81, 1.09,  4.09,
+                               0.98,  4.19, -16.33, 1.85, -1.17, 3.38,
+                               -2.27, 3.17, -2.09,  3.52};
+    const amrex::Real ea[16] = {
+      6481.4675914641,  3892.90631114645, 6843.78565558321, 4224.02476418864,
+      6567.01491215889, 4047.89792746407, 6697.85199086857, 4127.90983329038,
+      54951.5730580652, 6219.79343404475, 9234.07843970235, 5329.09485975193,
+      11186.5702296776, 5907.79732327551, 12253.3956406949, 6028.57001131521};
+    amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+    k_f = plog_rate(
+      logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+  }
   qf[238] *= k_f;
   qr[238] *=
     k_f * (kc_fast ? (ge[10] * inv_ge[41] * ge[43] * inv_ge[3])
                    : exp(-(-g_RT[3] + g_RT[10] - g_RT[41] + g_RT[43])));
   // reaction 221:  C2H2 + HO2 <=> CH2CO + OH
-  k_f = 3.28e-21 * exp((6.7) * logT - (5077.45615796962) * invT);
+  {
+    const amrex::Real logp[8] = {
+      6.92091826550842, 9.22350335850246, 10.3740753861013, 11.5260884514965,
+      12.6766604790953, 13.8286735444906, 14.9792455720894, 16.1312586374846};
+    const int off[9] = {0, 2, 4, 6, 8, 10, 12, 14, 16};
+    const amrex::Real a[16] = {6.25e-13, 1.31e-20, 6.7e-13,  1.29e-20,
+                               4.18e-13, 3.99e-20, 5.28e-13, 3.28e-21,
+                               1.04e-12, 8.71e-27, 4.68e-11, 8.36e-28,
+                               8.99e-07, 6.87e-20, 0.00358,  6.63e-18};
+    const amrex::Real b[16] = {4.75, 6.58, 4.74, 6.59, 4.81, 6.36, 4.78, 6.7,
+                               4.69, 8.3,  4.22, 8.76, 2.97, 6.67, 1.97, 6.15};
+    const amrex::Real ea[16] = {
+      7814.99935523583, 5168.06460903232, 7825.06374590581, 5198.25778104225,
+      7754.61301121598, 5168.06460903232, 7779.77398789092, 5077.48509300255,
+      7870.3535039207,  4079.60075807449, 8444.02377210929, 4430.34477292313,
+      9928.52139593065, 6607.27247483879, 11579.0814658066, 7412.42372843682};
+    amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+    k_f = plog_rate(
+      logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+  }
   qf[239] *= k_f;
   qr[239] *=
     k_f * (kc_fast ? (inv_ge[4] * ge[10] * inv_ge[42] * ge[43])
                    : exp(-(-g_RT[4] + g_RT[10] - g_RT[42] + g_RT[43])));
   // reaction 222:  C2H2 + HO2 <=> CH2O + HCO
-  k_f = 80.7000000000001 * exp((0.6) * logT - (5459.90082398121) * invT);
+  {
+    const amrex::Real logp[8] = {
+      6.92091826550842, 9.22350335850246, 10.3740753861013, 11.5260884514965,
+      12.6766604790953, 13.8286735444906, 14.9792455720894, 16.1312586374846};
+    const int off[9] = {0, 2, 4, 6, 8, 10, 12, 14, 16};
+    const amrex::Real a[16] = {39000000,   8.43e-06, 4.26e-06,    15600000,
+                               2.59e-12,   6900,     3.33e+96,    80.7,
+                               5220000000, 3.54e-06, 7.32e+29,    9.84,
+                               1.78e+22,   0.0179,   24700000000, 4.32e-12};
+    const amrex::Real b[16] = {-1.17,  2.56, 2.64,  -1.05, 4.34,  0,
+                               -24.18, 0.6,  -1.75, 2.69,  -7.77, 0.91,
+                               -5.3,   1.7,  -1.7,  4.31};
+    const amrex::Real ea[16] = {
+      6919.26858560803, 3714.76659628789, 3649.85127646655, 6803.52809290331,
+      2277.06838908192, 5897.73293260554, 69746.2273429289, 5459.93193846161,
+      7638.87251851127, 4038.3367563276,  13571.8308184617, 5892.70073727055,
+      12645.906876824,  5661.21975186112, 10079.4872559803, 3436.48619426307};
+    amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+    k_f = plog_rate(
+      logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+  }
   qf[240] *= k_f;
   qr[240] *=
     k_f * (kc_fast ? (inv_ge[32] * ge[10] * inv_ge[33] * ge[43])
                    : exp(-(g_RT[10] - g_RT[32] - g_RT[33] + g_RT[43])));
   // reaction 223:  C2H2 + HO2 => CH2O + CO + H
-  k_f = 188 * exp((0.6) * logT - (5459.90082398121) * invT);
+  {
+    const amrex::Real logp[8] = {
+      6.92091826550842, 9.22350335850246, 10.3740753861013, 11.5260884514965,
+      12.6766604790953, 13.8286735444906, 14.9792455720894, 16.1312586374846};
+    const int off[9] = {0, 2, 4, 6, 8, 10, 12, 14, 16};
+    const amrex::Real a[16] = {91000000,    1.97e-05, 9.94e-06,    36300000,
+                               6.05e-12,    16100,    7.77e+96,    188,
+                               12200000000, 8.26e-06, 1.71e+30,    23,
+                               4.14e+22,    0.0419,   57700000000, 1.01e-11};
+    const amrex::Real b[16] = {-1.17,  2.56, 2.64,  -1.05, 4.34,  0,
+                               -24.18, 0.6,  -1.75, 2.69,  -7.77, 0.91,
+                               -5.3,   1.7,  -1.7,  4.31};
+    const amrex::Real ea[16] = {
+      6919.26858560803, 3714.76659628789, 3649.85127646655, 6803.52809290331,
+      2277.06838908192, 5897.73293260554, 69746.2273429289, 5459.93193846161,
+      7638.87251851127, 4038.3367563276,  13571.8308184617, 5892.70073727055,
+      12645.906876824,  5661.21975186112, 10079.4872559803, 3436.48619426307};
+    amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+    k_f = plog_rate(
+      logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+  }
   qf[241] *= k_f;
   qr[241] *=
     k_f *
@@ -13290,21 +13838,60 @@ comp_qfqr(
              : exp(-(-g_RT[2] + g_RT[10] - g_RT[26] - g_RT[33] + g_RT[43]))) *
     (refCinv);
   // reaction 224:  C2H2 + HO2 <=> CH3O + CO
-  k_f = 0.538 * exp((0.86) * logT - (5384.4183241105) * invT);
+  {
+    const amrex::Real logp[8] = {
+      6.92091826550842, 9.22350335850246, 10.3740753861013, 11.5260884514965,
+      12.6766604790953, 13.8286735444906, 14.9792455720894, 16.1312586374846};
+    const int off[9] = {0, 2, 4, 6, 8, 10, 11, 13, 15};
+    const amrex::Real a[15] = {354000,   0.0289,        278,      9.67e-13,
+                               80.6,     1.84e-14,      8.94e+63, 0.538,
+                               5660000,  5.37e-10,      3.3e+17,  2.43e+16,
+                               8.11e-06, 1170000000000, 6.86e-10};
+    const amrex::Real b[15] = {0,     1.23,   0.01, 4.15,  0.18,
+                               4.62,  -15.85, 0.86, -1.25, 3.42,
+                               -4.45, -3.96,  2.3,  -2.57, 3.42};
+    const amrex::Real ea[15] = {
+      24914.3991035239, 4983.38304023828, 5998.37683930529, 2603.15464678912,
+      5862.50756526062, 2273.04263281393, 51580.0021836235, 5384.44900843679,
+      7331.90860307702, 3632.23859279409, 10673.2863055088, 11397.922433747,
+      5313.99827374697, 11251.9887690324, 4694.53502800999};
+    amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+    k_f = plog_rate(
+      logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+  }
   qf[242] *= k_f;
   qr[242] *=
     k_f * (kc_fast ? (ge[10] * inv_ge[35] * inv_ge[26] * ge[43])
                    : exp(-(g_RT[10] - g_RT[26] - g_RT[35] + g_RT[43])));
   // reaction 225:  C2H2 + HO2 <=> CH3 + CO2
-  k_f = 1.38 * exp((0.68) * logT - (5439.77215734902) * invT);
+  {
+    const amrex::Real logp[8] = {
+      6.92091826550842, 9.22350335850246, 10.3740753861013, 11.5260884514965,
+      12.6766604790953, 13.8286735444906, 14.9792455720894, 16.1312586374846};
+    const int off[9] = {0, 2, 4, 6, 8, 10, 12, 14, 16};
+    const amrex::Real a[16] = {1.15e-13,  201,      1.1e-13,    201,
+                               1.75e+136, 0.155,    3.96e+78,   1.38,
+                               50200000,  9.29e-09, 8.56e+22,   0.0186,
+                               1.28e+21,  0.000289, 1710000000, 3.9e-13};
+    const amrex::Real b[16] = {4.31, 0, 4.32,  0,    -35.04, 0.95, -19.8, 0.68,
+                               -1.6, 3, -6.15, 1.26, -5.42,  1.79, -1.8,  4.21};
+    const amrex::Real ea[16] = {
+      2321.85492756331, 5932.95829995045, 2325.8806838313,  5927.92610461546,
+      94957.5259712171, 5132.83924168741, 60285.7001131521, 5439.80315712166,
+      7538.22861181151, 3854.15840706705, 12092.3653899753, 5651.15536119114,
+      12771.7117601987, 5656.18755652613, 10250.5818973699, 3680.54766800997};
+    amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+    k_f = plog_rate(
+      logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+  }
   qf[243] *= k_f;
   qr[243] *=
     k_f * (kc_fast ? (ge[10] * inv_ge[28] * ge[43] * inv_ge[25])
                    : exp(-(g_RT[10] - g_RT[25] - g_RT[28] + g_RT[43])));
   // reaction 226:  CH3CHO (+M) <=> CH3 + HCO (+M)
-  k_f = 2.72e+22 * exp((-1.74) * logT - (43455.2751755666) * invT);
+  k_f = 2.72e+22 * exp((-1.74) * logT - (43455.5228152859) * invT);
   Corr = mixture;
-  redP = Corr / k_f * 1.144e+53 * exp(-11.3 * logT - (48264.7684589952) * invT);
+  redP = Corr / k_f * 1.144e+53 * exp(-11.3 * logT - (48265.0435067004) * invT);
   F = redP / (1.0 + redP);
   logPred = log10(redP);
   logFcent = log10(
@@ -13321,49 +13908,71 @@ comp_qfqr(
                      : exp(-(-g_RT[28] - g_RT[32] + g_RT[48]))) *
             (refCinv);
   // reaction 227:  CH3CHO <=> CH4 + CO
-  k_f = 1.867e+45 * exp((-9.43) * logT - (44995.118172929) * invT);
+  {
+    const amrex::Real logp[4] = {
+      8.53035617794252, 9.22350335850246, 11.5260884514965, 13.8286735444906};
+    const int off[5] = {0, 1, 2, 3, 4};
+    const amrex::Real a[4] = {5.124e+45, 1.438e+45, 1.867e+45, 1.639e+45};
+    const amrex::Real b[4] = {-9.85, -9.65, -9.43, -9.1};
+    const amrex::Real ea[4] = {
+      44795.5964329931, 44245.577482879, 44995.3745877921, 46695.250171951};
+    amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+    k_f = plog_rate(
+      logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+  }
   qf[244] *= k_f;
   qr[244] *= k_f *
              (kc_fast ? (inv_ge[27] * ge[48] * inv_ge[26])
                       : exp(-(-g_RT[26] - g_RT[27] + g_RT[48]))) *
              (refCinv);
   // reaction 228:  CH3CHO <=> CH2CO + H2
-  k_f = 8.54399999999994e+44 * exp((-9.77) * logT - (45744.911004978) * invT);
+  {
+    const amrex::Real logp[4] = {
+      8.53035617794252, 9.22350335850246, 11.5260884514965, 13.8286735444906};
+    const int off[5] = {0, 1, 2, 3, 4};
+    const amrex::Real a[4] = {3.979e+44, 7.38e+44, 8.544e+44, 2.219e+45};
+    const amrex::Real b[4] = {-10.07, -10.05, -9.77, -9.55};
+    const amrex::Real ea[4] = {
+      43995.4773747301, 44495.6775910279, 45745.1716927053, 47744.9661188294};
+    amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+    k_f = plog_rate(
+      logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+  }
   qf[245] *= k_f;
   qr[245] *= k_f *
              (kc_fast ? (inv_ge[1] * inv_ge[42] * ge[48])
                       : exp(-(-g_RT[1] - g_RT[42] + g_RT[48]))) *
              (refCinv);
   // reaction 229:  CH3CHO + H <=> CH2CHO + H2
-  k_f = 0.105 * exp((2.5) * logT - (4046.36520973575) * invT);
+  k_f = 0.105 * exp((2.5) * logT - (4046.38826886358) * invT);
   qf[246] *= k_f;
   qr[246] *= k_f * (kc_fast ? (inv_ge[1] * inv_ge[41] * ge[48] * ge[2])
                             : exp(-(-g_RT[1] + g_RT[2] - g_RT[41] + g_RT[48])));
   // reaction 230:  CH3CHO + OH <=> CH2CHO + H2O
-  k_f = 85000000 * exp(-(2673.59014542048) * invT);
+  k_f = 85000000 * exp(-(2673.60538147894) * invT);
   qf[247] *= k_f;
   qr[247] *= k_f * (kc_fast ? (ge[4] * inv_ge[41] * ge[48] * inv_ge[5])
                             : exp(-(g_RT[4] - g_RT[5] - g_RT[41] + g_RT[48])));
   // reaction 231:  CH3CHO + HO2 <=> CH2CHO + H2O2
-  k_f = 11000000 * exp(-(11698.7810466281) * invT);
+  k_f = 11000000 * exp(-(11698.8477147793) * invT);
   qf[248] *= k_f;
   qr[248] *=
     k_f * (kc_fast ? (ge[10] * inv_ge[41] * inv_ge[9] * ge[48])
                    : exp(-(-g_RT[9] + g_RT[10] - g_RT[41] + g_RT[48])));
   // reaction 232:  CH3 + CH3CHO <=> CH2CHO + CH4
-  k_f = 1.437e-06 * exp((3.7) * logT - (4456.9900090324) * invT);
+  k_f = 1.437e-06 * exp((3.7) * logT - (4457.01540819857) * invT);
   qf[249] *= k_f;
   qr[249] *=
     k_f * (kc_fast ? (inv_ge[41] * ge[28] * ge[48] * inv_ge[27])
                    : exp(-(-g_RT[27] + g_RT[28] - g_RT[41] + g_RT[48])));
   // reaction 233:  CH3CHO + CH3O2 <=> CH2CHO + CH3O2H
-  k_f = 8.23e-09 * exp((4.2759) * logT - (8462.59466883797) * invT);
+  k_f = 8.23e-09 * exp((4.2759) * logT - (8462.64289484874) * invT);
   qf[250] *= k_f;
   qr[250] *=
     k_f * (kc_fast ? (inv_ge[41] * ge[29] * inv_ge[30] * ge[48])
                    : exp(-(g_RT[29] - g_RT[30] - g_RT[41] + g_RT[48])));
   // reaction 234:  CH3CHO + CH3O2 <=> CH2CHO + CH3O2H
-  k_f = 7.08e-15 * exp((5.6571) * logT - (5887.13177324942) * invT);
+  k_f = 7.08e-15 * exp((5.6571) * logT - (5887.16532240206) * invT);
   qf[251] *= k_f;
   qr[251] *=
     k_f * (kc_fast ? (inv_ge[41] * ge[29] * inv_ge[30] * ge[48])
@@ -13385,21 +13994,63 @@ comp_qfqr(
              : exp(-(-g_RT[4] + g_RT[10] - g_RT[32] - g_RT[33] + g_RT[41]))) *
     (refCinv);
   // reaction 237:  CH2CHO <=> CH2CO + H
-  k_f = 1.32e+34 * exp((-6.57) * logT - (24886.0769907066) * invT);
+  {
+    const amrex::Real logp[6] = {6.92091826550842, 7.83720899738257,
+                                 9.22350335850246, 11.5260884514965,
+                                 13.8286735444906, 16.1312586374846};
+    const int off[7] = {0, 1, 2, 3, 4, 5, 6};
+    const amrex::Real a[6] = {2.39e+25, 2.48e+27, 2.37e+30,
+                              1.32e+34, 3.46e+36, 1.18e+36};
+    const amrex::Real b[6] = {-4.8, -5.23, -5.86, -6.57, -6.92, -6.48};
+    const amrex::Real ea[6] = {21851.8050226504, 22294.6382121293,
+                               23205.4655677621, 24886.218809648,
+                               26660.0676652311, 27763.1248826604};
+    amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+    k_f = plog_rate(
+      logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+  }
   qf[254] *= k_f;
   qr[254] *= k_f *
              (kc_fast ? (ge[41] * inv_ge[42] * inv_ge[2])
                       : exp(-(-g_RT[2] + g_RT[41] - g_RT[42]))) *
              (refCinv);
   // reaction 238:  CH2CHO <=> CH3 + CO
-  k_f = 6.51000000000001e+34 * exp((-6.87) * logT - (23747.2976759905) * invT);
+  {
+    const amrex::Real logp[6] = {6.92091826550842, 7.83720899738257,
+                                 9.22350335850246, 11.5260884514965,
+                                 13.8286735444906, 16.1312586374846};
+    const int off[7] = {0, 1, 2, 3, 4, 5, 6};
+    const amrex::Real a[6] = {1.16e+30, 1.54e+31, 6.37e+32,
+                              6.51e+34, 2.15e+35, 2.23e+33};
+    const amrex::Real b[6] = {-6.07, -6.27, -6.57, -6.87, -6.67, -5.97};
+    const amrex::Real ea[6] = {20799.069758571,  21375.7593439606,
+                               22283.5673823923, 23747.4330053403,
+                               24933.5214457968, 25386.4190259457};
+    amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+    k_f = plog_rate(
+      logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+  }
   qf[255] *= k_f;
   qr[255] *= k_f *
              (kc_fast ? (ge[41] * inv_ge[26] * inv_ge[28])
                       : exp(-(-g_RT[26] - g_RT[28] + g_RT[41]))) *
              (refCinv);
   // reaction 239:  CH2CHO + H <=> CH3 + HCO
-  k_f = 1.9282e+16 * exp((-2.3) * logT - (3871.09484503597) * invT);
+  {
+    const amrex::Real logp[6] = {4.61833317251437, 6.92091826550842,
+                                 9.22350335850246, 11.5260884514965,
+                                 13.8286735444906, 16.1312586374846};
+    const int off[7] = {0, 1, 2, 3, 4, 5, 6};
+    const amrex::Real a[6] = {148650000000, 193310000000, 2535800000000,
+                              1.9282e+16,   2.7876e+19,   746730000000000};
+    const amrex::Real b[6] = {-0.903, -0.935, -1.243, -2.3, -3.1, -1.693};
+    const amrex::Real ea[6] = {1521.48425953352, 1569.94430060945,
+                               2043.97710116529, 3871.11690534596,
+                               6267.29735800703, 6757.88608121498};
+    amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+    k_f = plog_rate(
+      logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+  }
   qf[256] *= k_f;
   qr[256] *= k_f * (kc_fast ? (inv_ge[32] * ge[41] * inv_ge[28] * ge[2])
                             : exp(-(g_RT[2] - g_RT[28] - g_RT[32] + g_RT[41])));
@@ -13419,12 +14070,35 @@ comp_qfqr(
   qr[259] *= k_f * (kc_fast ? (inv_ge[32] * ge[41] * inv_ge[33] * ge[3])
                             : exp(-(g_RT[3] - g_RT[32] - g_RT[33] + g_RT[41])));
   // reaction 243:  CH2CHO + O2 <=> CH2CO + HO2
-  k_f = 0.251 * exp((2.33) * logT - (11976.5566461523) * invT);
+  {
+    const amrex::Real logp[4] = {
+      6.92091826550842, 9.22350335850246, 11.5260884514965, 13.8286735444906};
+    const int off[5] = {0, 1, 2, 3, 4};
+    const amrex::Real a[4] = {0.188, 0.188, 0.251, 70.5};
+    const amrex::Real b[4] = {2.37, 2.37, 2.33, 1.63};
+    const amrex::Real ea[4] = {
+      11941.3995299257, 13773.1186318612, 11976.6248972706, 12726.4220021838};
+    amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+    k_f = plog_rate(
+      logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+  }
   qf[260] *= k_f;
   qr[260] *= k_f * (kc_fast ? (ge[6] * inv_ge[10] * ge[41] * inv_ge[42])
                             : exp(-(g_RT[6] - g_RT[10] + g_RT[41] - g_RT[42])));
   // reaction 244:  CH2CHO + O2 => CH2O + CO + OH
-  k_f = 16500000000000.1 * exp((-2.22) * logT - (5203.2603244208) * invT);
+  {
+    const amrex::Real logp[4] = {
+      6.92091826550842, 9.22350335850246, 11.5260884514965, 13.8286735444906};
+    const int off[5] = {0, 1, 2, 3, 4};
+    const amrex::Real a[4] = {
+      268000000000, 152000000000000, 16500000000000, 89530000};
+    const amrex::Real b[4] = {-1.84, -2.58, -2.22, -0.6};
+    const amrex::Real ea[4] = {
+      3286.02355374694, 4518.91141081892, 5203.28997637724, 5092.58167900751};
+    amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+    k_f = plog_rate(
+      logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+  }
   qf[261] *= k_f;
   qr[261] *=
     k_f *
@@ -13432,10 +14106,10 @@ comp_qfqr(
              : exp(-(-g_RT[4] + g_RT[6] - g_RT[26] - g_RT[33] + g_RT[41]))) *
     (refCinv);
   // reaction 245:  CH2 + CO (+M) <=> CH2CO (+M)
-  k_f = 810000 * exp((0.5) * logT - (2269.50716277929) * invT);
+  k_f = 810000 * exp((0.5) * logT - (2269.52009607943) * invT);
   Corr = mixture + (-0.3) * sc[0] + sc[1] + (5) * sc[5] + (-0.3) * sc[8] +
          sc[25] + (0.5) * sc[26] + sc[27] + (2) * sc[39];
-  redP = Corr / k_f * 2.69e+21 * exp(-5.11 * logT - (3570.32224388449) * invT);
+  redP = Corr / k_f * 2.69e+21 * exp(-5.11 * logT - (3570.34259017374) * invT);
   F = redP / (1.0 + redP);
   logPred = log10(redP);
   logFcent = log10(
@@ -13452,47 +14126,67 @@ comp_qfqr(
                      : exp(-(g_RT[26] + g_RT[31] - g_RT[42]))) *
             (refC);
   // reaction 246:  CH2CO + H <=> H2 + HCCO
-  k_f = 1401000000 * exp((-0.171) * logT - (4419.85261909601) * invT);
+  k_f = 1401000000 * exp((-0.171) * logT - (4419.87780662636) * invT);
   qf[262] *= k_f;
   qr[262] *= k_f * (kc_fast ? (inv_ge[1] * ge[42] * ge[2] * inv_ge[49])
                             : exp(-(-g_RT[1] + g_RT[2] + g_RT[42] - g_RT[49])));
   // reaction 247:  CH2CO + OH => H2O + HCCO
-  k_f = 0.0393 * exp((2.45) * logT - (2276.55219610055) * invT);
+  k_f = 0.0393 * exp((2.45) * logT - (2276.56516954842) * invT);
   qf[263] *= k_f;
   qr[263] *= k_f * (kc_fast ? (ge[4] * inv_ge[49] * inv_ge[5] * ge[42])
                             : exp(-(g_RT[4] - g_RT[5] + g_RT[42] - g_RT[49])));
   // reaction 248:  CH2CO + OH => H2O + HCCO
-  k_f = 0.00026 * exp((2.7) * logT - (643.614115564236) * invT);
+  k_f = 0.00026 * exp((2.7) * logT - (643.617783344921) * invT);
   qf[264] *= k_f;
   qr[264] *= k_f * (kc_fast ? (ge[4] * inv_ge[49] * inv_ge[5] * ge[42])
                             : exp(-(g_RT[4] - g_RT[5] + g_RT[42] - g_RT[49])));
   // reaction 249:  CH2CO + OH <=> CH2OH + CO
-  k_f = 35 * exp((1.41) * logT - (-628.517615590095) * invT);
+  k_f = 35 * exp((1.41) * logT - (-628.521197339959) * invT);
   qf[265] *= k_f;
   qr[265] *= k_f * (kc_fast ? (ge[4] * inv_ge[44] * ge[42] * inv_ge[26])
                             : exp(-(g_RT[4] - g_RT[26] + g_RT[42] - g_RT[44])));
   // reaction 250:  CH2CO + OH <=> CH2OH + CO
-  k_f = 4.09 * exp((1.76) * logT - (1050.71639820025) * invT);
+  k_f = 4.09 * exp((1.76) * logT - (1050.72238594542) * invT);
   qf[266] *= k_f;
   qr[266] *= k_f * (kc_fast ? (ge[4] * inv_ge[44] * ge[42] * inv_ge[26])
                             : exp(-(g_RT[4] - g_RT[26] + g_RT[42] - g_RT[44])));
   // reaction 251:  CH2CO + OH => CH3 + CO2
-  k_f = 306 * exp((0.91) * logT - (188.605606343609) * invT);
+  {
+    const amrex::Real logp[8] = {
+      2.31574807952033, 4.61833317251437, 6.92091826550842, 11.5260884514965,
+      13.8286735444906, 14.5218207250505, 15.4381114569247, 16.1312586374846};
+    const int off[9] = {0, 2, 4, 6, 8, 10, 12, 14, 16};
+    const amrex::Real a[16] = {1170000,  3.61e-21, 1170000,  2.81e-13,
+                               1540000,  1.34e-14, 2.7e+19,  306,
+                               4.64e+17, 0.392,    4.58e+16, 0.0422,
+                               1.7e+16,  0.00099,  9.59e+15, 2.67e-05};
+    const amrex::Real b[16] = {-0.11, -15.54, -0.11, -0.8, -0.15, -0.62,
+                               -3.95, 0.91,   -3.26, 1.68, -2.93, 1.93,
+                               -2.76, 2.38,   -2.66, 2.83};
+    const amrex::Real ea[16] = {
+      18.4681568794047, -45581.6253443182, 18.3171910193551, -13375.5752003972,
+      67.1294857687353, -14029.7605939456, 5026.15670058567, 188.606681155337,
+      6491.53198213408, 217.189550658067,  6848.8178509182,  175.37200742432,
+      7674.09788585618, 98.8323163791576,  8388.66962342443, 1.5096586004963};
+    amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+    k_f = plog_rate(
+      logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+  }
   qf[267] *= k_f;
   qr[267] *= k_f * (kc_fast ? (ge[4] * inv_ge[28] * ge[42] * inv_ge[25])
                             : exp(-(g_RT[4] - g_RT[25] - g_RT[28] + g_RT[42])));
   // reaction 252:  CH2CO + H <=> CH3 + CO
-  k_f = 780 * exp((1.45) * logT - (1398.94233093712) * invT);
+  k_f = 780 * exp((1.45) * logT - (1398.95030312657) * invT);
   qf[268] *= k_f;
   qr[268] *= k_f * (kc_fast ? (ge[42] * inv_ge[26] * inv_ge[28] * ge[2])
                             : exp(-(g_RT[2] - g_RT[26] - g_RT[28] + g_RT[42])));
   // reaction 253:  CH2CO + O2 => CH2O + CO2
-  k_f = 100000000 * exp(-(18619.0166347746) * invT);
+  k_f = 100000000 * exp(-(18619.1227394543) * invT);
   qf[269] *= k_f;
   qr[269] *= k_f * (kc_fast ? (ge[6] * inv_ge[33] * ge[42] * inv_ge[25])
                             : exp(-(g_RT[6] - g_RT[25] - g_RT[33] + g_RT[42])));
   // reaction 254:  CH2CO + O2 => CO + HCO + OH
-  k_f = 300000000 * exp(-(20128.6666321888) * invT);
+  k_f = 300000000 * exp(-(20128.7813399506) * invT);
   qf[270] *= k_f;
   qr[270] *=
     k_f *
@@ -13500,23 +14194,23 @@ comp_qfqr(
              : exp(-(-g_RT[4] + g_RT[6] - g_RT[26] - g_RT[32] + g_RT[42]))) *
     (refCinv);
   // reaction 255:  CH2CO + O2 => HCCO + HO2
-  k_f = 13.6 * exp((2) * logT - (27438.5932063345) * invT);
+  k_f = 13.6 * exp((2) * logT - (27438.7495713671) * invT);
   qf[271] *= k_f;
   qr[271] *= k_f * (kc_fast ? (ge[6] * inv_ge[10] * ge[42] * inv_ge[49])
                             : exp(-(g_RT[6] - g_RT[10] + g_RT[42] - g_RT[49])));
   // reaction 256:  CH2CO + O <=> CH2 + CO2
-  k_f = 1800000 * exp(-(679.342498836372) * invT);
+  k_f = 1800000 * exp(-(679.346370223334) * invT);
   qf[272] *= k_f;
   qr[272] *= k_f * (kc_fast ? (ge[42] * ge[3] * inv_ge[31] * inv_ge[25])
                             : exp(-(g_RT[3] - g_RT[25] - g_RT[31] + g_RT[42])));
   // reaction 257:  CH2CO + CH3 <=> C2H5 + CO
-  k_f = 0.04769 * exp((2.312) * logT - (4764.45539183909) * invT);
+  k_f = 0.04769 * exp((2.312) * logT - (4764.48254316631) * invT);
   qf[273] *= k_f;
   qr[273] *=
     k_f * (kc_fast ? (inv_ge[38] * ge[28] * ge[42] * inv_ge[26])
                    : exp(-(-g_RT[26] + g_RT[28] - g_RT[38] + g_RT[42])));
   // reaction 258:  HCCO + O2 => 2 CO + OH
-  k_f = 286500 * exp((-0.02) * logT - (513.280999120814) * invT);
+  k_f = 286500 * exp((-0.02) * logT - (513.283924168741) * invT);
   qf[274] *= k_f;
   qr[274] *=
     k_f *
@@ -13524,7 +14218,7 @@ comp_qfqr(
              : exp(-(-g_RT[4] + g_RT[6] - 2.000000 * g_RT[26] + g_RT[49]))) *
     (refCinv);
   // reaction 259:  HCCO + O2 => CO + CO2 + H
-  k_f = 7170000 * exp((-0.142) * logT - (578.699165675428) * invT);
+  k_f = 7170000 * exp((-0.142) * logT - (578.702463523581) * invT);
   qf[275] *= k_f;
   qr[275] *=
     k_f *
@@ -13532,7 +14226,7 @@ comp_qfqr(
              : exp(-(-g_RT[2] + g_RT[6] - g_RT[25] - g_RT[26] + g_RT[49]))) *
     (refCinv);
   // reaction 260:  HCCO + O2 => CO + HCO + O
-  k_f = 0.000327 * exp((2.692) * logT - (1781.89021361451) * invT);
+  k_f = 0.000327 * exp((2.692) * logT - (1781.90036811913) * invT);
   qf[276] *= k_f;
   qr[276] *=
     k_f *
@@ -13540,17 +14234,39 @@ comp_qfqr(
              : exp(-(-g_RT[3] + g_RT[6] - g_RT[26] - g_RT[32] + g_RT[49]))) *
     (refCinv);
   // reaction 261:  HCCO + OH <=> CH2CO + O
-  k_f = 1.265 * exp((1.99) * logT - (5676.28399027724) * invT);
+  k_f = 1.265 * exp((1.99) * logT - (5676.31633786608) * invT);
   qf[277] *= k_f;
   qr[277] *= k_f * (kc_fast ? (ge[4] * inv_ge[42] * inv_ge[3] * ge[49])
                             : exp(-(-g_RT[3] + g_RT[4] - g_RT[42] + g_RT[49])));
   // reaction 262:  HCCO + OH <=> CH2O + CO
-  k_f = 1.187e+15 * exp((-2.459) * logT - (1271.93044448801) * invT);
+  {
+    const amrex::Real logp[2] = {11.5260884514965, 16.1312586374846};
+    const int off[3] = {0, 1, 2};
+    const amrex::Real a[2] = {1.187e+15, 110};
+    const amrex::Real b[2] = {-2.459, 0.11};
+    const amrex::Real ea[2] = {1271.93769287148, 26.1674157419358};
+    amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+    k_f = plog_rate(
+      logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+  }
   qf[278] *= k_f;
   qr[278] *= k_f * (kc_fast ? (ge[4] * ge[49] * inv_ge[26] * inv_ge[33])
                             : exp(-(g_RT[4] - g_RT[26] - g_RT[33] + g_RT[49])));
   // reaction 263:  HCCO + OH => 2 CO + 2 H
-  k_f = 263.8 * exp((1.41) * logT - (427.230949268207) * invT);
+  {
+    const amrex::Real logp[5] = {
+      6.92091826550842, 9.22350335850246, 11.5260884514965, 13.8286735444906,
+      16.1312586374846};
+    const int off[6] = {0, 1, 2, 3, 4, 5};
+    const amrex::Real a[5] = {263.2, 263.2, 263.8, 296.3, 819};
+    const amrex::Real b[5] = {1.41, 1.41, 1.41, 1.4, 1.28};
+    const amrex::Real ea[5] = {
+      425.220505806457, 425.220505806457, 427.233383940452, 461.452312218368,
+      770.42910578661};
+    amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+    k_f = plog_rate(
+      logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+  }
   qf[279] *= k_f;
   qr[279] *=
     k_f *
@@ -13560,7 +14276,20 @@ comp_qfqr(
            -(-2.000000 * g_RT[2] + g_RT[4] - 2.000000 * g_RT[26] + g_RT[49]))) *
     ((refCinv * refCinv));
   // reaction 264:  HCCO + OH <=> CH2 + CO2
-  k_f = 208200000000001 * exp((-2.415) * logT - (1057.25821485572) * invT);
+  {
+    const amrex::Real logp[4] = {
+      6.92091826550842, 9.22350335850246, 11.5260884514965, 13.8286735444906};
+    const int off[5] = {0, 1, 3, 5, 6};
+    const amrex::Real a[6] = {10180000000000, 7912000000000,   657200000,
+                              1.47e+21,       208200000000000, 2.126e+18};
+    const amrex::Real b[6] = {-2.08, -2.018, -1.035, -4.654, -2.415, -3.6};
+    const amrex::Real ea[6] = {22.1416594739457, 10.2656784833748,
+                               1629.57581532905, 1095.10634880001,
+                               1057.26423988091, 1004.97973035039};
+    amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+    k_f = plog_rate(
+      logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+  }
   qf[280] *= k_f;
   qr[280] *= k_f * (kc_fast ? (ge[4] * ge[49] * inv_ge[31] * inv_ge[25])
                             : exp(-(g_RT[4] - g_RT[25] - g_RT[31] + g_RT[49])));
@@ -13579,7 +14308,7 @@ comp_qfqr(
     k_f * (kc_fast ? (ge[49] * inv_ge[40] * inv_ge[26] * ge[31])
                    : exp(-(-g_RT[26] + g_RT[31] - g_RT[40] + g_RT[49])));
   // reaction 267:  H + HCCO <=> CH2 + CO
-  k_f = 0.0105 * exp((2.77) * logT - (736.205982072305) * invT);
+  k_f = 0.0105 * exp((2.77) * logT - (736.210177508694) * invT);
   qf[283] *= k_f;
   qr[283] *= k_f * (kc_fast ? (ge[49] * inv_ge[31] * ge[2] * inv_ge[26])
                             : exp(-(g_RT[2] - g_RT[26] - g_RT[31] + g_RT[49])));
@@ -13592,16 +14321,16 @@ comp_qfqr(
              : exp(-(-2.000000 * g_RT[26] - g_RT[43] + 2.000000 * g_RT[49]))) *
     (refCinv);
   // reaction 269:  CH3CHO + H <=> C2H5O
-  k_f = 46.1 * exp((1.71) * logT - (3567.80616055546) * invT);
+  k_f = 46.1 * exp((1.71) * logT - (3567.82649250625) * invT);
   qf[285] *= k_f;
   qr[285] *= k_f *
              (kc_fast ? (inv_ge[47] * ge[48] * ge[2])
                       : exp(-(g_RT[2] - g_RT[47] + g_RT[48]))) *
              (refC);
   // reaction 270:  C2H5O (+M) <=> CH2O + CH3 (+M)
-  k_f = 63000000000 * exp((0.93) * logT - (8603.9985519291) * invT);
+  k_f = 63000000000 * exp((0.93) * logT - (8604.0475837619) * invT);
   Corr = mixture;
-  redP = Corr / k_f * 4.7e+19 * exp(-3 * logT - (8319.17791908363) * invT);
+  redP = Corr / k_f * 4.7e+19 * exp(-3 * logT - (8319.2253278016) * invT);
   F = redP / (1.0 + redP);
   logPred = log10(redP);
   logFcent = log10(
@@ -13618,7 +14347,7 @@ comp_qfqr(
                      : exp(-(-g_RT[28] - g_RT[33] + g_RT[47]))) *
             (refCinv);
   // reaction 271:  C2H5O + O2 <=> CH3CHO + HO2
-  k_f = 42800 * exp(-(552.028682387778) * invT);
+  k_f = 42800 * exp(-(552.031828248146) * invT);
   qf[286] *= k_f;
   qr[286] *= k_f * (kc_fast ? (ge[6] * inv_ge[10] * ge[47] * inv_ge[48])
                             : exp(-(g_RT[6] - g_RT[10] + g_RT[47] - g_RT[48])));
@@ -13629,10 +14358,10 @@ comp_qfqr(
     k_f * (kc_fast ? (ge[32] * inv_ge[26] * ge[35] * inv_ge[37])
                    : exp(-(-g_RT[26] + g_RT[32] + g_RT[35] - g_RT[37])));
   // reaction 273:  C3H8 (+M) <=> C2H5 + CH3 (+M)
-  k_f = 1.29e+37 * exp((-5.84) * logT - (49003.2389160636) * invT);
+  k_f = 1.29e+37 * exp((-5.84) * logT - (49003.5181721098) * invT);
   Corr = mixture + (-0.3) * sc[0] + (2) * sc[1] + (8) * sc[5] + (0.5) * sc[7] +
          (1.9) * sc[25] + (1.2) * sc[26] + (1.9) * sc[27] + (3.3) * sc[39];
-  redP = Corr / k_f * 5.64e+68 * exp(-15.74 * logT - (49674.5299482471) * invT);
+  redP = Corr / k_f * 5.64e+68 * exp(-15.74 * logT - (49674.8130297972) * invT);
   F = redP / (1.0 + redP);
   logPred = log10(redP);
   logFcent = log10(
@@ -13652,7 +14381,7 @@ comp_qfqr(
   k_f = 36000000;
   Corr = mixture + sc[1] + (5) * sc[5] + (-0.3) * sc[8] + sc[25] +
          (0.5) * sc[26] + sc[27] + (2) * sc[39];
-  redP = Corr / k_f * 3.01e+36 * exp(-9.32 * logT - (2935.56474163841) * invT);
+  redP = Corr / k_f * 3.01e+36 * exp(-9.32 * logT - (2935.5814706184) * invT);
   F = redP / (1.0 + redP);
   logPred = log10(redP);
   logFcent = log10(
@@ -13676,113 +14405,113 @@ comp_qfqr(
                       : exp(-(g_RT[2] - g_RT[50] + g_RT[55]))) *
              (refC);
   // reaction 276:  C3H8 + IC3H7 <=> C3H8 + NC3H7
-  k_f = 8.44e-09 * exp((4.2) * logT - (4390.06219248037) * invT);
+  k_f = 8.44e-09 * exp((4.2) * logT - (4390.08721024323) * invT);
   qf[289] *= k_f;
   qr[289] *=
     k_f * (kc_fast ? (ge[55] * inv_ge[51])
                    : exp(-(g_RT[50] - g_RT[50] - g_RT[51] + g_RT[55])));
   // reaction 277:  C3H8 + O2 <=> HO2 + NC3H7
-  k_f = 39700000 * exp(-(25613.7282894602) * invT);
+  k_f = 39700000 * exp(-(25613.8742550872) * invT);
   qf[290] *= k_f;
   qr[290] *= k_f * (kc_fast ? (ge[6] * inv_ge[10] * inv_ge[51] * ge[50])
                             : exp(-(g_RT[6] - g_RT[10] + g_RT[50] - g_RT[51])));
   // reaction 278:  C3H8 + H <=> H2 + NC3H7
-  k_f = 7.7 * exp((2.25) * logT - (3737.89339359746) * invT);
+  k_f = 7.7 * exp((2.25) * logT - (3737.91469482883) * invT);
   qf[291] *= k_f;
   qr[291] *= k_f * (kc_fast ? (inv_ge[1] * ge[50] * ge[2] * inv_ge[51])
                             : exp(-(-g_RT[1] + g_RT[2] + g_RT[50] - g_RT[51])));
   // reaction 279:  C3H8 + H <=> H2 + IC3H7
-  k_f = 6.1 * exp((2.22) * logT - (2495.95466239141) * invT);
+  k_f = 6.1 * exp((2.22) * logT - (2495.96888615388) * invT);
   qf[292] *= k_f;
   qr[292] *= k_f * (kc_fast ? (inv_ge[1] * ge[50] * ge[2] * inv_ge[55])
                             : exp(-(-g_RT[1] + g_RT[2] + g_RT[50] - g_RT[55])));
   // reaction 280:  C3H8 + O <=> NC3H7 + OH
-  k_f = 3.71 * exp((2.4) * logT - (2770.20774525498) * invT);
+  k_f = 3.71 * exp((2.4) * logT - (2770.22353191071) * invT);
   qf[293] *= k_f;
   qr[293] *= k_f * (kc_fast ? (inv_ge[4] * ge[50] * ge[3] * inv_ge[51])
                             : exp(-(g_RT[3] - g_RT[4] + g_RT[50] - g_RT[51])));
   // reaction 281:  C3H8 + OH <=> H2O + NC3H7
-  k_f = 6.86508 * exp((2) * logT - (340.833176699529) * invT);
+  k_f = 6.86508 * exp((2) * logT - (340.835119014515) * invT);
   qf[294] *= k_f;
   qr[294] *= k_f * (kc_fast ? (ge[4] * inv_ge[51] * ge[50] * inv_ge[5])
                             : exp(-(g_RT[4] - g_RT[5] + g_RT[50] - g_RT[51])));
   // reaction 282:  C3H8 + OH <=> H2O + IC3H7
-  k_f = 5.3 * exp((1.93) * logT - (-121.275216458937) * invT);
+  k_f = 5.3 * exp((1.93) * logT - (-121.275907573203) * invT);
   qf[295] *= k_f;
   qr[295] *= k_f * (kc_fast ? (ge[4] * inv_ge[55] * ge[50] * inv_ge[5])
                             : exp(-(g_RT[4] - g_RT[5] + g_RT[50] - g_RT[55])));
   // reaction 283:  C3H8 + HO2 <=> H2O2 + NC3H7
-  k_f = 2.704e-07 * exp((4.125) * logT - (7636.81612025243) * invT);
+  k_f = 2.704e-07 * exp((4.125) * logT - (7636.85964037727) * invT);
   qf[296] *= k_f;
   qr[296] *=
     k_f * (kc_fast ? (ge[10] * inv_ge[51] * inv_ge[9] * ge[50])
                    : exp(-(-g_RT[9] + g_RT[10] + g_RT[50] - g_RT[51])));
   // reaction 284:  C3H8 + HO2 <=> H2O2 + IC3H7
-  k_f = 6.324e-06 * exp((3.67) * logT - (6751.15478843612) * invT);
+  k_f = 6.324e-06 * exp((3.67) * logT - (6751.19326141944) * invT);
   qf[297] *= k_f;
   qr[297] *=
     k_f * (kc_fast ? (ge[10] * inv_ge[55] * inv_ge[9] * ge[50])
                    : exp(-(-g_RT[9] + g_RT[10] + g_RT[50] - g_RT[55])));
   // reaction 285:  C3H8 + CH3 <=> CH4 + IC3H7
-  k_f = 1.51e-06 * exp((3.46) * logT - (2757.62732860986) * invT);
+  k_f = 1.51e-06 * exp((3.46) * logT - (2757.64304357324) * invT);
   qf[298] *= k_f;
   qr[298] *=
     k_f * (kc_fast ? (ge[28] * inv_ge[55] * ge[50] * inv_ge[27])
                    : exp(-(-g_RT[27] + g_RT[28] + g_RT[50] - g_RT[55])));
   // reaction 286:  C3H8 + CH3 <=> CH4 + NC3H7
-  k_f = 3.45e-05 * exp((3.44) * logT - (5233.45332436908) * invT);
+  k_f = 3.45e-05 * exp((3.44) * logT - (5233.48314838716) * invT);
   qf[299] *= k_f;
   qr[299] *=
     k_f * (kc_fast ? (ge[28] * inv_ge[51] * ge[50] * inv_ge[27])
                    : exp(-(-g_RT[27] + g_RT[28] + g_RT[50] - g_RT[51])));
   // reaction 287:  C2H3 + C3H8 <=> C2H4 + NC3H7
-  k_f = 0.00084 * exp((3.05) * logT - (3019.29999482832) * invT);
+  k_f = 0.00084 * exp((3.05) * logT - (3019.31720099259) * invT);
   qf[300] *= k_f;
   qr[300] *=
     k_f * (kc_fast ? (inv_ge[34] * ge[50] * ge[40] * inv_ge[51])
                    : exp(-(-g_RT[34] + g_RT[40] + g_RT[50] - g_RT[51])));
   // reaction 288:  C2H5 + C3H8 <=> C2H6 + NC3H7
-  k_f = 3.132e-07 * exp((3.76) * logT - (4823.73431507088) * invT);
+  k_f = 3.132e-07 * exp((3.76) * logT - (4823.76180421247) * invT);
   qf[301] *= k_f;
   qr[301] *=
     k_f * (kc_fast ? (ge[38] * inv_ge[51] * ge[50] * inv_ge[39])
                    : exp(-(g_RT[38] - g_RT[39] + g_RT[50] - g_RT[51])));
   // reaction 289:  C3H8 + CH3O2 <=> CH3O2H + NC3H7
-  k_f = 6.71e-06 * exp((3.72) * logT - (8504.36165209976) * invT);
+  k_f = 6.71e-06 * exp((3.72) * logT - (8504.41011612914) * invT);
   qf[302] *= k_f;
   qr[302] *=
     k_f * (kc_fast ? (ge[29] * inv_ge[51] * inv_ge[30] * ge[50])
                    : exp(-(g_RT[29] - g_RT[30] + g_RT[50] - g_RT[51])));
   // reaction 290:  C2H5O2 + C3H8 <=> C2H5O2H + NC3H7
-  k_f = 7.14e-06 * exp((3.65) * logT - (8605.00498526071) * invT);
+  k_f = 7.14e-06 * exp((3.65) * logT - (8605.0540228289) * invT);
   qf[303] *= k_f;
   qr[303] *=
     k_f * (kc_fast ? (inv_ge[51] * ge[45] * inv_ge[46] * ge[50])
                    : exp(-(g_RT[45] - g_RT[46] + g_RT[50] - g_RT[51])));
   // reaction 291:  C3H8 + O2 <=> HO2 + IC3H7
-  k_f = 39700000 * exp(-(24003.4349588851) * invT);
+  k_f = 39700000 * exp(-(24003.5717478911) * invT);
   qf[304] *= k_f;
   qr[304] *= k_f * (kc_fast ? (ge[6] * inv_ge[10] * inv_ge[55] * ge[50])
                             : exp(-(g_RT[6] - g_RT[10] + g_RT[50] - g_RT[55])));
   // reaction 292:  C3H8 + O <=> IC3H7 + OH
-  k_f = 0.549 * exp((2.5) * logT - (1580.10033062682) * invT);
+  k_f = 0.549 * exp((2.5) * logT - (1580.10933518612) * invT);
   qf[305] *= k_f;
   qr[305] *= k_f * (kc_fast ? (inv_ge[4] * ge[50] * ge[3] * inv_ge[55])
                             : exp(-(g_RT[3] - g_RT[4] + g_RT[50] - g_RT[55])));
   // reaction 293:  C2H3 + C3H8 <=> C2H4 + IC3H7
-  k_f = 0.00102 * exp((2.92) * logT - (2113.50999637982) * invT);
+  k_f = 0.00102 * exp((2.92) * logT - (2113.52204069482) * invT);
   qf[306] *= k_f;
   qr[306] *=
     k_f * (kc_fast ? (inv_ge[34] * ge[50] * ge[40] * inv_ge[55])
                    : exp(-(-g_RT[34] + g_RT[40] + g_RT[50] - g_RT[55])));
   // reaction 294:  C2H5 + C3H8 <=> C2H6 + IC3H7
-  k_f = 1.566e-07 * exp((3.71) * logT - (3298.78653101626) * invT);
+  k_f = 1.566e-07 * exp((3.71) * logT - (3298.80532989781) * invT);
   qf[307] *= k_f;
   qr[307] *=
     k_f * (kc_fast ? (ge[38] * inv_ge[55] * ge[50] * inv_ge[39])
                    : exp(-(g_RT[38] - g_RT[39] + g_RT[50] - g_RT[55])));
   // reaction 295:  C3H8 + CH3O2 <=> CH3O2H + IC3H7
-  k_f = 4.02e-05 * exp((3.41) * logT - (7095.35498784655) * invT);
+  k_f = 4.02e-05 * exp((3.41) * logT - (7095.3954223326) * invT);
   qf[308] *= k_f;
   qr[308] *=
     k_f * (kc_fast ? (ge[29] * inv_ge[55] * inv_ge[30] * ge[50])
@@ -13808,50 +14537,160 @@ comp_qfqr(
   qr[312] *= k_f * (kc_fast ? (inv_ge[4] * ge[55] * inv_ge[56] * ge[3])
                             : exp(-(g_RT[3] - g_RT[4] + g_RT[55] - g_RT[56])));
   // reaction 300:  NC3H7 + O2 <=> C3H6 + HO2
-  k_f = 11800000000000 * exp((-2.35) * logT - (3673.24514854153) * invT);
+  {
+    const amrex::Real logp[5] = {
+      6.92091826550842, 9.22350335850246, 11.5260884514965, 13.8286735444906,
+      16.1312586374846};
+    const int off[6] = {0, 1, 2, 3, 4, 5};
+    const amrex::Real a[5] = {
+      50500, 7470000000, 11800000000000, 2.63e-06, 0.000737};
+    const amrex::Real b[5] = {0.0206, -1.45, -2.35, 3.46, 2.71};
+    const amrex::Real ea[5] = {
+      252.568399960698, 2069.69161932707, 3673.26608136025, 1248.57320993113,
+      2765.93106928996};
+    amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+    k_f = plog_rate(
+      logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+  }
   qf[313] *= k_f;
   qr[313] *= k_f * (kc_fast ? (ge[6] * inv_ge[10] * ge[51] * inv_ge[56])
                             : exp(-(g_RT[6] - g_RT[10] + g_RT[51] - g_RT[56])));
   // reaction 301:  IC3H7 + O2 <=> C3H6 + HO2
-  k_f = 4049999999999.99 * exp((-2.07) * logT - (2501.72655754819) * invT);
+  {
+    const amrex::Real logp[5] = {
+      6.92091826550842, 9.22350335850246, 11.5260884514965, 13.8286735444906,
+      16.1312586374846};
+    const int off[6] = {0, 1, 2, 3, 4, 5};
+    const amrex::Real a[5] = {
+      5910, 160000000, 4050000000000, 491000000000, 98.4};
+    const amrex::Real b[5] = {0.428, -0.845, -2.07, -1.66, 1.34};
+    const amrex::Real ea[5] = {
+      -723.91652430532, 716.468875209538, 2501.74081420311, 3504.44096006674,
+      2706.87825703388};
+    amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+    k_f = plog_rate(
+      logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+  }
   qf[314] *= k_f;
   qr[314] *= k_f * (kc_fast ? (ge[6] * inv_ge[10] * ge[55] * inv_ge[56])
                             : exp(-(g_RT[6] - g_RT[10] + g_RT[55] - g_RT[56])));
   // reaction 302:  NC3H7 + O2 <=> C3H6OOH1-3
-  k_f = 207000000 * exp((-0.4) * logT - (7627.80854193452) * invT);
+  {
+    const amrex::Real logp[5] = {
+      6.92091826550842, 9.22350335850246, 11.5260884514965, 13.8286735444906,
+      16.1312586374846};
+    const int off[6] = {0, 2, 4, 6, 8, 10};
+    const amrex::Real a[10] = {3.09e+140, 619,       1.26e+41, 112000000,
+                               1.3e+17,   207000000, 3.94e-24, 1.02e+15,
+                               6.58e-21,  1050000000};
+    const amrex::Real b[10] = {-45.9, 0.878, -12.4, -0.531, -4.03,
+                               -0.4,  8.88,  -2.26, 7.8,    -0.486};
+    const amrex::Real ea[10] = {
+      15741.8140908151, 5629.31563343729, 4127.97525182973, 6993.4934667991,
+      2560.71814352916, 7627.85201072764, -3119.8101418323, 9336.7352245361,
+      -1726.5512516296, 7989.46556749986};
+    amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+    k_f = plog_rate(
+      logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+  }
   qf[315] *= k_f;
   qr[315] *= k_f *
              (kc_fast ? (ge[6] * inv_ge[57] * ge[51])
                       : exp(-(g_RT[6] + g_RT[51] - g_RT[57]))) *
              (refC);
   // reaction 303:  NC3H7 + O2 <=> NC3H7O2
-  k_f = 20900100 * exp((-0.499) * logT - (-472.230093174462) * invT);
+  {
+    const amrex::Real logp[5] = {
+      6.92091826550842, 9.22350335850246, 11.5260884514965, 13.8286735444906,
+      16.1312586374846};
+    const int off[6] = {0, 1, 2, 3, 4, 5};
+    const amrex::Real a[5] = {
+      920, 145001000, 20900100, 115001000000000, 20700100000};
+    const amrex::Real b[5] = {0.405, -0.984, -0.499, -2.42, -1.3};
+    const amrex::Real ea[5] = {
+      -2213.48660102435, -860.907977909688, -472.232784284512, 1233.52191368418,
+      404.296134384045};
+    amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+    k_f = plog_rate(
+      logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+  }
   qf[316] *= k_f;
   qr[316] *= k_f *
              (kc_fast ? (ge[6] * inv_ge[54] * ge[51])
                       : exp(-(g_RT[6] + g_RT[51] - g_RT[54]))) *
              (refC);
   // reaction 304:  NC3H7O2 <=> C3H6OOH1-3
-  k_f = 1500 * exp((2.32) * logT - (9963.68998293345) * invT);
+  {
+    const amrex::Real logp[3] = {
+      11.5260884514965, 13.8286735444906, 16.1312586374846};
+    const int off[4] = {0, 1, 2, 3};
+    const amrex::Real a[3] = {1500, 14400, 7.87};
+    const amrex::Real b[3] = {2.32, 2.06, 3.12};
+    const amrex::Real ea[3] = {
+      9963.74676327556, 9913.42480992569, 9712.13699652618};
+    amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+    k_f = plog_rate(
+      logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+  }
   qf[317] *= k_f;
   qr[317] *=
     k_f * (kc_fast ? (ge[54] * inv_ge[57]) : exp(-(g_RT[54] - g_RT[57])));
   // reaction 305:  C3H6OOH1-3 <=> C3H6 + HO2
-  k_f = 1.96999999999999e+26 * exp((-5.97) * logT - (9431.6893238447) * invT);
+  {
+    const amrex::Real logp[5] = {
+      6.92091826550842, 9.22350335850246, 11.5260884514965, 13.8286735444906,
+      16.1312586374846};
+    const int off[6] = {0, 1, 2, 3, 4, 5};
+    const amrex::Real a[5] = {3.55e-90, 32100, 1.97e+26, 16000000000, 3.45e+17};
+    const amrex::Real b[5] = {27.5, -0.342, -5.97, -0.444, -2.82};
+    const amrex::Real ea[5] = {
+      -17641.3671858662, 2183.58529634385, 9431.74307246067, 8822.34421739366,
+      10859.0246353232};
+    amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+    k_f = plog_rate(
+      logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+  }
   qf[318] *= k_f;
   qr[318] *= k_f *
              (kc_fast ? (inv_ge[10] * ge[57] * inv_ge[56])
                       : exp(-(-g_RT[10] - g_RT[56] + g_RT[57]))) *
              (refCinv);
   // reaction 306:  C3H6OOH1-3 + O2 <=> C3H6OOH1-3O2
-  k_f = 7.46999999999997e+30 * exp((-7.85) * logT - (3383.80498670397) * invT);
+  {
+    const amrex::Real logp[5] = {
+      6.92091826550842, 9.22350335850246, 11.5260884514965, 13.8286735444906,
+      16.1312586374846};
+    const int off[6] = {0, 1, 2, 3, 4, 5};
+    const amrex::Real a[5] = {
+      2.95e+36, 4.3e+36, 7.47e+30, 2.18e+21, 1460000000000};
+    const amrex::Real b[5] = {-10.2, -9.88, -7.85, -4.75, -1.85};
+    const amrex::Real ea[5] = {
+      2950.05406440182, 3787.66297791052, 3383.82427008243, 2026.04738918673,
+      506.158335574399};
+    amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+    k_f = plog_rate(
+      logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+  }
   qf[319] *= k_f;
   qr[319] *= k_f *
              (kc_fast ? (ge[6] * inv_ge[58] * ge[57])
                       : exp(-(g_RT[6] + g_RT[57] - g_RT[58]))) *
              (refC);
   // reaction 307:  C3H6OOH1-3 + O2 => OCHCH2CH2O + 2 OH
-  k_f = 3.70000000000001e+21 * exp((-5.03) * logT - (4355.05340904034) * invT);
+  {
+    const amrex::Real logp[5] = {
+      6.92091826550842, 9.22350335850246, 11.5260884514965, 13.8286735444906,
+      16.1312586374846};
+    const int off[6] = {0, 1, 2, 3, 4, 5};
+    const amrex::Real a[5] = {6.2e+24, 2.42e+26, 3.7e+21, 3580000000, 6.32e-06};
+    const amrex::Real b[5] = {-6.23, -6.58, -5.03, -1.36, 3.02};
+    const amrex::Real ea[5] = {
+      2637.65034581046, 4098.58219887807, 4355.07822729772, 3012.13625824957,
+      817.766967302839};
+    amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+    k_f = plog_rate(
+      logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+  }
   qf[320] *= k_f;
   qr[320] *=
     k_f *
@@ -13859,35 +14698,59 @@ comp_qfqr(
              : exp(-(-2.000000 * g_RT[4] + g_RT[6] + g_RT[57] - g_RT[59]))) *
     (refCinv);
   // reaction 308:  C3H6OOH1-3O2 <=> C3KET13 + OH
-  k_f = 1.5e+19 * exp((-2.88) * logT - (10466.9066487382) * invT);
+  {
+    const amrex::Real logp[3] = {
+      11.5260884514965, 13.8286735444906, 16.1312586374846};
+    const int off[4] = {0, 1, 2, 3};
+    const amrex::Real a[3] = {1.5e+19, 803000000000, 301000};
+    const amrex::Real b[3] = {-2.88, -0.538, 1.48};
+    const amrex::Real ea[3] = {
+      10466.9662967743, 9259.23941637729, 8152.15644268001};
+    amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+    k_f = plog_rate(
+      logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+  }
   qf[321] *= k_f;
   qr[321] *= k_f *
              (kc_fast ? (inv_ge[4] * ge[58] * inv_ge[60])
                       : exp(-(-g_RT[4] + g_RT[58] - g_RT[60]))) *
              (refCinv);
   // reaction 309:  NC3H7O2 <=> C3H6 + HO2
-  k_f = 187200000 * exp((1.25) * logT - (14895.2133078197) * invT);
+  k_f = 187200000 * exp((1.25) * logT - (14895.2981915635) * invT);
   qf[322] *= k_f;
   qr[322] *= k_f *
              (kc_fast ? (inv_ge[10] * ge[54] * inv_ge[56])
                       : exp(-(-g_RT[10] + g_RT[54] - g_RT[56]))) *
              (refCinv);
   // reaction 310:  C3KET13 <=> OCHCH2CH2O + OH
-  k_f = 1.07000000000001e+54 * exp((-12.1) * logT - (28111.0919585159) * invT);
+  {
+    const amrex::Real logp[5] = {
+      6.92091826550842, 9.22350335850246, 11.5260884514965, 13.8286735444906,
+      16.1312586374846};
+    const int off[6] = {0, 1, 2, 3, 4, 5};
+    const amrex::Real a[5] = {3.41e+64, 1.97e+61, 1.07e+54, 5.29e+43, 4.06e+33};
+    const amrex::Real b[5] = {-15.9, -14.6, -12.1, -8.74, -5.54};
+    const amrex::Real ea[5] = {
+      28714.4110887865, 28840.2662941145, 28111.2521559349, 26604.4619067795,
+      25173.7584510892};
+    amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+    k_f = plog_rate(
+      logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+  }
   qf[323] *= k_f;
   qr[323] *= k_f *
              (kc_fast ? (inv_ge[4] * inv_ge[59] * ge[60])
                       : exp(-(-g_RT[4] - g_RT[59] + g_RT[60]))) *
              (refCinv);
   // reaction 311:  OCHCH2CH2O <=> CH2CHO + CH2O
-  k_f = 49400000000 * exp((0.857) * logT - (2923.28625499278) * invT);
+  k_f = 49400000000 * exp((0.857) * logT - (2923.30291400103) * invT);
   qf[324] *= k_f;
   qr[324] *= k_f *
              (kc_fast ? (inv_ge[41] * ge[59] * inv_ge[33])
                       : exp(-(-g_RT[33] - g_RT[41] + g_RT[59]))) *
              (refCinv);
   // reaction 312:  C3KET13 + OH => CH2CO + CH2O + H2O + OH
-  k_f = 0.639 * exp((2) * logT - (-1682.6709836178) * invT);
+  k_f = 0.639 * exp((2) * logT - (-1682.68057269918) * invT);
   qf[325] *= k_f;
   qr[325] *=
     k_f *
@@ -13896,7 +14759,7 @@ comp_qfqr(
        : exp(-(g_RT[4] - g_RT[4] - g_RT[5] - g_RT[33] - g_RT[42] + g_RT[60]))) *
     ((refCinv * refCinv));
   // reaction 313:  C3KET13 + OH => CH3CHO + CO + H2O + OH
-  k_f = 0.1598 * exp((2) * logT - (-1682.6709836178) * invT);
+  k_f = 0.1598 * exp((2) * logT - (-1682.68057269918) * invT);
   qf[326] *= k_f;
   qr[326] *=
     k_f *
@@ -13926,7 +14789,7 @@ comp_qfqr(
   qr[330] *= k_f * (kc_fast ? (inv_ge[1] * ge[55] * inv_ge[56] * ge[2])
                             : exp(-(-g_RT[1] + g_RT[2] + g_RT[55] - g_RT[56])));
   // reaction 318:  C2H4 + IC3H7 <=> C2H5 + C3H6
-  k_f = 26500 * exp(-(3320.22356097954) * invT);
+  k_f = 26500 * exp(-(3320.24248202486) * invT);
   qf[331] *= k_f;
   qr[331] *=
     k_f * (kc_fast ? (ge[34] * inv_ge[56] * ge[55] * inv_ge[38])
@@ -13939,90 +14802,253 @@ comp_qfqr(
                       : exp(-(g_RT[2] + g_RT[41] - g_RT[48]))) *
              (refC);
   // reaction 320:  C3H6 <=> C2H3 + CH3
-  k_f = 6.69999999999996e+54 * exp((-11.8) * logT - (57286.1852352093) * invT);
+  {
+    const amrex::Real logp[5] = {
+      6.92091826550842, 9.22350335850246, 11.5260884514965, 13.8286735444906,
+      16.1312586374846};
+    const int off[6] = {0, 2, 4, 6, 8, 10};
+    const amrex::Real a[10] = {1.88e+78, 1.69e+59, 8.73e+76, 2e+60,
+                               5.8e+75,  6.7e+54,  8.12e+71, 1.06e+47,
+                               2.15e+64, 7.29e+38};
+    const amrex::Real b[10] = {-18.7, -13.6, -17.9, -13.7, -17.2,
+                               -11.8, -15.8, -9.27, -13.4, -6.7};
+    const amrex::Real ea[10] = {
+      65418.5393548396, 57009.7409500752, 66424.9784218371, 57814.8922036732,
+      67431.4174888346, 57286.5116934995, 68437.8565558321, 56114.0101804474,
+      67934.6370223334, 54720.0920726558};
+    amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+    k_f = plog_rate(
+      logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+  }
   qf[333] *= k_f;
   qr[333] *= k_f *
              (kc_fast ? (inv_ge[28] * ge[56] * inv_ge[40])
                       : exp(-(-g_RT[28] - g_RT[40] + g_RT[56]))) *
              (refCinv);
   // reaction 321:  C3H6 + O <=> CH2CHO + CH3
-  k_f = 924 * exp((1.2) * logT - (-119.916531461265) * invT);
+  k_f = 924 * exp((1.2) * logT - (-119.917214832756) * invT);
   qf[334] *= k_f;
   qr[334] *= k_f * (kc_fast ? (inv_ge[41] * ge[56] * inv_ge[28] * ge[3])
                             : exp(-(g_RT[3] - g_RT[28] - g_RT[41] + g_RT[56])));
   // reaction 322:  C3H6 + O <=> C2H5 + HCO
-  k_f = 6230 * exp((0.79) * logT - (-73.9728498732938) * invT);
+  k_f = 6230 * exp((0.79) * logT - (-73.9732714243186) * invT);
   qf[335] *= k_f;
   qr[335] *= k_f * (kc_fast ? (inv_ge[32] * ge[56] * inv_ge[38] * ge[3])
                             : exp(-(g_RT[3] - g_RT[32] - g_RT[38] + g_RT[56])));
   // reaction 323:  C3H6 + O <=> C2H4 + CH2O
-  k_f = 0.146 * exp((2.365) * logT - (-418.726587616107) * invT);
+  k_f = 0.146 * exp((2.365) * logT - (-418.728973824323) * invT);
   qf[336] *= k_f;
   qr[336] *= k_f * (kc_fast ? (inv_ge[34] * ge[56] * inv_ge[33] * ge[3])
                             : exp(-(g_RT[3] - g_RT[33] - g_RT[34] + g_RT[56])));
   // reaction 324:  C3H6 + H <=> NC3H7
-  k_f = 1.25000000000001e+29 * exp((-7.36) * logT - (4522.91139225282) * invT);
+  {
+    const amrex::Real logp[6] = {6.92091826550842, 9.22350335850246,
+                                 11.5260884514965, 13.8286735444906,
+                                 16.1312586374846, 18.4338437304786};
+    const int off[7] = {0, 1, 2, 3, 4, 5, 6};
+    const amrex::Real a[6] = {5.63e+32, 3.08e+33,        1.25e+29,
+                              1.38e+21, 150000000000000, 1530000000};
+    const amrex::Real b[6] = {-9.36, -9.12, -7.36, -4.6, -2.27, -0.63};
+    const amrex::Real ea[6] = {4007.64036478417, 4612.00702451619,
+                               4522.93716708691, 3744.45654876432,
+                               2927.22802636232, 2278.07482814891};
+    amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+    k_f = plog_rate(
+      logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+  }
   qf[337] *= k_f;
   qr[337] *= k_f *
              (kc_fast ? (ge[56] * inv_ge[51] * ge[2])
                       : exp(-(g_RT[2] - g_RT[51] + g_RT[56]))) *
              (refC);
   // reaction 325:  C3H6 + H <=> C2H4 + CH3
-  k_f = 1e-16;
+  {
+    const amrex::Real logp[5] = {
+      4.88069743698186, 8.30721262662831, 11.5260884514965, 13.8286735444906,
+      16.1312586374846};
+    const int off[6] = {0, 2, 4, 6, 8, 10};
+    const amrex::Real a[10] = {1540,  1e-16,    78800, 1e-16,    2670000,
+                               1e-16, 9.25e+16, 0.124, 1.32e+17, 0.00251};
+    const amrex::Real b[10] = {1.35, 0,    0.87, 0,     0.47,
+                               0,    -2.6, 2.52, -2.42, 2.91};
+    const amrex::Real ea[10] = {1279.18405415386, 0,
+                                1811.38903278216, 0,
+                                2733.03560838515, 0,
+                                6490.52554306708, 1851.39498569531,
+                                8303.12230272964, 2003.26664090524};
+    amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+    k_f = plog_rate(
+      logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+  }
   qf[338] *= k_f;
   qr[338] *= k_f * (kc_fast ? (inv_ge[34] * ge[56] * inv_ge[28] * ge[2])
                             : exp(-(g_RT[2] - g_RT[28] - g_RT[34] + g_RT[56])));
   // reaction 326:  C3H6 + H <=> IC3H7
-  k_f = 1.34e+22 * exp((-4.72) * logT - (3338.33936094851) * invT);
+  {
+    const amrex::Real logp[6] = {6.92091826550842, 9.22350335850246,
+                                 11.5260884514965, 13.8286735444906,
+                                 16.1312586374846, 18.4338437304786};
+    const int off[7] = {0, 1, 2, 3, 4, 5, 6};
+    const amrex::Real a[6] = {9.14e+32, 1.56e+27,     1.34e+22,
+                              1.15e+15, 196000000000, 2400000};
+    const amrex::Real b[6] = {-8.49, -6.46, -4.72, -2.41, -1.17, 0.38};
+    const amrex::Real ea[6] = {4355.36506243182, 3845.60367499757,
+                               3338.35838523081, 2405.8925896576,
+                               1919.78252029779, 1162.43712238215};
+    amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+    k_f = plog_rate(
+      logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+  }
   qf[339] *= k_f;
   qr[339] *= k_f *
              (kc_fast ? (ge[56] * inv_ge[55] * ge[2])
                       : exp(-(g_RT[2] - g_RT[55] + g_RT[56]))) *
              (refC);
   // reaction 327:  NC3H7 <=> C2H4 + CH3
-  k_f = 4.17999999999999e+31 * exp((-5.91) * logT - (18151.0251355762) * invT);
+  {
+    const amrex::Real logp[6] = {6.92091826550842, 9.22350335850246,
+                                 11.5260884514965, 13.8286735444906,
+                                 16.1312586374846, 18.4338437304786};
+    const int off[7] = {0, 1, 2, 3, 4, 5, 6};
+    const amrex::Real a[6] = {1.16e+41, 3.97e+37, 4.18e+31,
+                              3.25e+24, 2.18e+19, 7.8e+15};
+    const amrex::Real b[6] = {-9.4, -8.02, -5.91, -3.52, -1.8, -0.67};
+    const amrex::Real ea[6] = {18729.8310368241, 18664.4124974692,
+                               18151.1285733005, 17335.9129290325,
+                               16701.856316824,  16248.9587366751};
+    amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+    k_f = plog_rate(
+      logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+  }
   qf[340] *= k_f;
   qr[340] *= k_f *
              (kc_fast ? (inv_ge[34] * ge[51] * inv_ge[28])
                       : exp(-(-g_RT[28] - g_RT[34] + g_RT[51]))) *
              (refCinv);
   // reaction 328:  C2H3 + CH2O <=> C2H4 + HCO
-  k_f = 14200 * exp((0.209) * logT - (1979.75500660893) * invT);
+  {
+    const amrex::Real logp[7] = {
+      4.61833317251437, 6.92091826550842, 9.22350335850246, 11.5260884514965,
+      13.8286735444906, 16.1312586374846, 18.4338437304786};
+    const int off[8] = {0, 1, 2, 3, 4, 5, 6, 7};
+    const amrex::Real a[7] = {11.1,     24.7,      247,     14200,
+                              34500000, 331000000, 1.65e-05};
+    const amrex::Real b[7] = {1.09, 0.993, 0.704, 0.209, -0.726, -0.866, 3.17};
+    const amrex::Real ea[7] = {
+      909.418340938969, 1003.87264737669, 1306.4585528695, 1979.76628869084,
+      3494.50740647548, 5518.15443848742, 4730.1629709817};
+    amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+    k_f = plog_rate(
+      logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+  }
   qf[341] *= k_f;
   qr[341] *=
     k_f * (kc_fast ? (inv_ge[32] * inv_ge[34] * ge[33] * ge[40])
                    : exp(-(-g_RT[32] + g_RT[33] - g_RT[34] + g_RT[40])));
   // reaction 329:  C3H6 + OH <=> CH3 + CH3CHO
-  k_f = 3.16e-10 * exp((4.05) * logT - (-575.679865680599) * invT);
+  {
+    const amrex::Real logp[9] = {
+      4.88069743698186, 6.92091826550842, 7.18328252997591,
+      7.83720899738257, 9.22350335850246, 9.49734002413219,
+      11.5260884514965, 13.8286735444906, 16.1312586374846};
+    const int off[10] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9};
+    const amrex::Real a[9] = {0.693,    0.00594,  0.0011,   0.000107, 7.83e-07,
+                              3.07e-07, 3.16e-10, 7.59e-12, 5.45e-11};
+    const amrex::Real b[9] = {1.49, 2.01, 2.22, 2.5, 3.1,
+                              3.22, 4.05, 4.49, 4.22};
+    const amrex::Real ea[9] = {
+      -269.725669955338, -281.802938759309, -342.189282779161,
+      -381.943625925563, -462.458751285366, -476.045678689832,
+      -575.683146322588, -342.189282779161, 574.173487722092};
+    amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+    k_f = plog_rate(
+      logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+  }
   qf[342] *= k_f;
   qr[342] *= k_f * (kc_fast ? (ge[4] * inv_ge[28] * inv_ge[48] * ge[56])
                             : exp(-(g_RT[4] - g_RT[28] - g_RT[48] + g_RT[56])));
   // reaction 330:  C2H2 + HCO <=> C2H3 + CO
-  k_f = 4.01000000000004e+55 * exp((-14.55) * logT - (24544.896091291) * invT);
+  {
+    const amrex::Real logp[4] = {
+      8.01953055417653, 9.22350335850246, 11.5260884514965, 13.8286735444906};
+    const int off[5] = {0, 1, 2, 3, 4};
+    const amrex::Real a[4] = {0.00014, 9.3e-55, 4.01e+55, 5.88e-40};
+    const amrex::Real b[4] = {2.43, 16.21, -14.55, 12.44};
+    const amrex::Real ea[4] = {
+      6938.39092788098, -15210.8168390672, 24545.0359659358, -4764.98576269981};
+    amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+    k_f = plog_rate(
+      logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+  }
   qf[343] *= k_f;
   qr[343] *=
     k_f * (kc_fast ? (ge[32] * inv_ge[26] * inv_ge[40] * ge[43])
                    : exp(-(-g_RT[26] + g_RT[32] - g_RT[40] + g_RT[43])));
   // reaction 331:  C2H4 + C2H5 <=> C3H6 + CH3
-  k_f = 217000000 * exp((-0.54) * logT - (11589.0798134827) * invT);
+  {
+    const amrex::Real logp[6] = {6.92091826550842, 9.22350335850246,
+                                 11.5260884514965, 13.8286735444906,
+                                 16.1312586374846, 18.4338437304786};
+    const int off[7] = {0, 1, 2, 3, 4, 5, 6};
+    const amrex::Real a[6] = {0.00272, 5340,     217000000,
+                              1430000, 4.57e-07, 6.33e-27};
+    const amrex::Real b[6] = {2.47, 0.7, -0.54, 0.25, 4.07, 9.94};
+    const amrex::Real ea[6] = {7075.26664099265, 9284.40039305223,
+                               11589.1458564766, 12872.3556668984,
+                               12213.138078015,  9928.52139593065};
+    amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+    k_f = plog_rate(
+      logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+  }
   qf[344] *= k_f;
   qr[344] *=
     k_f * (kc_fast ? (ge[34] * inv_ge[56] * inv_ge[28] * ge[38])
                    : exp(-(-g_RT[28] + g_RT[34] + g_RT[38] - g_RT[56])));
   // reaction 332:  C2H3 + C2H4 <=> C2H2 + C2H5
-  k_f = 126 * exp((0.78) * logT - (10980.187647859) * invT);
+  {
+    const amrex::Real logp[5] = {
+      6.92091826550842, 9.22350335850246, 11.5260884514965, 13.8286735444906,
+      16.1312586374846};
+    const int off[6] = {0, 2, 4, 6, 8, 10};
+    const amrex::Real a[10] = {9960000,  45,      15500000000, 5.52e+22,
+                               1.94e+28, 126,     9.39e+27,    1.8e-05,
+                               0.00756,  3.38e-09};
+    const amrex::Real b[10] = {-1.1, 0.85,  -1.8, -4.75, -7.03,
+                               0.78, -6.52, 2.8,  2.51,  0.44};
+    const amrex::Real ea[10] = {
+      8353.44425607951, 10114.7126233252, 10512.2560547892, 22846.166820844,
+      16671.6631448141, 10980.2502209431, 20033.1696285859, 11654.5643958314,
+      15861.4796958811, 7135.6529850125};
+    amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+    k_f = plog_rate(
+      logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+  }
   qf[345] *= k_f;
   qr[345] *=
     k_f * (kc_fast ? (ge[34] * inv_ge[38] * ge[40] * inv_ge[43])
                    : exp(-(g_RT[34] - g_RT[38] + g_RT[40] - g_RT[43])));
   // reaction 333:  C2H4 + NC3H7 <=> C2H5 + C3H6
-  k_f = 3.00999999999998e+34 * exp((-8.18) * logT - (16255.2569904901) * invT);
+  {
+    const amrex::Real logp[6] = {6.92091826550842, 9.22350335850246,
+                                 11.5260884514965, 13.8286735444906,
+                                 16.1312586374846, 18.4338437304786};
+    const int off[7] = {0, 1, 2, 3, 4, 5, 6};
+    const amrex::Real a[6] = {6.88e+21, 4.6e+31, 3.01e+34,
+                              1.29e+20, 0.00134, 1.34e-35};
+    const amrex::Real b[6] = {-4.89, -7.61, -8.18, -3.65, 3.21, 12.49};
+    const amrex::Real ea[6] = {8964.55405756041, 12994.4367257252,
+                               16255.3496247506, 15992.8199941243,
+                               13171.7712893302, 7383.63957112069};
+    amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+    k_f = plog_rate(
+      logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+  }
   qf[346] *= k_f;
   qr[346] *=
     k_f * (kc_fast ? (ge[34] * inv_ge[56] * ge[51] * inv_ge[38])
                    : exp(-(g_RT[34] - g_RT[38] + g_RT[51] - g_RT[56])));
   // reaction 334:  NH3 + M <=> H + NH2 + M
-  k_f = 28600000000 * exp(-(47035.6617527671) * invT);
+  k_f = 28600000000 * exp(-(47035.9297961296) * invT);
   Corr = mixture;
   qf[39] *= Corr * k_f;
   qr[39] *= Corr * k_f *
@@ -14030,40 +15056,40 @@ comp_qfqr(
                      : exp(-(-g_RT[2] + g_RT[11] - g_RT[12]))) *
             (refCinv);
   // reaction 335:  H + NH3 <=> H2 + NH2
-  k_f = 2.89 * exp((2.23) * logT - (5233.45332436908) * invT);
+  k_f = 2.89 * exp((2.23) * logT - (5233.48314838716) * invT);
   qf[347] *= k_f;
   qr[347] *= k_f * (kc_fast ? (inv_ge[1] * ge[11] * ge[2] * inv_ge[12])
                             : exp(-(-g_RT[1] + g_RT[2] + g_RT[11] - g_RT[12])));
   // reaction 336:  NH3 + O <=> NH2 + OH
-  k_f = 9.33e-05 * exp((3.29) * logT - (1846.80516350332) * invT);
+  k_f = 9.33e-05 * exp((3.29) * logT - (1846.81568794047) * invT);
   qf[348] *= k_f;
   qr[348] *= k_f * (kc_fast ? (inv_ge[4] * ge[11] * ge[3] * inv_ge[12])
                             : exp(-(g_RT[3] - g_RT[4] + g_RT[11] - g_RT[12])));
   // reaction 337:  NH3 + OH <=> H2O + NH2
-  k_f = 0.109 * exp((2.37) * logT - (-91.0822165106543) * invT);
+  k_f = 0.109 * exp((2.37) * logT - (-91.0827355632766) * invT);
   qf[349] *= k_f;
   qr[349] *= k_f * (kc_fast ? (ge[4] * ge[11] * inv_ge[5] * inv_ge[12])
                             : exp(-(g_RT[4] - g_RT[5] + g_RT[11] - g_RT[12])));
   // reaction 338:  HO2 + NH3 <=> H2O2 + NH2
-  k_f = 1.173e-06 * exp((3.839) * logT - (8685.51965178946) * invT);
+  k_f = 1.173e-06 * exp((3.839) * logT - (8685.5691481887) * invT);
   qf[350] *= k_f;
   qr[350] *=
     k_f * (kc_fast ? (ge[10] * ge[11] * inv_ge[9] * inv_ge[12])
                    : exp(-(-g_RT[9] + g_RT[10] + g_RT[11] - g_RT[12])));
   // reaction 339:  NH3 + NO2 <=> HONO + NH2
-  k_f = 4.23562e-16 * exp((6.48) * logT - (13590.6744233875) * invT);
+  k_f = 4.23562e-16 * exp((6.48) * logT - (13590.7518729213) * invT);
   qf[351] *= k_f;
   qr[351] *=
     k_f * (kc_fast ? (ge[13] * inv_ge[14] * ge[11] * inv_ge[12])
                    : exp(-(g_RT[11] - g_RT[12] + g_RT[13] - g_RT[14])));
   // reaction 340:  NH3 + NO2 <=> HONO + NH2
-  k_f = 2.68376e-07 * exp((4.02) * logT - (11700.0390882926) * invT);
+  k_f = 2.68376e-07 * exp((4.02) * logT - (11700.1057636131) * invT);
   qf[352] *= k_f;
   qr[352] *=
     k_f * (kc_fast ? (ge[13] * inv_ge[14] * ge[11] * inv_ge[12])
                    : exp(-(g_RT[11] - g_RT[12] + g_RT[13] - g_RT[14])));
   // reaction 341:  NH2 + M <=> H + NH + M
-  k_f = 1200000000 * exp(-(38245.8756078229) * invT);
+  k_f = 1200000000 * exp(-(38246.0935606) * invT);
   Corr = mixture;
   qf[40] *= Corr * k_f;
   qr[40] *= Corr * k_f *
@@ -14071,100 +15097,100 @@ comp_qfqr(
                      : exp(-(-g_RT[2] + g_RT[12] - g_RT[15]))) *
             (refCinv);
   // reaction 342:  H + NH2 <=> H2 + NH
-  k_f = 0.109 * exp((2.59) * logT - (910.822165106543) * invT);
+  k_f = 0.109 * exp((2.59) * logT - (910.827355632766) * invT);
   qf[353] *= k_f;
   qr[353] *= k_f * (kc_fast ? (inv_ge[1] * ge[12] * inv_ge[15] * ge[2])
                             : exp(-(-g_RT[1] + g_RT[2] + g_RT[12] - g_RT[15])));
   // reaction 343:  NH2 + O <=> NH + OH
-  k_f = 0.00309 * exp((2.84) * logT - (-1398.94233093712) * invT);
+  k_f = 0.00309 * exp((2.84) * logT - (-1398.95030312657) * invT);
   qf[354] *= k_f;
   qr[354] *= k_f * (kc_fast ? (inv_ge[4] * ge[12] * inv_ge[15] * ge[3])
                             : exp(-(g_RT[3] - g_RT[4] + g_RT[12] - g_RT[15])));
   // reaction 344:  NH2 + OH <=> H2O + NH
-  k_f = 3.3 * exp((1.949) * logT - (-109.198016479624) * invT);
+  k_f = 3.3 * exp((1.949) * logT - (-109.198638769232) * invT);
   qf[355] *= k_f;
   qr[355] *= k_f * (kc_fast ? (ge[4] * ge[12] * inv_ge[15] * inv_ge[5])
                             : exp(-(g_RT[4] - g_RT[5] + g_RT[12] - g_RT[15])));
   // reaction 345:  2 NH2 <=> NH + NH3
-  k_f = 5.636e-06 * exp((3.53) * logT - (278.077529523688) * invT);
+  k_f = 5.636e-06 * exp((3.53) * logT - (278.079114211418) * invT);
   qf[356] *= k_f;
   qr[356] *=
     k_f * (kc_fast ? (inv_ge[11] * ge[12] * inv_ge[15] * ge[12])
                    : exp(-(-g_RT[11] + 2.000000 * g_RT[12] - g_RT[15])));
   // reaction 346:  2 NH <=> N + NH2
-  k_f = 5.66e-07 * exp((3.88) * logT - (172.100099705214) * invT);
+  k_f = 5.66e-07 * exp((3.88) * logT - (172.101080456578) * invT);
   qf[357] *= k_f;
   qr[357] *=
     k_f * (kc_fast ? (inv_ge[12] * ge[15] * inv_ge[16] * ge[15])
                    : exp(-(-g_RT[12] + 2.000000 * g_RT[15] - g_RT[16])));
   // reaction 347:  NH2 + O <=> H + HNO
-  k_f = 27800000 * exp((-0.065) * logT - (-94.6047331712873) * invT);
+  k_f = 27800000 * exp((-0.065) * logT - (-94.605272297768) * invT);
   qf[358] *= k_f;
   qr[358] *= k_f * (kc_fast ? (inv_ge[17] * ge[12] * inv_ge[2] * ge[3])
                             : exp(-(-g_RT[2] + g_RT[3] + g_RT[12] - g_RT[17])));
   // reaction 348:  NH2 + O <=> H2 + NO
-  k_f = 2380000 * exp((0.112) * logT - (-174.616183034238) * invT);
+  k_f = 2380000 * exp((0.112) * logT - (-174.617178124072) * invT);
   qf[359] *= k_f;
   qr[359] *= k_f * (kc_fast ? (inv_ge[1] * inv_ge[18] * ge[12] * ge[3])
                             : exp(-(-g_RT[1] + g_RT[3] + g_RT[12] - g_RT[18])));
   // reaction 349:  NH2 + OH <=> H + H2NO
-  k_f = 63812000 * exp(-(9272.92446578331) * invT);
+  k_f = 63812000 * exp(-(9272.97730964181) * invT);
   qf[360] *= k_f;
   qr[360] *= k_f * (kc_fast ? (ge[4] * inv_ge[19] * ge[12] * inv_ge[2])
                             : exp(-(-g_RT[2] + g_RT[4] + g_RT[12] - g_RT[19])));
   // reaction 350:  NH2 + O2 <=> HNO + OH
-  k_f = 2.9e-08 * exp((3.764) * logT - (9150.99506765883) * invT);
+  k_f = 2.9e-08 * exp((3.764) * logT - (9151.04721667506) * invT);
   qf[361] *= k_f;
   qr[361] *= k_f * (kc_fast ? (inv_ge[4] * ge[6] * inv_ge[17] * ge[12])
                             : exp(-(-g_RT[4] + g_RT[6] + g_RT[12] - g_RT[17])));
   // reaction 351:  NH2 + O2 <=> H2NO + O
-  k_f = 30000000 * exp(-(14995.8566409806) * invT);
+  k_f = 30000000 * exp(-(14995.9420982632) * invT);
   qf[362] *= k_f;
   qr[362] *= k_f * (kc_fast ? (ge[6] * inv_ge[19] * ge[12] * inv_ge[3])
                             : exp(-(-g_RT[3] + g_RT[6] + g_RT[12] - g_RT[19])));
   // reaction 352:  HO2 + NH2 <=> NH3 + O2
-  k_f = 6040000000000 * exp((-1.91) * logT - (153.984299736244) * invT);
+  k_f = 6040000000000 * exp((-1.91) * logT - (153.985177250622) * invT);
   qf[363] *= k_f;
   qr[363] *=
     k_f * (kc_fast ? (inv_ge[6] * ge[10] * inv_ge[11] * ge[12])
                    : exp(-(-g_RT[6] + g_RT[10] - g_RT[11] + g_RT[12])));
   // reaction 353:  HO2 + NH2 <=> NH3 + O2
-  k_f = 59.1 * exp((1.59) * logT - (-690.91648214988) * invT);
+  k_f = 59.1 * exp((1.59) * logT - (-690.920419493805) * invT);
   qf[364] *= k_f;
   qr[364] *=
     k_f * (kc_fast ? (inv_ge[6] * ge[10] * inv_ge[11] * ge[12])
                    : exp(-(-g_RT[6] + g_RT[10] - g_RT[11] + g_RT[12])));
   // reaction 354:  HO2 + NH2 <=> H2NO + OH
-  k_f = 2550000 * exp((0.166) * logT - (-472.017232524827) * invT);
+  k_f = 2550000 * exp((0.166) * logT - (-472.019922421842) * invT);
   qf[365] *= k_f;
   qr[365] *=
     k_f * (kc_fast ? (inv_ge[4] * ge[10] * inv_ge[19] * ge[12])
                    : exp(-(-g_RT[4] + g_RT[10] + g_RT[12] - g_RT[19])));
   // reaction 355:  HO2 + NH2 <=> H2O + HNO
-  k_f = 2190 * exp((0.791) * logT - (-718.59339876914) * invT);
+  k_f = 2190 * exp((0.791) * logT - (-718.597493836238) * invT);
   qf[366] *= k_f;
   qr[366] *=
     k_f * (kc_fast ? (inv_ge[17] * ge[12] * ge[10] * inv_ge[5])
                    : exp(-(-g_RT[5] + g_RT[10] + g_RT[12] - g_RT[17])));
   // reaction 356:  NH2 + NO <=> NNH + OH
-  k_f = 43000 * exp((0.294) * logT - (-435.785632586887) * invT);
+  k_f = 43000 * exp((0.294) * logT - (-435.788116009931) * invT);
   qf[367] *= k_f;
   qr[367] *=
     k_f * (kc_fast ? (inv_ge[4] * ge[18] * inv_ge[20] * ge[12])
                    : exp(-(-g_RT[4] + g_RT[12] + g_RT[18] - g_RT[20])));
   // reaction 357:  NH2 + NO <=> H2O + N2
-  k_f = 26000000000000 * exp((-2.369) * logT - (437.798499250106) * invT);
+  k_f = 26000000000000 * exp((-2.369) * logT - (437.800994143926) * invT);
   qf[368] *= k_f;
   qr[368] *= k_f * (kc_fast ? (ge[18] * inv_ge[7] * ge[12] * inv_ge[5])
                             : exp(-(-g_RT[5] - g_RT[7] + g_RT[12] + g_RT[18])));
   // reaction 358:  NH2 + NO2 <=> H2NO + NO
-  k_f = 818000 * exp((0.032) * logT - (-759.857165365127) * invT);
+  k_f = 818000 * exp((0.032) * logT - (-759.861495583136) * invT);
   qf[369] *= k_f;
   qr[369] *=
     k_f * (kc_fast ? (inv_ge[18] * ge[13] * inv_ge[19] * ge[12])
                    : exp(-(g_RT[12] + g_RT[13] - g_RT[18] - g_RT[19])));
   // reaction 359:  NH2 + NO2 <=> H2O + N2O
-  k_f = 2600000000000 * exp((-2.19) * logT - (228.963582941147) * invT);
+  k_f = 2600000000000 * exp((-2.19) * logT - (228.964887741938) * invT);
   qf[370] *= k_f;
   qr[370] *=
     k_f * (kc_fast ? (inv_ge[21] * ge[13] * ge[12] * inv_ge[5])
@@ -14189,19 +15215,19 @@ comp_qfqr(
   qr[373] *= k_f * (kc_fast ? (inv_ge[1] * inv_ge[7] * ge[12] * ge[16])
                             : exp(-(-g_RT[1] - g_RT[7] + g_RT[12] + g_RT[16])));
   // reaction 363:  2 NH2 <=> H2 + N2H2
-  k_f = 174 * exp((1.02) * logT - (5929.40197317701) * invT);
+  k_f = 174 * exp((1.02) * logT - (5929.43576321596) * invT);
   qf[374] *= k_f;
   qr[374] *=
     k_f * (kc_fast ? (inv_ge[1] * inv_ge[22] * ge[12] * ge[12])
                    : exp(-(-g_RT[1] + 2.000000 * g_RT[12] - g_RT[22])));
   // reaction 364:  NH2 + NH3 <=> H2 + N2H3
-  k_f = 15000000 * exp(-(29639.461615898) * invT);
+  k_f = 15000000 * exp(-(29639.6305230773) * invT);
   qf[375] *= k_f;
   qr[375] *=
     k_f * (kc_fast ? (inv_ge[1] * ge[11] * ge[12] * inv_ge[23])
                    : exp(-(-g_RT[1] + g_RT[11] + g_RT[12] - g_RT[23])));
   // reaction 365:  NH + M <=> H + N + M
-  k_f = 180000000 * exp(-(37620.4779355608) * invT);
+  k_f = 180000000 * exp(-(37620.6923243677) * invT);
   Corr = mixture;
   qf[41] *= Corr * k_f;
   qr[41] *= Corr * k_f *
@@ -14209,58 +15235,58 @@ comp_qfqr(
                      : exp(-(-g_RT[2] + g_RT[15] - g_RT[16]))) *
             (refCinv);
   // reaction 366:  H + NH <=> H2 + N
-  k_f = 165000 * exp((0.71) * logT - (468.494715864194) * invT);
+  k_f = 165000 * exp((0.71) * logT - (468.497385687351) * invT);
   qf[376] *= k_f;
   qr[376] *= k_f * (kc_fast ? (inv_ge[1] * ge[2] * inv_ge[16] * ge[15])
                             : exp(-(-g_RT[1] + g_RT[2] + g_RT[15] - g_RT[16])));
   // reaction 367:  NH + O <=> N + OH
-  k_f = 20700 * exp((0.622) * logT - (-180.15156635809) * invT);
+  k_f = 20700 * exp((0.622) * logT - (-180.152592992558) * invT);
   qf[377] *= k_f;
   qr[377] *= k_f * (kc_fast ? (inv_ge[4] * ge[3] * inv_ge[16] * ge[15])
                             : exp(-(g_RT[3] - g_RT[4] + g_RT[15] - g_RT[16])));
   // reaction 368:  NH + OH <=> H2O + N
-  k_f = 26.1 * exp((1.66) * logT - (-475.53974918546) * invT);
+  k_f = 26.1 * exp((1.66) * logT - (-475.542459156334) * invT);
   qf[378] *= k_f;
   qr[378] *= k_f * (kc_fast ? (ge[4] * inv_ge[5] * inv_ge[16] * ge[15])
                             : exp(-(g_RT[4] - g_RT[5] + g_RT[15] - g_RT[16])));
   // reaction 369:  NH + NH2 <=> N + NH3
-  k_f = 0.00957 * exp((2.46) * logT - (53.844183241105) * invT);
+  k_f = 0.00957 * exp((2.46) * logT - (53.8444900843679) * invT);
   qf[379] *= k_f;
   qr[379] *=
     k_f * (kc_fast ? (inv_ge[11] * ge[12] * inv_ge[16] * ge[15])
                    : exp(-(-g_RT[11] + g_RT[12] + g_RT[15] - g_RT[16])));
   // reaction 370:  NH + O <=> H + NO
-  k_f = 141000000 * exp((-0.216) * logT - (23.3358677300286) * invT);
+  k_f = 141000000 * exp((-0.216) * logT - (23.3360007147517) * invT);
   qf[380] *= k_f;
   qr[380] *= k_f * (kc_fast ? (inv_ge[18] * ge[3] * inv_ge[2] * ge[15])
                             : exp(-(-g_RT[2] + g_RT[3] + g_RT[15] - g_RT[18])));
   // reaction 371:  NH + OH <=> H + HNO
-  k_f = 151000000 * exp((-0.314) * logT - (-154.990733067854) * invT);
+  k_f = 151000000 * exp((-0.314) * logT - (-154.99161631762) * invT);
   qf[381] *= k_f;
   qr[381] *= k_f * (kc_fast ? (ge[4] * inv_ge[17] * ge[15] * inv_ge[2])
                             : exp(-(-g_RT[2] + g_RT[4] + g_RT[15] - g_RT[17])));
   // reaction 372:  NH + OH <=> H2 + NO
-  k_f = 34300000 * exp((-0.303) * logT - (-169.080799710386) * invT);
+  k_f = 34300000 * exp((-0.303) * logT - (-169.081763255585) * invT);
   qf[382] *= k_f;
   qr[382] *= k_f * (kc_fast ? (inv_ge[1] * ge[4] * inv_ge[18] * ge[15])
                             : exp(-(-g_RT[1] + g_RT[4] + g_RT[15] - g_RT[18])));
   // reaction 373:  NH + O2 <=> HNO + O
-  k_f = 3320 * exp((1.034) * logT - (5746.7343234899) * invT);
+  k_f = 3320 * exp((1.034) * logT - (5746.76707255591) * invT);
   qf[383] *= k_f;
   qr[383] *= k_f * (kc_fast ? (ge[6] * inv_ge[17] * ge[15] * inv_ge[3])
                             : exp(-(-g_RT[3] + g_RT[6] + g_RT[15] - g_RT[17])));
   // reaction 374:  NH + O2 <=> NO + OH
-  k_f = 450 * exp((0.79) * logT - (601.34391563664) * invT);
+  k_f = 450 * exp((0.79) * logT - (601.347342531025) * invT);
   qf[384] *= k_f;
   qr[384] *= k_f * (kc_fast ? (inv_ge[4] * ge[6] * inv_ge[18] * ge[15])
                             : exp(-(-g_RT[4] + g_RT[6] + g_RT[15] - g_RT[18])));
   // reaction 375:  2 NH => H2 + N2
-  k_f = 6260000 * exp((-0.036) * logT - (-80.9675615279794) * invT);
+  k_f = 6260000 * exp((-0.036) * logT - (-80.9680229399514) * invT);
   qf[385] *= k_f;
   qr[385] *= k_f * (kc_fast ? (inv_ge[1] * inv_ge[7] * ge[15] * ge[15])
                             : exp(-(-g_RT[1] - g_RT[7] + 2.000000 * g_RT[15])));
   // reaction 376:  2 NH => 2 H + N2
-  k_f = 56340000 * exp((-0.036) * logT - (-80.9675615279794) * invT);
+  k_f = 56340000 * exp((-0.036) * logT - (-80.9680229399514) * invT);
   qf[386] *= k_f;
   qr[386] *=
     k_f *
@@ -14268,18 +15294,18 @@ comp_qfqr(
              : exp(-(-2.000000 * g_RT[2] - g_RT[7] + 2.000000 * g_RT[15]))) *
     (refCinv);
   // reaction 377:  N + NH <=> H + N2
-  k_f = 642000 * exp((0.51) * logT - (9.61143831687015) * invT);
+  k_f = 642000 * exp((0.51) * logT - (9.61149308982643) * invT);
   qf[387] *= k_f;
   qr[387] *= k_f * (kc_fast ? (inv_ge[7] * inv_ge[2] * ge[15] * ge[16])
                             : exp(-(-g_RT[2] - g_RT[7] + g_RT[15] + g_RT[16])));
   // reaction 378:  NH + NO <=> H + N2O
-  k_f = 2250000000 * exp((-0.78) * logT - (10.0643333160944) * invT);
+  k_f = 2250000000 * exp((-0.78) * logT - (10.0643906699753) * invT);
   qf[388] *= k_f;
   qr[388] *=
     k_f * (kc_fast ? (ge[18] * inv_ge[21] * inv_ge[2] * ge[15])
                    : exp(-(-g_RT[2] + g_RT[15] + g_RT[18] - g_RT[21])));
   // reaction 379:  NH + NO <=> N2 + OH
-  k_f = 680000000 * exp((-0.78) * logT - (10.0643333160944) * invT);
+  k_f = 680000000 * exp((-0.78) * logT - (10.0643906699753) * invT);
   qf[389] *= k_f;
   qr[389] *= k_f * (kc_fast ? (inv_ge[4] * ge[18] * inv_ge[7] * ge[15])
                             : exp(-(-g_RT[4] - g_RT[7] + g_RT[15] + g_RT[18])));
@@ -14296,7 +15322,7 @@ comp_qfqr(
     k_f * (kc_fast ? (inv_ge[4] * ge[13] * inv_ge[21] * ge[15])
                    : exp(-(-g_RT[4] + g_RT[13] + g_RT[15] - g_RT[21])));
   // reaction 382:  N2 + M <=> 2 N + M
-  k_f = 1890000000000 * exp((-0.85) * logT - (113198.588972772) * invT);
+  k_f = 1890000000000 * exp((-0.85) * logT - (113199.234060547) * invT);
   Corr = mixture + (15.25) * sc[5];
   qf[42] *= Corr * k_f;
   qr[42] *= Corr * k_f *
@@ -14304,27 +15330,27 @@ comp_qfqr(
                      : exp(-(g_RT[7] - 2.000000 * g_RT[16]))) *
             (refCinv);
   // reaction 383:  N + OH <=> H + NO
-  k_f = 185000000 * exp((-0.3094) * logT - (2.00645065072987) * invT);
+  k_f = 185000000 * exp((-0.3094) * logT - (2.00646208494295) * invT);
   qf[392] *= k_f;
   qr[392] *= k_f * (kc_fast ? (ge[4] * inv_ge[18] * inv_ge[2] * ge[16])
                             : exp(-(-g_RT[2] + g_RT[4] + g_RT[16] - g_RT[18])));
   // reaction 384:  N + O2 <=> NO + O
-  k_f = 5840 * exp((1.01) * logT - (3119.94332798926) * invT);
+  k_f = 5840 * exp((1.01) * logT - (3119.96110769235) * invT);
   qf[393] *= k_f;
   qr[393] *= k_f * (kc_fast ? (inv_ge[18] * ge[6] * inv_ge[3] * ge[16])
                             : exp(-(-g_RT[3] + g_RT[6] + g_RT[16] - g_RT[18])));
   // reaction 385:  N + NO <=> N2 + O
-  k_f = 70300000 * exp((-0.0505) * logT - (122.471865690221) * invT);
+  k_f = 70300000 * exp((-0.0505) * logT - (122.472563623863) * invT);
   qf[394] *= k_f;
   qr[394] *= k_f * (kc_fast ? (ge[18] * inv_ge[7] * inv_ge[3] * ge[16])
                             : exp(-(-g_RT[3] - g_RT[7] + g_RT[16] + g_RT[18])));
   // reaction 386:  N + NO <=> N2 + O
-  k_f = -65500000000 * exp((-1.0436) * logT - (750.301080881495) * invT);
+  k_f = -65500000000 * exp((-1.0436) * logT - (750.305356641995) * invT);
   qf[395] *= k_f;
   qr[395] *= k_f * (kc_fast ? (ge[18] * inv_ge[7] * inv_ge[3] * ge[16])
                             : exp(-(-g_RT[3] - g_RT[7] + g_RT[16] + g_RT[18])));
   // reaction 387:  2 NH2 (+M) <=> N2H4 (+M)
-  k_f = 562000000 * exp((-0.414) * logT - (33.0110132767896) * invT);
+  k_f = 562000000 * exp((-0.414) * logT - (33.011201397519) * invT);
   Corr = mixture + (-0.31) * sc[6] + (-0.41) * sc[8] + (3.87) * sc[11];
   redP = Corr / k_f * 4.13e+16 * exp(-3.41 * logT);
   F = redP / (1.0 + redP);
@@ -14342,70 +15368,70 @@ comp_qfqr(
                      : exp(-(2.000000 * g_RT[12] - g_RT[24]))) *
             (refC);
   // reaction 388:  H + N2H4 <=> H2 + N2H3
-  k_f = 0.276 * exp((2.56) * logT - (613.924332281758) * invT);
+  k_f = 0.276 * exp((2.56) * logT - (613.927830868494) * invT);
   qf[396] *= k_f;
   qr[396] *= k_f * (kc_fast ? (inv_ge[1] * ge[24] * inv_ge[23] * ge[2])
                             : exp(-(-g_RT[1] + g_RT[2] - g_RT[23] + g_RT[24])));
   // reaction 389:  N2H4 + O <=> N2H3 + OH
-  k_f = 450000 * exp(-(-639.085165571994) * invT);
+  k_f = 450000 * exp(-(-639.088807543433) * invT);
   qf[397] *= k_f;
   qr[397] *= k_f * (kc_fast ? (inv_ge[4] * ge[24] * inv_ge[23] * ge[3])
                             : exp(-(g_RT[3] - g_RT[4] - g_RT[23] + g_RT[24])));
   // reaction 390:  N2H4 + OH <=> H2O + N2H3
-  k_f = 151 * exp((1.6491) * logT - (-756.817736703666) * invT);
+  k_f = 151 * exp((1.6491) * logT - (-756.822049600804) * invT);
   qf[398] *= k_f;
   qr[398] *= k_f * (kc_fast ? (ge[4] * ge[24] * inv_ge[23] * inv_ge[5])
                             : exp(-(g_RT[4] - g_RT[5] - g_RT[23] + g_RT[24])));
   // reaction 391:  N2H4 + O2 <=> HO2 + N2H3
-  k_f = 5050000 * exp(-(16153.2549723315) * invT);
+  k_f = 5050000 * exp(-(16153.3470253104) * invT);
   qf[399] *= k_f;
   qr[399] *= k_f * (kc_fast ? (ge[6] * inv_ge[10] * ge[24] * inv_ge[23])
                             : exp(-(g_RT[6] - g_RT[10] - g_RT[23] + g_RT[24])));
   // reaction 392:  N2H4 + NH2 <=> N2H3 + NH3
-  k_f = 3.8e-05 * exp((3.44) * logT - (-288.846366171909) * invT);
+  k_f = 3.8e-05 * exp((3.44) * logT - (-288.848012228292) * invT);
   qf[400] *= k_f;
   qr[400] *=
     k_f * (kc_fast ? (inv_ge[11] * ge[24] * inv_ge[23] * ge[12])
                    : exp(-(-g_RT[11] + g_RT[12] - g_RT[23] + g_RT[24])));
   // reaction 393:  N2H4 + NH <=> N2H3 + NH2
-  k_f = 6.09e-05 * exp((3.61) * logT - (2922.60188032728) * invT);
+  k_f = 6.09e-05 * exp((3.61) * logT - (2922.61853543547) * invT);
   qf[401] *= k_f;
   qr[401] *=
     k_f * (kc_fast ? (ge[24] * inv_ge[12] * ge[15] * inv_ge[23])
                    : exp(-(-g_RT[12] + g_RT[15] - g_RT[23] + g_RT[24])));
   // reaction 394:  N + N2H4 <=> N2H3 + NH
-  k_f = 10000 * exp((1) * logT - (1006.43333160944) * invT);
+  k_f = 10000 * exp((1) * logT - (1006.43906699753) * invT);
   qf[402] *= k_f;
   qr[402] *=
     k_f * (kc_fast ? (ge[24] * inv_ge[23] * ge[16] * inv_ge[15])
                    : exp(-(-g_RT[15] + g_RT[16] - g_RT[23] + g_RT[24])));
   // reaction 395:  N2H4 + NO <=> HNO + N2H3
-  k_f = 6e-05 * exp((3.16) * logT - (15521.7180567466) * invT);
+  k_f = 6e-05 * exp((3.16) * logT - (15521.8065107694) * invT);
   qf[403] *= k_f;
   qr[403] *=
     k_f * (kc_fast ? (ge[18] * inv_ge[17] * ge[24] * inv_ge[23])
                    : exp(-(-g_RT[17] + g_RT[18] - g_RT[23] + g_RT[24])));
   // reaction 396:  N2H4 + NO2 <=> HONO + N2H3
-  k_f = 8.2e-05 * exp((3.13) * logT - (4458.49965902982) * invT);
+  k_f = 8.2e-05 * exp((3.13) * logT - (4458.52506679906) * invT);
   qf[404] *= k_f;
   qr[404] *=
     k_f * (kc_fast ? (ge[13] * inv_ge[14] * inv_ge[23] * ge[24])
                    : exp(-(g_RT[13] - g_RT[14] - g_RT[23] + g_RT[24])));
   // reaction 397:  N2H4 + O <=> H2O + N2H2
-  k_f = 290000 * exp(-(-639.085165571994) * invT);
+  k_f = 290000 * exp(-(-639.088807543433) * invT);
   qf[405] *= k_f;
   qr[405] *= k_f * (kc_fast ? (ge[24] * inv_ge[22] * ge[3] * inv_ge[5])
                             : exp(-(g_RT[3] - g_RT[5] - g_RT[22] + g_RT[24])));
   // reaction 398:  H + N2H4 <=> NH2 + NH3
-  k_f = 2400 * exp(-(1559.97166399463) * invT);
+  k_f = 2400 * exp(-(1559.98055384617) * invT);
   qf[406] *= k_f;
   qr[406] *= k_f * (kc_fast ? (inv_ge[11] * inv_ge[12] * ge[24] * ge[2])
                             : exp(-(g_RT[2] - g_RT[11] - g_RT[12] + g_RT[24])));
   // reaction 399:  N2H3 (+M) <=> NH + NH2 (+M)
-  k_f = 14790000000000 * exp((-0.179) * logT - (44659.4726568373) * invT);
+  k_f = 14790000000000 * exp((-0.179) * logT - (44659.7271589485) * invT);
   Corr = mixture + (2) * sc[1] + (2) * sc[11];
   redP =
-    Corr / k_f * 3.344e+36 * exp(-6.531 * logT - (63511.4786078795) * invT);
+    Corr / k_f * 3.344e+36 * exp(-6.531 * logT - (63511.8405424127) * invT);
   F = redP / (1.0 + redP);
   logPred = log10(redP);
   logFcent = log10(
@@ -14422,7 +15448,7 @@ comp_qfqr(
                      : exp(-(-g_RT[12] - g_RT[15] + g_RT[23]))) *
             (refCinv);
   // reaction 400:  N2H3 + M <=> H + N2H2 + M
-  k_f = 3.54e+38 * exp((-7.9298) * logT - (34249.5301346682) * invT);
+  k_f = 3.54e+38 * exp((-7.9298) * logT - (34249.7253133662) * invT);
   Corr = mixture;
   qf[43] *= Corr * k_f;
   qr[43] *= Corr * k_f *
@@ -14430,22 +15456,22 @@ comp_qfqr(
                      : exp(-(-g_RT[2] - g_RT[22] + g_RT[23]))) *
             (refCinv);
   // reaction 401:  H + N2H3 <=> H2 + N2H2
-  k_f = 0.007476 * exp((2.796) * logT - (2355.05399596609) * invT);
+  k_f = 0.007476 * exp((2.796) * logT - (2355.06741677422) * invT);
   qf[407] *= k_f;
   qr[407] *= k_f * (kc_fast ? (inv_ge[1] * inv_ge[22] * ge[23] * ge[2])
                             : exp(-(-g_RT[1] + g_RT[2] - g_RT[22] + g_RT[23])));
   // reaction 402:  N2H3 + O <=> N2H2 + OH
-  k_f = 170 * exp((1.5) * logT - (-325.077966109849) * invT);
+  k_f = 170 * exp((1.5) * logT - (-325.079818640203) * invT);
   qf[408] *= k_f;
   qr[408] *= k_f * (kc_fast ? (inv_ge[4] * inv_ge[22] * ge[23] * ge[3])
                             : exp(-(g_RT[3] - g_RT[4] - g_RT[22] + g_RT[23])));
   // reaction 403:  N2H3 + OH <=> H2O + N2H2
-  k_f = 1.2 * exp((2) * logT - (-599.834265639226) * invT);
+  k_f = 1.2 * exp((2) * logT - (-599.837683930529) * invT);
   qf[409] *= k_f;
   qr[409] *= k_f * (kc_fast ? (ge[4] * inv_ge[22] * ge[23] * inv_ge[5])
                             : exp(-(g_RT[4] - g_RT[5] - g_RT[22] + g_RT[23])));
   // reaction 404:  HO2 + N2H3 <=> H2O2 + N2H2
-  k_f = 0.028 * exp((2.69) * logT - (-805.146665287552) * invT);
+  k_f = 0.028 * exp((2.69) * logT - (-805.151253598025) * invT);
   qf[410] *= k_f;
   qr[410] *=
     k_f * (kc_fast ? (ge[10] * inv_ge[9] * inv_ge[22] * ge[23])
@@ -14457,7 +15483,7 @@ comp_qfqr(
     k_f * (kc_fast ? (inv_ge[12] * ge[23] * inv_ge[22] * ge[15])
                    : exp(-(-g_RT[12] + g_RT[15] - g_RT[22] + g_RT[23])));
   // reaction 406:  N2H3 + NH2 <=> N2H2 + NH3
-  k_f = 6.08e-07 * exp((3.574) * logT - (598.827832307616) * invT);
+  k_f = 6.08e-07 * exp((3.574) * logT - (598.831244863531) * invT);
   qf[412] *= k_f;
   qr[412] *=
     k_f * (kc_fast ? (inv_ge[11] * inv_ge[22] * ge[12] * ge[23])
@@ -14481,12 +15507,12 @@ comp_qfqr(
              : exp(-(-g_RT[2] + g_RT[3] - g_RT[12] - g_RT[18] + g_RT[23]))) *
     (refCinv);
   // reaction 410:  N2H3 + OH <=> HNO + NH3
-  k_f = 1000000 * exp(-(7548.2499870708) * invT);
+  k_f = 1000000 * exp(-(7548.29300248149) * invT);
   qf[416] *= k_f;
   qr[416] *= k_f * (kc_fast ? (ge[4] * inv_ge[17] * inv_ge[11] * ge[23])
                             : exp(-(g_RT[4] - g_RT[11] - g_RT[17] + g_RT[23])));
   // reaction 411:  N2H2 + M <=> H + NNH + M
-  k_f = 1.41e+37 * exp((-7.6036) * logT - (37623.2456272228) * invT);
+  k_f = 1.41e+37 * exp((-7.6036) * logT - (37623.460031802) * invT);
   Corr = mixture + (6) * sc[5];
   qf[44] *= Corr * k_f;
   qr[44] *= Corr * k_f *
@@ -14494,34 +15520,34 @@ comp_qfqr(
                      : exp(-(-g_RT[2] - g_RT[20] + g_RT[22]))) *
             (refCinv);
   // reaction 412:  H + N2H2 <=> H2 + NNH
-  k_f = 434 * exp((1.76) * logT - (1378.81366430493) * invT);
+  k_f = 434 * exp((1.76) * logT - (1378.82152178662) * invT);
   qf[417] *= k_f;
   qr[417] *= k_f * (kc_fast ? (inv_ge[1] * inv_ge[20] * ge[22] * ge[2])
                             : exp(-(-g_RT[1] + g_RT[2] - g_RT[20] + g_RT[22])));
   // reaction 413:  N2H2 + O <=> NNH + OH
-  k_f = 111 * exp((1.62) * logT - (404.996824106291) * invT);
+  k_f = 111 * exp((1.62) * logT - (404.999132072343) * invT);
   qf[418] *= k_f;
   qr[418] *= k_f * (kc_fast ? (inv_ge[4] * ge[22] * inv_ge[20] * ge[3])
                             : exp(-(g_RT[3] - g_RT[4] - g_RT[20] + g_RT[22])));
   // reaction 414:  N2H2 + OH <=> H2O + NNH
-  k_f = 0.00674 * exp((2.8) * logT - (-255.130849562993) * invT);
+  k_f = 0.00674 * exp((2.8) * logT - (-255.132303483874) * invT);
   qf[419] *= k_f;
   qr[419] *= k_f * (kc_fast ? (ge[4] * ge[22] * inv_ge[20] * inv_ge[5])
                             : exp(-(g_RT[4] - g_RT[5] - g_RT[20] + g_RT[22])));
   // reaction 415:  N2H2 + NH <=> NH2 + NNH
-  k_f = 2.4 * exp((2) * logT - (-599.834265639226) * invT);
+  k_f = 2.4 * exp((2) * logT - (-599.837683930529) * invT);
   qf[420] *= k_f;
   qr[420] *=
     k_f * (kc_fast ? (inv_ge[12] * ge[22] * inv_ge[20] * ge[15])
                    : exp(-(-g_RT[12] + g_RT[15] - g_RT[20] + g_RT[22])));
   // reaction 416:  N2H2 + NH2 <=> NH3 + NNH
-  k_f = 0.271 * exp((2.226) * logT - (-518.313165778861) * invT);
+  k_f = 0.271 * exp((2.226) * logT - (-518.316119503729) * invT);
   qf[421] *= k_f;
   qr[421] *=
     k_f * (kc_fast ? (inv_ge[11] * inv_ge[20] * ge[22] * ge[12])
                    : exp(-(-g_RT[11] + g_RT[12] - g_RT[20] + g_RT[22])));
   // reaction 417:  N2H2 + NO <=> N2O + NH2
-  k_f = 4000000 * exp(-(5999.34908972387) * invT);
+  k_f = 4000000 * exp(-(5999.38327837229) * invT);
   qf[422] *= k_f;
   qr[422] *=
     k_f * (kc_fast ? (ge[18] * inv_ge[21] * inv_ge[12] * ge[22])
@@ -14534,17 +15560,17 @@ comp_qfqr(
                       : exp(-(-g_RT[2] - g_RT[7] + g_RT[20]))) *
              (refCinv);
   // reaction 419:  NNH + O <=> N2 + OH
-  k_f = 12000000 * exp((0.145) * logT - (-109.198016479624) * invT);
+  k_f = 12000000 * exp((0.145) * logT - (-109.198638769232) * invT);
   qf[424] *= k_f;
   qr[424] *= k_f * (kc_fast ? (inv_ge[4] * inv_ge[7] * ge[20] * ge[3])
                             : exp(-(g_RT[3] - g_RT[4] - g_RT[7] + g_RT[20])));
   // reaction 420:  NNH + O2 <=> HO2 + N2
-  k_f = 560000000 * exp((-0.385) * logT - (-6.54181665546136) * invT);
+  k_f = 560000000 * exp((-0.385) * logT - (-6.54185393548396) * invT);
   qf[425] *= k_f;
   qr[425] *= k_f * (kc_fast ? (inv_ge[7] * ge[6] * inv_ge[10] * ge[20])
                             : exp(-(g_RT[6] - g_RT[7] - g_RT[10] + g_RT[20])));
   // reaction 421:  HO2 + NNH <=> H2O2 + N2
-  k_f = 0.014 * exp((2.69) * logT - (-804.915185621281) * invT);
+  k_f = 0.014 * exp((2.69) * logT - (-804.919772612616) * invT);
   qf[426] *= k_f;
   qr[426] *= k_f * (kc_fast ? (inv_ge[7] * ge[10] * inv_ge[9] * ge[20])
                             : exp(-(-g_RT[7] - g_RT[9] + g_RT[10] + g_RT[20])));
@@ -14577,17 +15603,17 @@ comp_qfqr(
     k_f * (kc_fast ? (inv_ge[7] * inv_ge[11] * ge[12] * ge[20])
                    : exp(-(-g_RT[7] - g_RT[11] + g_RT[12] + g_RT[20])));
   // reaction 427:  NNH + O <=> NH + NO
-  k_f = 780000 * exp((0.381) * logT - (-205.81561631413) * invT);
+  k_f = 780000 * exp((0.381) * logT - (-205.816789200995) * invT);
   qf[432] *= k_f;
   qr[432] *= k_f * (kc_fast ? (inv_ge[18] * ge[20] * inv_ge[15] * ge[3])
                             : exp(-(g_RT[3] - g_RT[15] - g_RT[18] + g_RT[20])));
   // reaction 428:  NNH + O <=> H + N2O
-  k_f = 190000000 * exp((-0.274) * logT - (-11.0707666477038) * invT);
+  k_f = 190000000 * exp((-0.274) * logT - (-11.0708297369728) * invT);
   qf[433] *= k_f;
   qr[433] *= k_f * (kc_fast ? (inv_ge[21] * ge[20] * inv_ge[2] * ge[3])
                             : exp(-(-g_RT[2] + g_RT[3] + g_RT[20] - g_RT[21])));
   // reaction 429:  N + O + M <=> NO + M
-  k_f = 760 * exp((-0.1) * logT - (-890.693498474354) * invT);
+  k_f = 760 * exp((-0.1) * logT - (-890.698574292815) * invT);
   Corr = mixture + (15.25) * sc[5];
   qf[45] *= Corr * k_f;
   qr[45] *= Corr * k_f *
@@ -14595,7 +15621,7 @@ comp_qfqr(
                      : exp(-(g_RT[3] + g_RT[16] - g_RT[18]))) *
             (refC);
   // reaction 430:  HO2 + NO <=> NO2 + OH
-  k_f = 2100000 * exp(-(-250.098682904946) * invT);
+  k_f = 2100000 * exp(-(-250.100108148887) * invT);
   qf[434] *= k_f;
   qr[434] *=
     k_f * (kc_fast ? (inv_ge[4] * ge[10] * inv_ge[13] * ge[18])
@@ -14605,7 +15631,7 @@ comp_qfqr(
   Corr = mixture + (9) * sc[5] + (-0.2) * sc[6] + (-0.4) * sc[8] +
          (5.2) * sc[13] + (0.8) * sc[18] + (3.4) * sc[21] + (5) * sc[25];
   redP =
-    Corr / k_f * 9440000000000 * exp(-2.87 * logT - (780.48904866312) * invT);
+    Corr / k_f * 9440000000000 * exp(-2.87 * logT - (780.493496456586) * invT);
   F = redP / (1.0 + redP);
   logPred = log10(redP);
   logFcent = log10(
@@ -14621,22 +15647,22 @@ comp_qfqr(
                      : exp(-(g_RT[3] - g_RT[13] + g_RT[18]))) *
             (refC);
   // reaction 432:  H + NO2 <=> NO + OH
-  k_f = 230000 * exp((0.84) * logT - (-532.403232421393) * invT);
+  k_f = 230000 * exp((0.84) * logT - (-532.406266441694) * invT);
   qf[435] *= k_f;
   qr[435] *= k_f * (kc_fast ? (inv_ge[4] * ge[13] * inv_ge[18] * ge[2])
                             : exp(-(g_RT[2] - g_RT[4] + g_RT[13] - g_RT[18])));
   // reaction 433:  NO2 + O <=> NO + O2
-  k_f = 5180000000 * exp((-1.035) * logT - (27.1693722901289) * invT);
+  k_f = 5180000000 * exp((-1.035) * logT - (27.1695271209453) * invT);
   qf[436] *= k_f;
   qr[436] *= k_f * (kc_fast ? (inv_ge[18] * ge[13] * inv_ge[6] * ge[3])
                             : exp(-(g_RT[3] - g_RT[6] + g_RT[13] - g_RT[18])));
   // reaction 434:  NO2 + O <=> NO + O2
-  k_f = 84800000000 * exp((-0.861) * logT - (6121.17784451519) * invT);
+  k_f = 84800000000 * exp((-0.861) * logT - (6121.21272743234) * invT);
   qf[437] *= k_f;
   qr[437] *= k_f * (kc_fast ? (inv_ge[18] * ge[13] * inv_ge[6] * ge[3])
                             : exp(-(g_RT[3] - g_RT[6] + g_RT[13] - g_RT[18])));
   // reaction 435:  2 NO2 <=> 2 NO + O2
-  k_f = 4500000 * exp(-(13888.2767595445) * invT);
+  k_f = 4500000 * exp(-(13888.3559050324) * invT);
   qf[438] *= k_f;
   qr[438] *=
     k_f *
@@ -14644,21 +15670,21 @@ comp_qfqr(
              : exp(-(-g_RT[6] + 2.000000 * g_RT[13] - 2.000000 * g_RT[18]))) *
     (refCinv);
   // reaction 436:  H2 + NO2 <=> H + HONO
-  k_f = 1.155e-06 * exp((3.886) * logT - (13073.5689776066) * invT);
+  k_f = 1.155e-06 * exp((3.886) * logT - (13073.6434802979) * invT);
   qf[439] *= k_f;
   qr[439] *= k_f * (kc_fast ? (ge[1] * inv_ge[14] * ge[13] * inv_ge[2])
                             : exp(-(g_RT[1] - g_RT[2] + g_RT[13] - g_RT[14])));
   // reaction 437:  HO2 + NO2 <=> HONO + O2
-  k_f = 1.9e-06 * exp((3.32) * logT - (1531.79153070957) * invT);
+  k_f = 1.9e-06 * exp((3.32) * logT - (1531.80025997024) * invT);
   qf[440] *= k_f;
   qr[440] *=
     k_f * (kc_fast ? (inv_ge[6] * ge[10] * ge[13] * inv_ge[14])
                    : exp(-(-g_RT[6] + g_RT[10] + g_RT[13] - g_RT[14])));
   // reaction 438:  N2O (+M) <=> N2 + O (+M)
-  k_f = 169000000000 * exp(-(29011.9504336395) * invT);
+  k_f = 169000000000 * exp(-(29012.1157648043) * invT);
   Corr = mixture + (11) * sc[5] + (0.4) * sc[6] + (0.7) * sc[7] + (2) * sc[18] +
          (2.5) * sc[21];
-  redP = Corr / k_f * 1040000000 * exp(-(30097.3887817803) * invT);
+  redP = Corr / k_f * 1040000000 * exp(-(30097.5602985612) * invT);
   Corr = redP / (1. + redP);
   qf[29] *= Corr * k_f;
   qr[29] *= Corr * k_f *
@@ -14666,55 +15692,69 @@ comp_qfqr(
                      : exp(-(-g_RT[3] - g_RT[7] + g_RT[21]))) *
             (refCinv);
   // reaction 439:  H + N2O <=> N2 + OH
-  k_f = 67000 * exp(-(2712.33782868744) * invT);
+  k_f = 67000 * exp(-(2712.35328555835) * invT);
   qf[441] *= k_f;
   qr[441] *= k_f * (kc_fast ? (inv_ge[4] * ge[21] * inv_ge[7] * ge[2])
                             : exp(-(g_RT[2] - g_RT[4] - g_RT[7] + g_RT[21])));
   // reaction 440:  H + N2O <=> N2 + OH
-  k_f = 440000000 * exp(-(9510.7949837092) * invT);
+  k_f = 440000000 * exp(-(9510.84918312667) * invT);
   qf[442] *= k_f;
   qr[442] *= k_f * (kc_fast ? (inv_ge[4] * ge[21] * inv_ge[7] * ge[2])
                             : exp(-(g_RT[2] - g_RT[4] - g_RT[7] + g_RT[21])));
   // reaction 441:  N2O + O <=> 2 NO
-  k_f = 17480000000 * exp((-0.557) * logT - (14115.2274758224) * invT);
+  k_f = 17480000000 * exp((-0.557) * logT - (14115.3079146404) * invT);
   qf[443] *= k_f;
   qr[443] *= k_f * (kc_fast ? (inv_ge[18] * ge[21] * inv_ge[18] * ge[3])
                             : exp(-(g_RT[3] - 2.000000 * g_RT[18] + g_RT[21])));
   // reaction 442:  N2O + O <=> N2 + O2
-  k_f = 3690000 * exp(-(8019.26078626401) * invT);
+  k_f = 3690000 * exp(-(8019.30648583633) * invT);
   qf[444] *= k_f;
   qr[444] *= k_f * (kc_fast ? (inv_ge[7] * ge[21] * inv_ge[6] * ge[3])
                             : exp(-(g_RT[3] - g_RT[6] - g_RT[7] + g_RT[21])));
   // reaction 443:  N2O + OH <=> HO2 + N2
-  k_f = 1.3e-08 * exp((4.72) * logT - (18397.6013018206) * invT);
+  k_f = 1.3e-08 * exp((4.72) * logT - (18397.7061447149) * invT);
   qf[445] *= k_f;
   qr[445] *= k_f * (kc_fast ? (ge[4] * inv_ge[10] * ge[21] * inv_ge[7])
                             : exp(-(g_RT[4] - g_RT[7] - g_RT[10] + g_RT[21])));
   // reaction 444:  N2O + OH <=> HNO + NO
-  k_f = 1.2e-10 * exp((4.33) * logT - (12620.6739783824) * invT);
+  k_f = 1.2e-10 * exp((4.33) * logT - (12620.745900149) * invT);
   qf[446] *= k_f;
   qr[446] *= k_f * (kc_fast ? (ge[4] * inv_ge[18] * ge[21] * inv_ge[17])
                             : exp(-(g_RT[4] - g_RT[17] - g_RT[18] + g_RT[21])));
   // reaction 445:  N2O + NO <=> N2 + NO2
-  k_f = 0.53 * exp((2.23) * logT - (23289.3705101082) * invT);
+  k_f = 0.53 * exp((2.23) * logT - (23289.5032298564) * invT);
   qf[447] *= k_f;
   qr[447] *=
     k_f * (kc_fast ? (ge[18] * inv_ge[13] * ge[21] * inv_ge[7])
                    : exp(-(-g_RT[7] - g_RT[13] + g_RT[18] + g_RT[21])));
   // reaction 446:  HNO <=> H + NO
-  k_f = 1.82590000000001e+20 * exp((-3.008) * logT - (24094.01395873) * invT);
+  {
+    const amrex::Real logp[5] = {
+      9.22350335850246, 11.5260884514965, 13.8286735444906, 16.1312586374846,
+      18.4338437304786};
+    const int off[6] = {0, 1, 2, 3, 4, 5};
+    const amrex::Real a[5] = {
+      2.0121e+19, 1.8259e+20, 1.2762e+21, 5.6445e+21, 9.7111e+21};
+    const amrex::Real b[5] = {-3.021, -3.008, -2.959, -2.855, -2.642};
+    const amrex::Real ea[5] = {
+      24049.867944973, 24094.1512639209, 24204.8595612906, 24385.5153738167,
+      24627.5639694296};
+    amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+    k_f = plog_rate(
+      logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+  }
   qf[448] *= k_f;
   qr[448] *= k_f *
              (kc_fast ? (inv_ge[18] * ge[17] * inv_ge[2])
                       : exp(-(-g_RT[2] + g_RT[17] - g_RT[18]))) *
              (refCinv);
   // reaction 447:  H + HNO <=> H2 + NO
-  k_f = 16600 * exp((1.18) * logT - (-224.434632948905) * invT);
+  k_f = 16600 * exp((1.18) * logT - (-224.43591194045) * invT);
   qf[449] *= k_f;
   qr[449] *= k_f * (kc_fast ? (inv_ge[1] * ge[17] * inv_ge[18] * ge[2])
                             : exp(-(-g_RT[1] + g_RT[2] + g_RT[17] - g_RT[18])));
   // reaction 448:  NH3 + NO <=> HNO + NH2
-  k_f = 0.0014583 * exp((3.12) * logT - (27421.9367346963) * invT);
+  k_f = 0.0014583 * exp((3.12) * logT - (27422.0930048083) * invT);
   qf[450] *= k_f;
   qr[450] *=
     k_f * (kc_fast ? (ge[18] * inv_ge[17] * ge[11] * inv_ge[12])
@@ -14725,39 +15765,67 @@ comp_qfqr(
   qr[451] *= k_f * (kc_fast ? (inv_ge[4] * ge[17] * inv_ge[18] * ge[3])
                             : exp(-(g_RT[3] - g_RT[4] + g_RT[17] - g_RT[18])));
   // reaction 450:  HNO + OH <=> H2O + NO
-  k_f = 1200 * exp((1.189) * logT - (168.074366378776) * invT);
+  k_f = 1200 * exp((1.189) * logT - (168.075324188588) * invT);
   qf[452] *= k_f;
   qr[452] *= k_f * (kc_fast ? (ge[4] * inv_ge[18] * ge[17] * inv_ge[5])
                             : exp(-(g_RT[4] - g_RT[5] + g_RT[17] - g_RT[18])));
   // reaction 451:  HNO + OH <=> H2O + NO
-  k_f = 63000 * exp((0.39) * logT - (1903.16543007345) * invT);
+  {
+    const amrex::Real logp[8] = {
+      6.92091826550842, 9.22350335850246, 10.3740753861013, 11.5260884514965,
+      12.6766604790953, 13.8286735444906, 14.9792455720894, 16.1312586374846};
+    const int off[9] = {0, 1, 2, 3, 4, 5, 6, 7, 8};
+    const amrex::Real a[8] = {58200, 58500,  59200,  63000,
+                              95300, 260000, 383000, 41800};
+    const amrex::Real b[8] = {0.4, 0.4, 0.4, 0.39, 0.34, 0.23, 0.2, 0.51};
+    const amrex::Real ea[8] = {
+      1893.11188502236, 1893.61510455586, 1894.11832408935, 1903.17627569233,
+      1978.15598618365, 2220.70780133005, 2565.91640131021, 2783.81045931517};
+    amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+    k_f = plog_rate(
+      logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+  }
   qf[453] *= k_f;
   qr[453] *= k_f * (kc_fast ? (ge[4] * inv_ge[18] * ge[17] * inv_ge[5])
                             : exp(-(g_RT[4] - g_RT[5] + g_RT[17] - g_RT[18])));
   // reaction 452:  HNO + O2 <=> HO2 + NO
-  k_f = 20000000 * exp(-(7045.03332126608) * invT);
+  k_f = 20000000 * exp(-(7045.07346898272) * invT);
   qf[454] *= k_f;
   qr[454] *= k_f * (kc_fast ? (inv_ge[18] * ge[17] * ge[6] * inv_ge[10])
                             : exp(-(g_RT[6] - g_RT[10] + g_RT[17] - g_RT[18])));
   // reaction 453:  HNO + NO2 <=> HONO + NO
-  k_f = 0.044 * exp((2.6) * logT - (2032.99532985107) * invT);
+  k_f = 0.044 * exp((2.6) * logT - (2033.00691533501) * invT);
   qf[455] *= k_f;
   qr[455] *=
     k_f * (kc_fast ? (inv_ge[18] * ge[17] * ge[13] * inv_ge[14])
                    : exp(-(g_RT[13] - g_RT[14] + g_RT[17] - g_RT[18])));
   // reaction 454:  HNO + OH <=> H + HONO
-  k_f = 0.00148 * exp((2.72) * logT - (2291.64869607469) * invT);
+  {
+    const amrex::Real logp[8] = {
+      6.92091826550842, 9.22350335850246, 10.3740753861013, 11.5260884514965,
+      12.6766604790953, 13.8286735444906, 14.9792455720894, 16.1312586374846};
+    const int off[9] = {0, 1, 2, 3, 4, 5, 6, 7, 8};
+    const amrex::Real a[8] = {0.00106, 0.00109, 0.00118, 0.00148,
+                              0.00271, 0.00967, 0.0531,  0.103};
+    const amrex::Real b[8] = {2.76, 2.75, 2.74, 2.72, 2.64, 2.49, 2.29, 2.24};
+    const amrex::Real ea[8] = {
+      2233.79150920102, 2239.32692406951, 2252.41063194048, 2291.66175555338,
+      2399.35073572212, 2643.41220946902, 3051.02003160302, 3497.87897734992};
+    amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+    k_f = plog_rate(
+      logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+  }
   qf[456] *= k_f;
   qr[456] *= k_f * (kc_fast ? (ge[4] * ge[17] * inv_ge[2] * inv_ge[14])
                             : exp(-(-g_RT[2] + g_RT[4] - g_RT[14] + g_RT[17])));
   // reaction 455:  2 HNO <=> H2O + N2O
-  k_f = 900 * exp(-(1559.97166399463) * invT);
+  k_f = 900 * exp(-(1559.98055384617) * invT);
   qf[457] *= k_f;
   qr[457] *=
     k_f * (kc_fast ? (ge[17] * inv_ge[21] * ge[17] * inv_ge[5])
                    : exp(-(-g_RT[5] + 2.000000 * g_RT[17] - g_RT[21])));
   // reaction 456:  H2NO + M <=> H + HNO + M
-  k_f = 2.8e+18 * exp((-2.83) * logT - (32666.3098607134) * invT);
+  k_f = 2.8e+18 * exp((-2.83) * logT - (32666.4960170724) * invT);
   Corr = mixture + (9) * sc[5];
   qf[46] *= Corr * k_f;
   qr[46] *= Corr * k_f *
@@ -14765,68 +15833,83 @@ comp_qfqr(
                      : exp(-(-g_RT[2] - g_RT[17] + g_RT[19]))) *
             (refCinv);
   // reaction 457:  H + H2NO <=> H2 + HNO
-  k_f = 480 * exp((1.5) * logT - (784.917355322202) * invT);
+  k_f = 480 * exp((1.5) * logT - (784.921828351375) * invT);
   qf[458] *= k_f;
   qr[458] *= k_f * (kc_fast ? (inv_ge[1] * ge[19] * inv_ge[17] * ge[2])
                             : exp(-(-g_RT[1] + g_RT[2] - g_RT[17] + g_RT[19])));
   // reaction 458:  H2NO + O <=> HNO + OH
-  k_f = 330 * exp((1.5) * logT - (244.965872913738) * invT);
+  k_f = 330 * exp((1.5) * logT - (244.967268907199) * invT);
   qf[459] *= k_f;
   qr[459] *= k_f * (kc_fast ? (inv_ge[4] * ge[19] * inv_ge[17] * ge[3])
                             : exp(-(g_RT[3] - g_RT[4] - g_RT[17] + g_RT[19])));
   // reaction 459:  H2NO + OH <=> H2O + HNO
-  k_f = 2.4 * exp((2) * logT - (599.934908972387) * invT);
+  k_f = 2.4 * exp((2) * logT - (599.938327837228) * invT);
   qf[460] *= k_f;
   qr[460] *= k_f * (kc_fast ? (ge[4] * inv_ge[17] * ge[19] * inv_ge[5])
                             : exp(-(g_RT[4] - g_RT[5] - g_RT[17] + g_RT[19])));
   // reaction 460:  H2NO + O2 <=> HNO + HO2
-  k_f = 0.173 * exp((2.19) * logT - (9057.89998448495) * invT);
+  k_f = 0.173 * exp((2.19) * logT - (9057.95160297778) * invT);
   qf[461] *= k_f;
   qr[461] *= k_f * (kc_fast ? (ge[6] * inv_ge[10] * ge[19] * inv_ge[17])
                             : exp(-(g_RT[6] - g_RT[10] - g_RT[17] + g_RT[19])));
   // reaction 461:  H2NO + HO2 <=> H2O2 + HNO
-  k_f = 0.1082 * exp((2.16) * logT - (-1810.07034689958) * invT);
+  k_f = 0.1082 * exp((2.16) * logT - (-1810.08066199506) * invT);
   qf[462] *= k_f;
   qr[462] *=
     k_f * (kc_fast ? (inv_ge[17] * ge[19] * ge[10] * inv_ge[9])
                    : exp(-(-g_RT[9] + g_RT[10] - g_RT[17] + g_RT[19])));
   // reaction 462:  H2NO + NO2 <=> HNO + HONO
-  k_f = 300000 * exp(-(1006.43333160944) * invT);
+  k_f = 300000 * exp(-(1006.43906699753) * invT);
   qf[463] *= k_f;
   qr[463] *=
     k_f * (kc_fast ? (inv_ge[17] * ge[19] * ge[13] * inv_ge[14])
                    : exp(-(g_RT[13] - g_RT[14] - g_RT[17] + g_RT[19])));
   // reaction 463:  H2NO + NH2 <=> HNO + NH3
-  k_f = 0.9 * exp((1.94) * logT - (-291.865666166737) * invT);
+  k_f = 0.9 * exp((1.94) * logT - (-291.867329429284) * invT);
   qf[464] *= k_f;
   qr[464] *=
     k_f * (kc_fast ? (inv_ge[17] * ge[19] * inv_ge[11] * ge[12])
                    : exp(-(-g_RT[11] + g_RT[12] - g_RT[17] + g_RT[19])));
   // reaction 464:  H2NO + NO <=> 2 HNO
-  k_f = 0.02 * exp((2) * logT - (6541.81665546136) * invT);
+  k_f = 0.02 * exp((2) * logT - (6541.85393548396) * invT);
   qf[465] *= k_f;
   qr[465] *=
     k_f * (kc_fast ? (ge[18] * inv_ge[17] * ge[19] * inv_ge[17])
                    : exp(-(-2.000000 * g_RT[17] + g_RT[18] + g_RT[19])));
   // reaction 465:  NO + OH <=> HONO
-  k_f = 3.09e+17 * exp((-4.17) * logT - (815.714215269451) * invT);
+  {
+    const amrex::Real logp[8] = {
+      6.92091826550842, 9.22350335850246, 10.3740753861013, 11.5260884514965,
+      12.6766604790953, 13.8286735444906, 14.9792455720894, 16.1312586374846};
+    const int off[9] = {0, 1, 2, 3, 4, 5, 6, 7, 8};
+    const amrex::Real a[8] = {5.02e+15, 5.31e+16, 1.38e+17, 3.09e+17,
+                              5.45e+17, 6.35e+17, 3.68e+17, 7.29e+16};
+    const amrex::Real b[8] = {-4.24, -4.24, -4.22, -4.17,
+                              -4.09, -3.97, -3.75, -3.41};
+    const amrex::Real ea[8] = {
+      452.344038662041, 595.811927662539, 692.430078094302, 815.718863801499,
+      961.652528516142, 1118.15380343426, 1258.55205328041, 1338.56395910672};
+    amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+    k_f = plog_rate(
+      logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+  }
   qf[466] *= k_f;
   qr[466] *= k_f *
              (kc_fast ? (ge[4] * ge[18] * inv_ge[14])
                       : exp(-(g_RT[4] - g_RT[14] + g_RT[18]))) *
              (refC);
   // reaction 466:  HONO + O <=> NO2 + OH
-  k_f = 12000000 * exp(-(2999.17132819613) * invT);
+  k_f = 12000000 * exp(-(2999.18841965264) * invT);
   qf[467] *= k_f;
   qr[467] *= k_f * (kc_fast ? (inv_ge[4] * inv_ge[13] * ge[14] * ge[3])
                             : exp(-(g_RT[3] - g_RT[4] - g_RT[13] + g_RT[14])));
   // reaction 467:  HONO + OH <=> H2O + NO2
-  k_f = 1700000 * exp(-(-261.672666218454) * invT);
+  k_f = 1700000 * exp(-(-261.674157419358) * invT);
   qf[468] *= k_f;
   qr[468] *= k_f * (kc_fast ? (ge[4] * inv_ge[13] * ge[14] * inv_ge[5])
                             : exp(-(g_RT[4] - g_RT[5] - g_RT[13] + g_RT[14])));
   // reaction 468:  2 HONO <=> H2O + NO + NO2
-  k_f = 3.5e-07 * exp((3.64) * logT - (6109.0503228693) * invT);
+  k_f = 3.5e-07 * exp((3.64) * logT - (6109.08513667502) * invT);
   qf[469] *= k_f;
   qr[469] *=
     k_f *
@@ -14834,18 +15917,32 @@ comp_qfqr(
              : exp(-(-g_RT[5] - g_RT[13] + 2.000000 * g_RT[14] - g_RT[18]))) *
     (refCinv);
   // reaction 469:  H + HONO <=> H2O + NO
-  k_f = 4300 * exp((0.98) * logT - (2048.09182982521) * invT);
+  {
+    const amrex::Real logp[8] = {
+      6.92091826550842, 9.22350335850246, 10.3740753861013, 11.5260884514965,
+      12.6766604790953, 13.8286735444906, 14.9792455720894, 16.1312586374846};
+    const int off[9] = {0, 1, 2, 3, 4, 5, 6, 7, 8};
+    const amrex::Real a[8] = {3910, 3930,  3970,  4300,
+                              7040, 26000, 79100, 27900};
+    const amrex::Real b[8] = {0.99, 0.99, 0.99, 0.98, 0.92, 0.76, 0.64, 0.8};
+    const amrex::Real ea[8] = {
+      2037.5358911365,  2037.5358911365,  2038.5423302035,  2048.10350133998,
+      2126.10252903229, 2383.24771065015, 2777.26860537969, 3092.78725288341};
+    amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+    k_f = plog_rate(
+      logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+  }
   qf[470] *= k_f;
   qr[470] *= k_f * (kc_fast ? (inv_ge[18] * ge[2] * ge[14] * inv_ge[5])
                             : exp(-(g_RT[2] - g_RT[5] + g_RT[14] - g_RT[18])));
   // reaction 470:  CO + NO2 <=> CO2 + NO
-  k_f = 90000000 * exp(-(17008.7233041995) * invT);
+  k_f = 90000000 * exp(-(17008.8202322583) * invT);
   qf[471] *= k_f;
   qr[471] *=
     k_f * (kc_fast ? (inv_ge[18] * ge[13] * ge[26] * inv_ge[25])
                    : exp(-(g_RT[13] - g_RT[18] - g_RT[25] + g_RT[26])));
   // reaction 471:  CO + N2O <=> CO2 + N2
-  k_f = 270000 * exp(-(10183.5956658901) * invT);
+  k_f = 270000 * exp(-(10183.6536994145) * invT);
   qf[472] *= k_f;
   qr[472] *=
     k_f * (kc_fast ? (inv_ge[7] * ge[21] * ge[26] * inv_ge[25])
@@ -14857,7 +15954,7 @@ comp_qfqr(
     k_f * (kc_fast ? (ge[18] * inv_ge[17] * ge[32] * inv_ge[26])
                    : exp(-(-g_RT[17] + g_RT[18] - g_RT[26] + g_RT[32])));
   // reaction 473:  HCO + HNO <=> CH2O + NO
-  k_f = 5.8e-07 * exp((3.84) * logT - (57.8699165675428) * invT);
+  k_f = 5.8e-07 * exp((3.84) * logT - (57.8702463523581) * invT);
   qf[474] *= k_f;
   qr[474] *=
     k_f * (kc_fast ? (inv_ge[18] * ge[17] * ge[32] * inv_ge[33])
@@ -14885,31 +15982,31 @@ comp_qfqr(
              : exp(-(-g_RT[4] + g_RT[13] - g_RT[18] - g_RT[26] + g_RT[32]))) *
     (refCinv);
   // reaction 477:  CH4 + NH2 <=> CH3 + NH3
-  k_f = 0.0015 * exp((3.01) * logT - (5001.97365809891) * invT);
+  k_f = 0.0015 * exp((3.01) * logT - (5002.00216297773) * invT);
   qf[478] *= k_f;
   qr[478] *=
     k_f * (kc_fast ? (inv_ge[11] * ge[27] * ge[12] * inv_ge[28])
                    : exp(-(-g_RT[11] + g_RT[12] + g_RT[27] - g_RT[28])));
   // reaction 478:  CH4 + NO2 <=> CH3 + HONO
-  k_f = 1.1e-07 * exp((4.28) * logT - (13234.5983106641) * invT);
+  k_f = 1.1e-07 * exp((4.28) * logT - (13234.6737310175) * invT);
   qf[479] *= k_f;
   qr[479] *=
     k_f * (kc_fast ? (ge[13] * inv_ge[14] * ge[27] * inv_ge[28])
                    : exp(-(g_RT[13] - g_RT[14] + g_RT[27] - g_RT[28])));
   // reaction 479:  CH4 + NO2 <=> CH3 + HONO
-  k_f = 7.4e-05 * exp((3.42) * logT - (16656.4716381362) * invT);
+  k_f = 7.4e-05 * exp((3.42) * logT - (16656.5665588091) * invT);
   qf[480] *= k_f;
   qr[480] *=
     k_f * (kc_fast ? (ge[13] * inv_ge[14] * ge[27] * inv_ge[28])
                    : exp(-(g_RT[13] - g_RT[14] + g_RT[27] - g_RT[28])));
   // reaction 480:  CH3 + NH2 <=> CH4 + NH
-  k_f = 2.8 * exp((1.94) * logT - (4634.62549206147) * invT);
+  k_f = 2.8 * exp((1.94) * logT - (4634.65190352363) * invT);
   qf[481] *= k_f;
   qr[481] *=
     k_f * (kc_fast ? (ge[28] * inv_ge[15] * ge[12] * inv_ge[27])
                    : exp(-(g_RT[12] - g_RT[15] - g_RT[27] + g_RT[28])));
   // reaction 481:  CH3 + NH2 <=> CH2 + NH3
-  k_f = 1.6 * exp((1.87) * logT - (3809.35016014173) * invT);
+  k_f = 1.6 * exp((1.87) * logT - (3809.37186858566) * invT);
   qf[482] *= k_f;
   qr[482] *=
     k_f * (kc_fast ? (inv_ge[11] * ge[28] * inv_ge[31] * ge[12])
@@ -14921,19 +16018,19 @@ comp_qfqr(
     k_f * (kc_fast ? (ge[19] * inv_ge[35] * inv_ge[12] * ge[28])
                    : exp(-(-g_RT[12] + g_RT[19] + g_RT[28] - g_RT[35])));
   // reaction 483:  CH3 + H2NO <=> CH4 + HNO
-  k_f = 1.6 * exp((1.87) * logT - (1490.02454744777) * invT);
+  k_f = 1.6 * exp((1.87) * logT - (1490.03303868985) * invT);
   qf[484] *= k_f;
   qr[484] *=
     k_f * (kc_fast ? (inv_ge[17] * ge[28] * ge[19] * inv_ge[27])
                    : exp(-(-g_RT[17] + g_RT[19] - g_RT[27] + g_RT[28])));
   // reaction 484:  CH3 + HNO <=> CH4 + NO
-  k_f = 150000 * exp((0.76) * logT - (175.119399700042) * invT);
+  k_f = 150000 * exp((0.76) * logT - (175.12039765757) * invT);
   qf[485] *= k_f;
   qr[485] *=
     k_f * (kc_fast ? (inv_ge[18] * ge[17] * ge[28] * inv_ge[27])
                    : exp(-(g_RT[17] - g_RT[18] - g_RT[27] + g_RT[28])));
   // reaction 485:  CH3 + NO <=> H2CN + OH
-  k_f = 1.5e-07 * exp((3.52) * logT - (1987.70582992864) * invT);
+  k_f = 1.5e-07 * exp((3.52) * logT - (1987.71715732012) * invT);
   qf[486] *= k_f;
   qr[486] *=
     k_f * (kc_fast ? (inv_ge[4] * ge[18] * inv_ge[52] * ge[28])
@@ -14951,7 +16048,7 @@ comp_qfqr(
     k_f * (kc_fast ? (inv_ge[18] * ge[13] * inv_ge[33] * ge[31])
                    : exp(-(g_RT[13] - g_RT[18] + g_RT[31] - g_RT[33])));
   // reaction 488:  CH3O + NO <=> CH2O + HNO
-  k_f = 7500000 * exp(-(1014.98801492812) * invT);
+  k_f = 7500000 * exp(-(1014.99379906701) * invT);
   qf[489] *= k_f;
   qr[489] *=
     k_f * (kc_fast ? (ge[18] * inv_ge[17] * ge[35] * inv_ge[33])
@@ -14963,7 +16060,7 @@ comp_qfqr(
     k_f * (kc_fast ? (ge[18] * inv_ge[17] * ge[35] * inv_ge[33])
                    : exp(-(-g_RT[17] + g_RT[18] - g_RT[33] + g_RT[35])));
   // reaction 490:  CH3O + NO2 <=> CH2O + HONO
-  k_f = 6000000 * exp(-(1149.85008136378) * invT);
+  k_f = 6000000 * exp(-(1149.85663404468) * invT);
   qf[491] *= k_f;
   qr[491] *=
     k_f * (kc_fast ? (ge[13] * inv_ge[14] * ge[35] * inv_ge[33])
@@ -14975,17 +16072,17 @@ comp_qfqr(
     k_f * (kc_fast ? (ge[13] * inv_ge[14] * ge[44] * inv_ge[33])
                    : exp(-(g_RT[13] - g_RT[14] - g_RT[33] + g_RT[44])));
   // reaction 492:  CH3O2 + NO <=> CH3O + NO2
-  k_f = 1400000 * exp(-(-359.799916050375) * invT);
+  k_f = 1400000 * exp(-(-359.801966451618) * invT);
   qf[493] *= k_f;
   qr[493] *=
     k_f * (kc_fast ? (ge[18] * inv_ge[13] * ge[29] * inv_ge[35])
                    : exp(-(-g_RT[13] + g_RT[18] + g_RT[29] - g_RT[35])));
   // reaction 493:  CH3NO2 (+M) <=> CH3 + NO2 (+M)
-  k_f = 2.14e+16 * exp(-(29941.3916153808) * invT);
+  k_f = 2.14e+16 * exp(-(29941.5622431766) * invT);
   Corr = mixture + sc[1] + (11) * sc[5] + (-0.1) * sc[6] + (-0.3) * sc[8] +
          (2.6) * sc[25] + (0.75) * sc[26];
   redP =
-    Corr / k_f * 1.992e+55 * exp(-12.662 * logT - (35673.0294388966) * invT);
+    Corr / k_f * 1.992e+55 * exp(-12.662 * logT - (35673.2327297275) * invT);
   F = redP / (1.0 + redP);
   logPred = log10(redP);
   logFcent = log10(
@@ -15001,55 +16098,55 @@ comp_qfqr(
                      : exp(-(-g_RT[13] - g_RT[28] + g_RT[53]))) *
             (refCinv);
   // reaction 494:  CH3NO2 <=> CH3O + NO
-  k_f = 1.299e+57 * exp((-13.41) * logT - (37016.6179365952) * invT);
+  k_f = 1.299e+57 * exp((-13.41) * logT - (37016.8288841692) * invT);
   qf[494] *= k_f;
   qr[494] *= k_f *
              (kc_fast ? (inv_ge[18] * inv_ge[35] * ge[53])
                       : exp(-(-g_RT[18] - g_RT[35] + g_RT[53]))) *
              (refCinv);
   // reaction 495:  CH3OH + NH2 <=> CH3O + NH3
-  k_f = 2.4669e-06 * exp((3.564) * logT - (2080.0712489371) * invT);
+  k_f = 2.4669e-06 * exp((3.564) * logT - (2080.08310269382) * invT);
   qf[495] *= k_f;
   qr[495] *=
     k_f * (kc_fast ? (inv_ge[11] * inv_ge[35] * ge[37] * ge[12])
                    : exp(-(-g_RT[11] + g_RT[12] - g_RT[35] + g_RT[37])));
   // reaction 496:  CH3OH + NH2 <=> CH2OH + NH3
-  k_f = 3.55145e-06 * exp((3.7243) * logT - (2016.15266804658) * invT);
+  k_f = 3.55145e-06 * exp((3.7243) * logT - (2016.16415754881) * invT);
   qf[496] *= k_f;
   qr[496] *=
     k_f * (kc_fast ? (inv_ge[11] * inv_ge[44] * ge[37] * ge[12])
                    : exp(-(-g_RT[11] + g_RT[12] + g_RT[37] - g_RT[44])));
   // reaction 497:  CH2OH + NH2 <=> CH2O + NH3
-  k_f = 1.3 * exp((1.94) * logT - (578.699165675428) * invT);
+  k_f = 1.3 * exp((1.94) * logT - (578.702463523581) * invT);
   qf[497] *= k_f;
   qr[497] *=
     k_f * (kc_fast ? (inv_ge[11] * ge[44] * ge[12] * inv_ge[33])
                    : exp(-(-g_RT[11] + g_RT[12] - g_RT[33] + g_RT[44])));
   // reaction 498:  CH2OH + NH2 <=> CH3OH + NH
-  k_f = 5.6 * exp((1.94) * logT - (7333.37647077218) * invT);
+  k_f = 5.6 * exp((1.94) * logT - (7333.41826167751) * invT);
   qf[498] *= k_f;
   qr[498] *=
     k_f * (kc_fast ? (ge[44] * ge[12] * inv_ge[15] * inv_ge[37])
                    : exp(-(g_RT[12] - g_RT[15] - g_RT[37] + g_RT[44])));
   // reaction 499:  CH3O + NH2 <=> CH2O + NH3
-  k_f = 3.3 * exp((1.94) * logT - (-578.699165675428) * invT);
+  k_f = 3.3 * exp((1.94) * logT - (-578.702463523581) * invT);
   qf[499] *= k_f;
   qr[499] *=
     k_f * (kc_fast ? (inv_ge[11] * ge[35] * ge[12] * inv_ge[33])
                    : exp(-(-g_RT[11] + g_RT[12] - g_RT[33] + g_RT[35])));
   // reaction 500:  H2CN + O2 <=> CH2O + NO
-  k_f = 3000000 * exp(-(2999.67454486193) * invT);
+  k_f = 3000000 * exp(-(2999.69163918614) * invT);
   qf[500] *= k_f;
   qr[500] *= k_f * (kc_fast ? (inv_ge[18] * ge[6] * inv_ge[33] * ge[52])
                             : exp(-(g_RT[6] - g_RT[18] - g_RT[33] + g_RT[52])));
   // reaction 501:  C2H6 + NO2 <=> C2H5 + HONO
-  k_f = 3.3e-06 * exp((3.84) * logT - (12026.8783127328) * invT);
+  k_f = 3.3e-06 * exp((3.84) * logT - (12026.9468506205) * invT);
   qf[501] *= k_f;
   qr[501] *=
     k_f * (kc_fast ? (ge[13] * inv_ge[38] * inv_ge[14] * ge[39])
                    : exp(-(g_RT[13] - g_RT[14] - g_RT[38] + g_RT[39])));
   // reaction 502:  C2H6 + NO2 <=> C2H5 + HONO
-  k_f = 8.5e-05 * exp((3.45) * logT - (16102.933305751) * invT);
+  k_f = 8.5e-05 * exp((3.45) * logT - (16103.0250719605) * invT);
   qf[502] *= k_f;
   qr[502] *=
     k_f * (kc_fast ? (ge[13] * inv_ge[38] * inv_ge[14] * ge[39])
@@ -15073,31 +16170,31 @@ comp_qfqr(
     k_f * (kc_fast ? (ge[13] * inv_ge[14] * ge[47] * inv_ge[48])
                    : exp(-(g_RT[13] - g_RT[14] + g_RT[47] - g_RT[48])));
   // reaction 506:  CH2CHO + NO2 <=> CH2CO + HONO
-  k_f = 2000000000 * exp((-0.68) * logT - (719.599832100749) * invT);
+  k_f = 2000000000 * exp((-0.68) * logT - (719.603932903235) * invT);
   qf[506] *= k_f;
   qr[506] *=
     k_f * (kc_fast ? (ge[13] * inv_ge[42] * ge[41] * inv_ge[14])
                    : exp(-(g_RT[13] - g_RT[14] + g_RT[41] - g_RT[42])));
   // reaction 507:  C2H5O2 + NO <=> C2H5O + NO2
-  k_f = 1400000 * exp(-(-359.799916050375) * invT);
+  k_f = 1400000 * exp(-(-359.801966451618) * invT);
   qf[507] *= k_f;
   qr[507] *=
     k_f * (kc_fast ? (ge[18] * inv_ge[13] * ge[45] * inv_ge[47])
                    : exp(-(-g_RT[13] + g_RT[18] + g_RT[45] - g_RT[47])));
   // reaction 508:  C2H4 + NO2 <=> C2H3 + HONO
-  k_f = 3.1698e-05 * exp((3.7653) * logT - (16010.3917609095) * invT);
+  k_f = 3.1698e-05 * exp((3.7653) * logT - (16010.4829997501) * invT);
   qf[508] *= k_f;
   qr[508] *=
     k_f * (kc_fast ? (ge[13] * inv_ge[14] * ge[34] * inv_ge[40])
                    : exp(-(g_RT[13] - g_RT[14] + g_RT[34] - g_RT[40])));
   // reaction 509:  CH2CO + NO2 <=> HCCO + HONO
-  k_f = 3.1698e-05 * exp((3.7653) * logT - (16010.3917609095) * invT);
+  k_f = 3.1698e-05 * exp((3.7653) * logT - (16010.4829997501) * invT);
   qf[509] *= k_f;
   qr[509] *=
     k_f * (kc_fast ? (ge[13] * inv_ge[14] * ge[42] * inv_ge[49])
                    : exp(-(g_RT[13] - g_RT[14] + g_RT[42] - g_RT[49])));
   // reaction 510:  CH2O + NO2 <=> HCO + HONO
-  k_f = 0.0016 * exp((2.77) * logT - (6909.1648214988) * invT);
+  k_f = 0.0016 * exp((2.77) * logT - (6909.20419493805) * invT);
   qf[510] *= k_f;
   qr[510] *=
     k_f * (kc_fast ? (ge[13] * inv_ge[32] * inv_ge[14] * ge[33])
@@ -15109,37 +16206,37 @@ comp_qfqr(
     k_f * (kc_fast ? (inv_ge[18] * ge[13] * inv_ge[41] * ge[40])
                    : exp(-(g_RT[13] - g_RT[18] + g_RT[40] - g_RT[41])));
   // reaction 512:  C3H8 + NO2 <=> HONO + NC3H7
-  k_f = 6.175e-06 * exp((3.83) * logT - (12127.5216458937) * invT);
+  k_f = 6.175e-06 * exp((3.83) * logT - (12127.5907573203) * invT);
   qf[512] *= k_f;
   qr[512] *=
     k_f * (kc_fast ? (ge[13] * inv_ge[51] * inv_ge[14] * ge[50])
                    : exp(-(g_RT[13] - g_RT[14] + g_RT[50] - g_RT[51])));
   // reaction 513:  C3H8 + NO2 <=> HONO + NC3H7
-  k_f = 0.0001225 * exp((3.5) * logT - (16404.8633052339) * invT);
+  k_f = 0.0001225 * exp((3.5) * logT - (16404.9567920598) * invT);
   qf[513] *= k_f;
   qr[513] *=
     k_f * (kc_fast ? (ge[13] * inv_ge[51] * inv_ge[14] * ge[50])
                    : exp(-(g_RT[13] - g_RT[14] + g_RT[50] - g_RT[51])));
   // reaction 514:  C3H8 + NO2 <=> HONO + IC3H7
-  k_f = 4.125e-06 * exp((3.69) * logT - (10617.8716484796) * invT);
+  k_f = 4.125e-06 * exp((3.69) * logT - (10617.932156824) * invT);
   qf[514] *= k_f;
   qr[514] *=
     k_f * (kc_fast ? (ge[13] * inv_ge[55] * inv_ge[14] * ge[50])
                    : exp(-(g_RT[13] - g_RT[14] + g_RT[50] - g_RT[55])));
   // reaction 515:  C3H8 + NO2 <=> HONO + IC3H7
-  k_f = 4.5e-05 * exp((3.38) * logT - (14995.8566409806) * invT);
+  k_f = 4.5e-05 * exp((3.38) * logT - (14995.9420982632) * invT);
   qf[515] *= k_f;
   qr[515] *=
     k_f * (kc_fast ? (ge[13] * inv_ge[55] * inv_ge[14] * ge[50])
                    : exp(-(g_RT[13] - g_RT[14] + g_RT[50] - g_RT[55])));
   // reaction 516:  HNO + NC3H7 <=> C3H8 + NO
-  k_f = 150000 * exp((0.76) * logT - (175.119399700042) * invT);
+  k_f = 150000 * exp((0.76) * logT - (175.12039765757) * invT);
   qf[516] *= k_f;
   qr[516] *=
     k_f * (kc_fast ? (inv_ge[18] * ge[17] * ge[51] * inv_ge[50])
                    : exp(-(g_RT[17] - g_RT[18] - g_RT[50] + g_RT[51])));
   // reaction 517:  HNO + IC3H7 <=> C3H8 + NO
-  k_f = 150000 * exp((0.76) * logT - (175.119399700042) * invT);
+  k_f = 150000 * exp((0.76) * logT - (175.12039765757) * invT);
   qf[517] *= k_f;
   qr[517] *=
     k_f * (kc_fast ? (inv_ge[18] * ge[17] * ge[55] * inv_ge[50])
@@ -15153,7 +16250,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   const amrex::Real logT = log(T);
 
   // reference concentration: P_atm / (RT) in inverse mol/m^3
-  const amrex::Real refC = 101325 / 8.31446 * invT;
+  const amrex::Real refC = 101325 / 8.31446261815324 * invT;
   const amrex::Real refCinv = 1 / refC;
 
   for (int i = 0; i < 61; ++i) {
@@ -15165,6 +16262,9 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   for (int i = 0; i < 61; ++i) {
     mixture += sc[i];
   }
+
+  // ln of the pressure for the PLOG rates: 101325 Pa
+  const amrex::Real logP = 11.5260884514965;
 
   // compute the Gibbs free energy
   amrex::Real g_RT[61];
@@ -15185,11 +16285,11 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 10:  H + OH (+M) <=> H2O (+M)
     const amrex::Real k_f =
-      25000000 * exp((0.234) * logT - (-57.366699901738) * invT);
+      25000000 * exp((0.234) * logT - (-57.3670268188593) * invT);
     amrex::Real Corr = mixture + (-0.43) * sc[0] + (0.5) * sc[1] +
                        (12) * sc[5] + (-1) * sc[6] + (-0.6) * sc[8];
     const amrex::Real redP =
-      Corr / k_f * 4530000000 * exp(-1.81 * logT - 247.582599575922 * invT);
+      Corr / k_f * 4530000000 * exp(-1.81 * logT - 247.584010481393 * invT);
     const amrex::Real F = redP / (1.0 + redP);
     const amrex::Real logPred = log10(redP);
     const amrex::Real logFcent = log10(
@@ -15214,12 +16314,12 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 13:  H2O2 (+M) <=> 2 OH (+M)
     const amrex::Real k_f =
-      2000000000000 * exp((0.9) * logT - (24531.3092413143) * invT);
+      2000000000000 * exp((0.9) * logT - (24531.4490385313) * invT);
     amrex::Real Corr = mixture + (-0.12) * sc[0] + sc[1] + (8) * sc[5] +
                        (0.5) * sc[6] + (0.5) * sc[7] + (8.9) * sc[9] +
                        (0.86) * sc[25] + (1.4) * sc[26];
     const amrex::Real redP =
-      Corr / k_f * 2.35302e+18 * exp(-2.2929 * logT - 24528.4912279858 * invT);
+      Corr / k_f * 2.35302e+18 * exp(-2.2929 * logT - 24528.6310091437 * invT);
     const amrex::Real F = redP / (1.0 + redP);
     const amrex::Real logPred = log10(redP);
     const amrex::Real logFcent =
@@ -15247,7 +16347,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
                        (-1) * sc[7] + (-1) * sc[8] + (2.25) * sc[25] +
                        (3) * sc[26] + sc[27];
     const amrex::Real redP =
-      Corr / k_f * 40662000 * exp(-1.4 * logT - -90.8492271943867 * invT);
+      Corr / k_f * 40662000 * exp(-1.4 * logT - -90.8497449192667 * invT);
     const amrex::Real F = redP / (1.0 + redP);
     const amrex::Real logPred = log10(redP);
     const amrex::Real logFcent =
@@ -15274,7 +16374,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
     const amrex::Real k_f = 4660000 * exp((0.44) * logT);
     amrex::Real Corr = mixture;
     const amrex::Real redP =
-      Corr / k_f * 191000000 * exp(-1.5568 * logT - 127.746582781186 * invT);
+      Corr / k_f * 191000000 * exp(-1.5568 * logT - 127.747310773997 * invT);
     const amrex::Real F = redP / (1.0 + redP);
     const amrex::Real logPred = log10(redP);
     const amrex::Real logFcent =
@@ -15329,7 +16429,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
                        (7.57) * sc[5] + (0.43) * sc[7] + (1.86) * sc[25] +
                        (1.14) * sc[26] + (1.86) * sc[27] + (3.29) * sc[39];
     const amrex::Real redP =
-      Corr / k_f * 1.134e+19 * exp(-4.115 * logT - 1126.19889807096 * invT);
+      Corr / k_f * 1.134e+19 * exp(-4.115 * logT - 1126.20531597024 * invT);
     const amrex::Real F = redP / (1.0 + redP);
     const amrex::Real logPred = log10(redP);
     const amrex::Real logFcent = log10(
@@ -15358,7 +16458,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
     amrex::Real Corr = mixture + sc[1] + (5) * sc[5] + (-0.3) * sc[8] + sc[25] +
                        (0.5) * sc[26] + sc[27] + (2) * sc[39];
     const amrex::Real redP = Corr / k_f * 104000000000000 *
-                             exp(-2.76 * logT - 805.146665287552 * invT);
+                             exp(-2.76 * logT - 805.151253598025 * invT);
     const amrex::Real F = redP / (1.0 + redP);
     const amrex::Real logPred = log10(redP);
     const amrex::Real logFcent = log10(
@@ -15411,10 +16511,10 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 76:  CH3O2H (+M) <=> CH3O + OH (+M)
     const amrex::Real k_f =
-      4.04972e+19 * exp((-1.153) * logT - (22267.5890701917) * invT);
+      4.04972e+19 * exp((-1.153) * logT - (22267.7159670871) * invT);
     amrex::Real Corr = mixture;
     const amrex::Real redP =
-      Corr / k_f * 3.80285e+36 * exp(-7.502 * logT - 23528.4487480321 * invT);
+      Corr / k_f * 3.80285e+36 * exp(-7.502 * logT - 23528.5828302216 * invT);
     const amrex::Real F = redP / (1.0 + redP);
     const amrex::Real logPred = log10(redP);
     const amrex::Real logFcent = log10(
@@ -15440,10 +16540,10 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 83:  CH3OH (+M) <=> CH3 + OH (+M)
     const amrex::Real k_f =
-      2.084e+18 * exp((-0.615) * logT - (46567.9721835682) * invT);
+      2.084e+18 * exp((-0.615) * logT - (46568.2375616959) * invT);
     amrex::Real Corr = mixture;
     const amrex::Real redP =
-      Corr / k_f * 1.5e+37 * exp(-6.995 * logT - 49311.3081588693 * invT);
+      Corr / k_f * 1.5e+37 * exp(-6.995 * logT - 49311.5891705178 * invT);
     const amrex::Real F = redP / (1.0 + redP);
     const amrex::Real logPred = log10(redP);
     const amrex::Real logFcent = log10(
@@ -15469,10 +16569,10 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 84:  CH3OH (+M) <=> CH2OH + H (+M)
     const amrex::Real k_f =
-      0.007896 * exp((5.038) * logT - (42505.4033971936) * invT);
+      0.007896 * exp((5.038) * logT - (42505.6456238536) * invT);
     amrex::Real Corr = mixture;
     const amrex::Real redP =
-      Corr / k_f * 3.39e+36 * exp(-7.244 * logT - 52953.4897426307 * invT);
+      Corr / k_f * 3.39e+36 * exp(-7.244 * logT - 52953.7915100751 * invT);
     const amrex::Real F = redP / (1.0 + redP);
     const amrex::Real logPred = log10(redP);
     const amrex::Real logFcent = log10(
@@ -15498,10 +16598,10 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 113:  H + HCO (+M) <=> CH2O (+M)
     const amrex::Real k_f =
-      1090000 * exp((0.48) * logT - (-130.836333109227) * invT);
+      1090000 * exp((0.48) * logT - (-130.837078709679) * invT);
     amrex::Real Corr = mixture;
     const amrex::Real redP =
-      Corr / k_f * 1350000000000 * exp(-2.57 * logT - 717.083748771726 * invT);
+      Corr / k_f * 1350000000000 * exp(-2.57 * logT - 717.087835235741 * invT);
     const amrex::Real F = redP / (1.0 + redP);
     const amrex::Real logPred = log10(redP);
     const amrex::Real logFcent = log10(
@@ -15526,10 +16626,10 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 114:  CO + H2 (+M) <=> CH2O (+M)
-    const amrex::Real k_f = 43 * exp((1.5) * logT - (40056.0465980557) * invT);
+    const amrex::Real k_f = 43 * exp((1.5) * logT - (40056.2748665018) * invT);
     amrex::Real Corr = mixture;
     const amrex::Real redP =
-      Corr / k_f * 5.07e+15 * exp(-3.42 * logT - 42445.3193272965 * invT);
+      Corr / k_f * 5.07e+15 * exp(-3.42 * logT - 42445.5612115539 * invT);
     const amrex::Real F = redP / (1.0 + redP);
     const amrex::Real logPred = log10(redP);
     const amrex::Real logFcent = log10(
@@ -15555,12 +16655,12 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 135:  CH2OH (+M) <=> CH2O + H (+M)
     const amrex::Real k_f =
-      56692000000 * exp((0.811) * logT - (19919.8317158798) * invT);
+      56692000000 * exp((0.811) * logT - (19919.9452335486) * invT);
     amrex::Real Corr = mixture + (-0.33) * sc[0] + sc[1] + (5) * sc[5] +
                        (-0.15) * sc[8] + sc[25] + (0.5) * sc[26] + sc[27] +
                        (1.5) * sc[33] + (2) * sc[39];
     const amrex::Real redP =
-      Corr / k_f * 2.6923e+15 * exp(-1.99 * logT - 12077.1999793133 * invT);
+      Corr / k_f * 2.6923e+15 * exp(-1.99 * logT - 12077.2688039704 * invT);
     const amrex::Real F = redP / (1.0 + redP);
     const amrex::Real logPred = log10(redP);
     const amrex::Real logFcent = log10(
@@ -15586,12 +16686,12 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 136:  CH3O (+M) <=> CH2O + H (+M)
     const amrex::Real k_f =
-      11300000000 * exp((1.21) * logT - (12119.9230742401) * invT);
+      11300000000 * exp((1.21) * logT - (12119.9921423644) * invT);
     amrex::Real Corr = mixture + (-0.33) * sc[0] + sc[1] + (5) * sc[5] +
                        (-0.15) * sc[8] + sc[25] + (0.5) * sc[26] + sc[27] +
                        (2) * sc[39];
     const amrex::Real redP =
-      Corr / k_f * 60220000000 * exp(-0.547 * logT - 9069.92686279769 * invT);
+      Corr / k_f * 60220000000 * exp(-0.547 * logT - 9069.97854982841 * invT);
     const amrex::Real F = redP / (1.0 + redP);
     const amrex::Real logPred = log10(redP);
     const amrex::Real logFcent = log10(
@@ -15617,12 +16717,12 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 137:  C2H5 + H (+M) <=> C2H6 (+M)
     const amrex::Real k_f =
-      521000000000 * exp((-0.99) * logT - (795.082331971457) * invT);
+      521000000000 * exp((-0.99) * logT - (795.08686292805) * invT);
     amrex::Real Corr = mixture + (-0.3) * sc[0] + sc[1] + (5) * sc[5] +
                        (-0.3) * sc[8] + sc[25] + (0.5) * sc[26] + sc[27] +
                        (2) * sc[39];
     const amrex::Real redP =
-      Corr / k_f * 1.99e+29 * exp(-7.08 * logT - 3364.00341090455 * invT);
+      Corr / k_f * 1.99e+29 * exp(-7.08 * logT - 3364.02258143925 * invT);
     const amrex::Real F = redP / (1.0 + redP);
     const amrex::Real logPred = log10(redP);
     const amrex::Real logFcent = log10(
@@ -15648,10 +16748,10 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 138:  2 CH3 (+M) <=> C2H6 (+M)
     const amrex::Real k_f =
-      235000000 * exp((-0.337) * logT - (-2.48639354574112) * invT);
+      235000000 * exp((-0.337) * logT - (-2.4864077150174) * invT);
     amrex::Real Corr = mixture + (4) * sc[5] + (2) * sc[25] + sc[26];
     const amrex::Real redP =
-      Corr / k_f * 8.054e+19 * exp(-3.75 * logT - 493.957479153913 * invT);
+      Corr / k_f * 8.054e+19 * exp(-3.75 * logT - 493.960294082388 * invT);
     const amrex::Real F = redP / (1.0 + redP);
     const amrex::Real logPred = log10(redP);
     const amrex::Real logFcent =
@@ -15675,12 +16775,12 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 150:  C2H4 + H (+M) <=> C2H5 (+M)
     const amrex::Real k_f =
-      956.9 * exp((1.463) * logT - (681.858582165395) * invT);
+      956.9 * exp((1.463) * logT - (681.862467890828) * invT);
     amrex::Real Corr = mixture + (-0.5) * sc[0] + sc[1] + (5) * sc[5] +
                        (-0.3) * sc[8] + sc[25] + (0.5) * sc[26] + sc[27] +
                        (2) * sc[39];
     const amrex::Real redP =
-      Corr / k_f * 1.419e+27 * exp(-6.642 * logT - 2903.05694502743 * invT);
+      Corr / k_f * 1.419e+27 * exp(-6.642 * logT - 2903.07348875438 * invT);
     const amrex::Real F = redP / (1.0 + redP);
     const amrex::Real logPred = log10(redP);
     const amrex::Real logFcent = log10(
@@ -15706,12 +16806,12 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 198:  C2H2 + H (+M) <=> C2H3 (+M)
     const amrex::Real k_f =
-      17100 * exp((1.266) * logT - (1363.21394766499) * invT);
+      17100 * exp((1.266) * logT - (1363.22171624816) * invT);
     amrex::Real Corr = mixture + (-0.3) * sc[0] + sc[1] + (5) * sc[5] +
                        (0.4) * sc[7] + (-0.3) * sc[8] + sc[25] +
                        (0.5) * sc[26] + sc[27] + (2) * sc[39];
     const amrex::Real redP =
-      Corr / k_f * 6.346e+19 * exp(-4.664 * logT - 1902.15899674184 * invT);
+      Corr / k_f * 6.346e+19 * exp(-4.664 * logT - 1902.16983662533 * invT);
     const amrex::Real F = redP / (1.0 + redP);
     const amrex::Real logPred = log10(redP);
     const amrex::Real logFcent = log10(
@@ -15736,10 +16836,10 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 226:  CH3CHO (+M) <=> CH3 + HCO (+M)
     const amrex::Real k_f =
-      2.72e+22 * exp((-1.74) * logT - (43455.2751755666) * invT);
+      2.72e+22 * exp((-1.74) * logT - (43455.5228152859) * invT);
     amrex::Real Corr = mixture;
     const amrex::Real redP =
-      Corr / k_f * 1.144e+53 * exp(-11.3 * logT - 48264.7684589952 * invT);
+      Corr / k_f * 1.144e+53 * exp(-11.3 * logT - 48265.0435067004 * invT);
     const amrex::Real F = redP / (1.0 + redP);
     const amrex::Real logPred = log10(redP);
     const amrex::Real logFcent = log10(
@@ -15765,12 +16865,12 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 245:  CH2 + CO (+M) <=> CH2CO (+M)
     const amrex::Real k_f =
-      810000 * exp((0.5) * logT - (2269.50716277929) * invT);
+      810000 * exp((0.5) * logT - (2269.52009607943) * invT);
     amrex::Real Corr = mixture + (-0.3) * sc[0] + sc[1] + (5) * sc[5] +
                        (-0.3) * sc[8] + sc[25] + (0.5) * sc[26] + sc[27] +
                        (2) * sc[39];
     const amrex::Real redP =
-      Corr / k_f * 2.69e+21 * exp(-5.11 * logT - 3570.32224388449 * invT);
+      Corr / k_f * 2.69e+21 * exp(-5.11 * logT - 3570.34259017374 * invT);
     const amrex::Real F = redP / (1.0 + redP);
     const amrex::Real logPred = log10(redP);
     const amrex::Real logFcent = log10(
@@ -15796,10 +16896,10 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 270:  C2H5O (+M) <=> CH2O + CH3 (+M)
     const amrex::Real k_f =
-      63000000000 * exp((0.93) * logT - (8603.9985519291) * invT);
+      63000000000 * exp((0.93) * logT - (8604.0475837619) * invT);
     amrex::Real Corr = mixture;
     const amrex::Real redP =
-      Corr / k_f * 4.7e+19 * exp(-3 * logT - 8319.17791908363 * invT);
+      Corr / k_f * 4.7e+19 * exp(-3 * logT - 8319.2253278016 * invT);
     const amrex::Real F = redP / (1.0 + redP);
     const amrex::Real logPred = log10(redP);
     const amrex::Real logFcent = log10(
@@ -15825,12 +16925,12 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 273:  C3H8 (+M) <=> C2H5 + CH3 (+M)
     const amrex::Real k_f =
-      1.29e+37 * exp((-5.84) * logT - (49003.2389160636) * invT);
+      1.29e+37 * exp((-5.84) * logT - (49003.5181721098) * invT);
     amrex::Real Corr = mixture + (-0.3) * sc[0] + (2) * sc[1] + (8) * sc[5] +
                        (0.5) * sc[7] + (1.9) * sc[25] + (1.2) * sc[26] +
                        (1.9) * sc[27] + (3.3) * sc[39];
     const amrex::Real redP =
-      Corr / k_f * 5.64e+68 * exp(-15.74 * logT - 49674.5299482471 * invT);
+      Corr / k_f * 5.64e+68 * exp(-15.74 * logT - 49674.8130297972 * invT);
     const amrex::Real F = redP / (1.0 + redP);
     const amrex::Real logPred = log10(redP);
     const amrex::Real logFcent = log10(
@@ -15859,7 +16959,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
     amrex::Real Corr = mixture + sc[1] + (5) * sc[5] + (-0.3) * sc[8] + sc[25] +
                        (0.5) * sc[26] + sc[27] + (2) * sc[39];
     const amrex::Real redP =
-      Corr / k_f * 3.01e+36 * exp(-9.32 * logT - 2935.56474163841 * invT);
+      Corr / k_f * 3.01e+36 * exp(-9.32 * logT - 2935.5814706184 * invT);
     const amrex::Real F = redP / (1.0 + redP);
     const amrex::Real logPred = log10(redP);
     const amrex::Real logFcent = log10(
@@ -15885,7 +16985,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 387:  2 NH2 (+M) <=> N2H4 (+M)
     const amrex::Real k_f =
-      562000000 * exp((-0.414) * logT - (33.0110132767896) * invT);
+      562000000 * exp((-0.414) * logT - (33.011201397519) * invT);
     amrex::Real Corr =
       mixture + (-0.31) * sc[6] + (-0.41) * sc[8] + (3.87) * sc[11];
     const amrex::Real redP = Corr / k_f * 4.13e+16 * exp(-3.41 * logT);
@@ -15912,10 +17012,10 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 399:  N2H3 (+M) <=> NH + NH2 (+M)
     const amrex::Real k_f =
-      14790000000000 * exp((-0.179) * logT - (44659.4726568373) * invT);
+      14790000000000 * exp((-0.179) * logT - (44659.7271589485) * invT);
     amrex::Real Corr = mixture + (2) * sc[1] + (2) * sc[11];
     const amrex::Real redP =
-      Corr / k_f * 3.344e+36 * exp(-6.531 * logT - 63511.4786078795 * invT);
+      Corr / k_f * 3.344e+36 * exp(-6.531 * logT - 63511.8405424127 * invT);
     const amrex::Real F = redP / (1.0 + redP);
     const amrex::Real logPred = log10(redP);
     const amrex::Real logFcent = log10(
@@ -15945,7 +17045,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
                        (5.2) * sc[13] + (0.8) * sc[18] + (3.4) * sc[21] +
                        (5) * sc[25];
     const amrex::Real redP =
-      Corr / k_f * 9440000000000 * exp(-2.87 * logT - 780.48904866312 * invT);
+      Corr / k_f * 9440000000000 * exp(-2.87 * logT - 780.493496456586 * invT);
     const amrex::Real F = redP / (1.0 + redP);
     const amrex::Real logPred = log10(redP);
     const amrex::Real logFcent = log10(
@@ -15969,11 +17069,11 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 493:  CH3NO2 (+M) <=> CH3 + NO2 (+M)
-    const amrex::Real k_f = 2.14e+16 * exp(-(29941.3916153808) * invT);
+    const amrex::Real k_f = 2.14e+16 * exp(-(29941.5622431766) * invT);
     amrex::Real Corr = mixture + sc[1] + (11) * sc[5] + (-0.1) * sc[6] +
                        (-0.3) * sc[8] + (2.6) * sc[25] + (0.75) * sc[26];
     const amrex::Real redP =
-      Corr / k_f * 1.992e+55 * exp(-12.662 * logT - 35673.0294388966 * invT);
+      Corr / k_f * 1.992e+55 * exp(-12.662 * logT - 35673.2327297275 * invT);
     const amrex::Real F = redP / (1.0 + redP);
     const amrex::Real logPred = log10(redP);
     const amrex::Real logFcent = log10(
@@ -15997,11 +17097,11 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 30:  CO + O (+M) <=> CO2 (+M)
-    const amrex::Real k_f = 13620 * exp(-(1199.66853127845) * invT);
+    const amrex::Real k_f = 13620 * exp(-(1199.67536786106) * invT);
     amrex::Real Corr = mixture + (-0.3) * sc[0] + sc[1] + (11) * sc[5] +
                        (-0.3) * sc[8] + (2.6) * sc[25] + (0.75) * sc[26];
     const amrex::Real redP =
-      Corr / k_f * 1173000000000 * exp(-2.79 * logT - 2108.98104638758 * invT);
+      Corr / k_f * 1173000000000 * exp(-2.79 * logT - 2108.99306489333 * invT);
     Corr = redP / (1.0 + redP);
     const amrex::Real qf = Corr * k_f * (sc[3] * sc[26]);
     const amrex::Real qr = Corr * k_f *
@@ -16016,11 +17116,11 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 438:  N2O (+M) <=> N2 + O (+M)
-    const amrex::Real k_f = 169000000000 * exp(-(29011.9504336395) * invT);
+    const amrex::Real k_f = 169000000000 * exp(-(29012.1157648043) * invT);
     amrex::Real Corr = mixture + (11) * sc[5] + (0.4) * sc[6] + (0.7) * sc[7] +
                        (2) * sc[18] + (2.5) * sc[21];
     const amrex::Real redP =
-      Corr / k_f * 1040000000 * exp(-30097.3887817803 * invT);
+      Corr / k_f * 1040000000 * exp(-30097.5602985612 * invT);
     Corr = redP / (1.0 + redP);
     const amrex::Real qf = Corr * k_f * (sc[21]);
     const amrex::Real qr = Corr * k_f *
@@ -16036,7 +17136,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 0:  H2 + M <=> 2 H + M
     const amrex::Real k_f =
-      45770000000000 * exp((-1.4) * logT - (52535.8199100127) * invT);
+      45770000000000 * exp((-1.4) * logT - (52536.1192972712) * invT);
     const amrex::Real Corr = mixture + (-0.17) * sc[0] + (1.5) * sc[1] +
                              (11) * sc[5] + (-1) * sc[6] + (2.8) * sc[25] +
                              (0.9) * sc[26] + sc[27] + (2) * sc[39];
@@ -16053,7 +17153,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 4:  2 H + O2 <=> H2 + O2
     const amrex::Real k_f =
-      88000000000 * exp((-1.835) * logT - (402.573332643776) * invT);
+      88000000000 * exp((-1.835) * logT - (402.575626799013) * invT);
     const amrex::Real qf = k_f * ((sc[2] * sc[2]) * sc[6]);
     const amrex::Real qr = k_f *
                            (kc_fast ? (inv_ge[1] * ge[2] * ge[2])
@@ -16067,7 +17167,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 6:  H + O + O2 <=> OH + O2
     const amrex::Real k_f =
-      73500000000 * exp((-1.835) * logT - (402.573332643776) * invT);
+      73500000000 * exp((-1.835) * logT - (402.575626799013) * invT);
     const amrex::Real qf = k_f * (sc[2] * sc[3] * sc[6]);
     const amrex::Real qr = k_f *
                            (kc_fast ? (inv_ge[4] * ge[2] * ge[3])
@@ -16082,7 +17182,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 7:  H + OH + O2 <=> H2O + O2
     const amrex::Real k_f =
-      25600000000 * exp((-1.835) * logT - (402.573332643776) * invT);
+      25600000000 * exp((-1.835) * logT - (402.575626799013) * invT);
     const amrex::Real qf = k_f * (sc[2] * sc[4] * sc[6]);
     const amrex::Real qr = k_f *
                            (kc_fast ? (ge[4] * ge[2] * inv_ge[5])
@@ -16129,8 +17229,27 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 29:  H + O2 + AR <=> HO2 + AR
-    const amrex::Real k_f =
-      6885210 * exp((-1.1925) * logT - (30.869172182125) * invT);
+    amrex::Real k_f;
+    {
+      const amrex::Real logp[11] = {
+        6.92091826550842, 9.22350335850246, 11.5260884514965, 13.1355263639306,
+        13.8286735444906, 14.5218207250505, 14.9272858331587, 15.2149679056104,
+        15.4381114569247, 16.1312586374846, 17.2298709261527};
+      const int off[12] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11};
+      const amrex::Real a[11] = {6937020,   6779140,   6885210,   8114740,
+                                 9852410,   13745100,  266805000, 388385000,
+                                 511621000, 871701000, 290584000};
+      const amrex::Real b[11] = {-1.1912, -1.1893, -1.1925, -1.2141,
+                                 -1.2389, -1.2808, -1.6788, -1.7252,
+                                 -1.7589, -1.8195, -1.6631};
+      const amrex::Real ea[11] = {
+        5.74062779424722, 11.8283764227019, 30.8693480970882, 74.6873399423533,
+        115.233750634483, 180.641219159585, 307.208480127528, 375.540157361791,
+        431.303926746924, 599.832651735194, 751.553341085072};
+      amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+      k_f = plog_rate(
+        logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+    }
     const amrex::Real qf = k_f * (sc[2] * sc[6] * sc[8]);
     const amrex::Real qr = k_f *
                            (kc_fast ? (ge[6] * inv_ge[10] * ge[2])
@@ -16145,7 +17264,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 124:  CH2O + H => CO + H2 + H
     const amrex::Real k_f =
-      19.4 * exp((2.192) * logT - (5907.91462154715) * invT);
+      19.4 * exp((2.192) * logT - (5907.94828913556) * invT);
     const amrex::Real qf = k_f * (sc[2] * sc[33]);
     const amrex::Real qr = 0.0;
     const amrex::Real qdot = qf - qr;
@@ -16157,7 +17276,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 125:  HCO + M <=> CO + H + M
     const amrex::Real k_f =
-      475000 * exp((0.66) * logT - (7482.83182051618) * invT);
+      475000 * exp((0.66) * logT - (7482.87446312665) * invT);
     const amrex::Real Corr = mixture + sc[1] + (5) * sc[5] + sc[25] +
                              (0.5) * sc[26] + sc[27] + (2) * sc[39];
     const amrex::Real qf = Corr * k_f * (sc[32]);
@@ -16173,7 +17292,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 334:  NH3 + M <=> H + NH2 + M
-    const amrex::Real k_f = 28600000000 * exp(-(47035.6617527671) * invT);
+    const amrex::Real k_f = 28600000000 * exp(-(47035.9297961296) * invT);
     const amrex::Real Corr = mixture;
     const amrex::Real qf = Corr * k_f * (sc[11]);
     const amrex::Real qr = Corr * k_f *
@@ -16188,7 +17307,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 341:  NH2 + M <=> H + NH + M
-    const amrex::Real k_f = 1200000000 * exp(-(38245.8756078229) * invT);
+    const amrex::Real k_f = 1200000000 * exp(-(38246.0935606) * invT);
     const amrex::Real Corr = mixture;
     const amrex::Real qf = Corr * k_f * (sc[12]);
     const amrex::Real qr = Corr * k_f *
@@ -16203,7 +17322,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 365:  NH + M <=> H + N + M
-    const amrex::Real k_f = 180000000 * exp(-(37620.4779355608) * invT);
+    const amrex::Real k_f = 180000000 * exp(-(37620.6923243677) * invT);
     const amrex::Real Corr = mixture;
     const amrex::Real qf = Corr * k_f * (sc[15]);
     const amrex::Real qr = Corr * k_f *
@@ -16219,7 +17338,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 382:  N2 + M <=> 2 N + M
     const amrex::Real k_f =
-      1890000000000 * exp((-0.85) * logT - (113198.588972772) * invT);
+      1890000000000 * exp((-0.85) * logT - (113199.234060547) * invT);
     const amrex::Real Corr = mixture + (15.25) * sc[5];
     const amrex::Real qf = Corr * k_f * (sc[7]);
     const amrex::Real qr = Corr * k_f *
@@ -16234,7 +17353,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 400:  N2H3 + M <=> H + N2H2 + M
     const amrex::Real k_f =
-      3.54e+38 * exp((-7.9298) * logT - (34249.5301346682) * invT);
+      3.54e+38 * exp((-7.9298) * logT - (34249.7253133662) * invT);
     const amrex::Real Corr = mixture;
     const amrex::Real qf = Corr * k_f * (sc[23]);
     const amrex::Real qr = Corr * k_f *
@@ -16250,7 +17369,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 411:  N2H2 + M <=> H + NNH + M
     const amrex::Real k_f =
-      1.41e+37 * exp((-7.6036) * logT - (37623.2456272228) * invT);
+      1.41e+37 * exp((-7.6036) * logT - (37623.460031802) * invT);
     const amrex::Real Corr = mixture + (6) * sc[5];
     const amrex::Real qf = Corr * k_f * (sc[22]);
     const amrex::Real qr = Corr * k_f *
@@ -16266,7 +17385,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 429:  N + O + M <=> NO + M
     const amrex::Real k_f =
-      760 * exp((-0.1) * logT - (-890.693498474354) * invT);
+      760 * exp((-0.1) * logT - (-890.698574292815) * invT);
     const amrex::Real Corr = mixture + (15.25) * sc[5];
     const amrex::Real qf = Corr * k_f * (sc[3] * sc[16]);
     const amrex::Real qr = Corr * k_f *
@@ -16282,7 +17401,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 456:  H2NO + M <=> H + HNO + M
     const amrex::Real k_f =
-      2.8e+18 * exp((-2.83) * logT - (32666.3098607134) * invT);
+      2.8e+18 * exp((-2.83) * logT - (32666.4960170724) * invT);
     const amrex::Real Corr = mixture + (9) * sc[5];
     const amrex::Real qf = Corr * k_f * (sc[19]);
     const amrex::Real qr = Corr * k_f *
@@ -16298,7 +17417,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 1:  H2 + O <=> H + OH
     const amrex::Real k_f =
-      124 * exp((1.686) * logT - (4042.33947640931) * invT);
+      124 * exp((1.686) * logT - (4042.36251259559) * invT);
     const amrex::Real qf = k_f * (sc[1] * sc[3]);
     const amrex::Real qr =
       k_f *
@@ -16315,7 +17434,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 2:  H2 + O <=> H + OH
     const amrex::Real k_f =
-      43800000000 * exp((-0.34) * logT - (17916.0229526454) * invT);
+      43800000000 * exp((-0.34) * logT - (17916.1250511566) * invT);
     const amrex::Real qf = k_f * (sc[1] * sc[3]);
     const amrex::Real qr =
       k_f *
@@ -16332,7 +17451,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 3:  H2 + OH <=> H + H2O
     const amrex::Real k_f =
-      220 * exp((1.51) * logT - (1726.03316371019) * invT);
+      220 * exp((1.51) * logT - (1726.04299990077) * invT);
     const amrex::Real qf = k_f * (sc[1] * sc[4]);
     const amrex::Real qr =
       k_f *
@@ -16349,7 +17468,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 5:  2 H + O2 <=> 2 OH
     const amrex::Real k_f =
-      40000000000 * exp((-1.835) * logT - (402.573332643776) * invT);
+      40000000000 * exp((-1.835) * logT - (402.575626799013) * invT);
     const amrex::Real qf = k_f * ((sc[2] * sc[2]) * sc[6]);
     const amrex::Real qr =
       k_f *
@@ -16364,7 +17483,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 9:  H + O2 <=> O + OH
-    const amrex::Real k_f = 104000000 * exp(-(7692.16995349094) * invT);
+    const amrex::Real k_f = 104000000 * exp(-(7692.21378906213) * invT);
     const amrex::Real qf = k_f * (sc[2] * sc[6]);
     const amrex::Real qr =
       k_f *
@@ -16381,7 +17500,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 11:  2 OH <=> H2O + O
     const amrex::Real k_f =
-      2.88 * exp((1.79) * logT - (-880.629165158259) * invT);
+      2.88 * exp((1.79) * logT - (-880.63418362284) * invT);
     const amrex::Real qf = k_f * ((sc[4] * sc[4]));
     const amrex::Real qr =
       k_f *
@@ -16396,7 +17515,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 14:  H + H2O2 <=> H2O + OH
-    const amrex::Real k_f = 24100000 * exp(-(1997.77016324474) * invT);
+    const amrex::Real k_f = 24100000 * exp(-(1997.7815479901) * invT);
     const amrex::Real qf = k_f * (sc[2] * sc[9]);
     const amrex::Real qr =
       k_f *
@@ -16412,7 +17531,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 15:  H + H2O2 <=> H2 + HO2
-    const amrex::Real k_f = 16500 * exp((1) * logT - (3019.29999482832) * invT);
+    const amrex::Real k_f = 16500 * exp((1) * logT - (3019.31720099259) * invT);
     const amrex::Real qf = k_f * (sc[2] * sc[9]);
     const amrex::Real qr =
       k_f *
@@ -16428,7 +17547,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 16:  H2O2 + O <=> HO2 + OH
-    const amrex::Real k_f = 9.55 * exp((2) * logT - (1997.77016324474) * invT);
+    const amrex::Real k_f = 9.55 * exp((2) * logT - (1997.7815479901) * invT);
     const amrex::Real qf = k_f * (sc[3] * sc[9]);
     const amrex::Real qr =
       k_f *
@@ -16444,7 +17563,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 17:  H2O2 + OH <=> H2O + HO2
-    const amrex::Real k_f = 1740000 * exp(-(160.022899725901) * invT);
+    const amrex::Real k_f = 1740000 * exp(-(160.023811652608) * invT);
     const amrex::Real qf = k_f * (sc[4] * sc[9]);
     const amrex::Real qr =
       k_f *
@@ -16460,7 +17579,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 18:  H2O2 + OH <=> H2O + HO2
-    const amrex::Real k_f = 75900000 * exp(-(3657.88194373451) * invT);
+    const amrex::Real k_f = 75900000 * exp(-(3657.90278900253) * invT);
     const amrex::Real qf = k_f * (sc[4] * sc[9]);
     const amrex::Real qr =
       k_f *
@@ -16477,7 +17596,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 19:  H + HO2 <=> H2 + O2
     const amrex::Real k_f =
-      2.8 * exp((2.09) * logT - (-730.167382082648) * invT);
+      2.8 * exp((2.09) * logT - (-730.171543106709) * invT);
     const amrex::Real qf = k_f * (sc[2] * sc[10]);
     const amrex::Real qr =
       k_f *
@@ -16493,7 +17612,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 20:  H + HO2 <=> 2 OH
-    const amrex::Real k_f = 70790000 * exp(-(148.448916412392) * invT);
+    const amrex::Real k_f = 70790000 * exp(-(148.449762382136) * invT);
     const amrex::Real qf = k_f * (sc[2] * sc[10]);
     const amrex::Real qr =
       k_f *
@@ -16525,7 +17644,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 22:  HO2 + OH <=> H2O + O2
     const amrex::Real k_f =
-      193000000000000 * exp((-2.49) * logT - (293.999304829749) * invT);
+      193000000000000 * exp((-2.49) * logT - (294.000980251319) * invT);
     const amrex::Real qf = k_f * (sc[4] * sc[10]);
     const amrex::Real qr =
       k_f *
@@ -16542,7 +17661,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 23:  HO2 + OH <=> H2O + O2
     const amrex::Real k_f =
-      1210 * exp((1.24) * logT - (-657.996047872935) * invT);
+      1210 * exp((1.24) * logT - (-657.999797612316) * invT);
     const amrex::Real qf = k_f * (sc[4] * sc[10]);
     const amrex::Real qr =
       k_f *
@@ -16559,7 +17678,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 24:  2 HO2 <=> H2O2 + O2
     const amrex::Real k_f =
-      1.93e-08 * exp((4.12) * logT - (-2495.95466239141) * invT);
+      1.93e-08 * exp((4.12) * logT - (-2495.96888615388) * invT);
     const amrex::Real qf = k_f * ((sc[10] * sc[10]));
     const amrex::Real qr =
       k_f *
@@ -16575,7 +17694,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 25:  2 HO2 <=> O2 + 2 OH
     const amrex::Real k_f =
-      641000000000 * exp((-1.54) * logT - (4297.47032597231) * invT);
+      641000000000 * exp((-1.54) * logT - (4297.49481607946) * invT);
     const amrex::Real qf = k_f * ((sc[10] * sc[10]));
     const amrex::Real qr =
       k_f *
@@ -16590,9 +17709,21 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 31:  CO + OH <=> CO2 + H
-    const amrex::Real k_f =
-      0.750086818110789 *
-      exp((1.74783886292387) * logT - (-366.128076728112) * invT);
+    amrex::Real k_f;
+    {
+      const amrex::Real logp[5] = {
+        7.19475493113815, 9.49734002413219, 11.7999251171262, 14.1031183901603,
+        16.4057034831544};
+      const int off[6] = {0, 1, 2, 3, 4, 5};
+      const amrex::Real a[5] = {0.21, 0.25, 0.87, 6.8, 23};
+      const amrex::Real b[5] = {1.9, 1.88, 1.73, 1.48, 1.35};
+      const amrex::Real ea[5] = {
+        -535.425583642687, -524.857973439213, -344.705380446655,
+        24.1545376079408, 490.135825627798};
+      amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+      k_f = plog_rate(
+        logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+    }
     const amrex::Real qf = k_f * (sc[4] * sc[26]);
     const amrex::Real qr =
       k_f *
@@ -16609,7 +17740,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 32:  CO + HO2 <=> CO2 + OH
     const amrex::Real k_f =
-      0.00835 * exp((2.55) * logT - (8333.26798572616) * invT);
+      0.00835 * exp((2.55) * logT - (8333.31547473956) * invT);
     const amrex::Real qf = k_f * (sc[10] * sc[26]);
     const amrex::Real qr =
       k_f *
@@ -16625,7 +17756,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 33:  CO + O2 <=> CO2 + O
-    const amrex::Real k_f = 1119000 * exp(-(24003.4349588851) * invT);
+    const amrex::Real k_f = 1119000 * exp(-(24003.5717478911) * invT);
     const amrex::Real qf = k_f * (sc[6] * sc[26]);
     const amrex::Real qr =
       k_f *
@@ -16642,7 +17773,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 35:  CH4 + H <=> CH3 + H2
     const amrex::Real k_f =
-      0.00408 * exp((3.16) * logT - (4406.16512578613) * invT);
+      0.00408 * exp((3.16) * logT - (4406.19023531519) * invT);
     const amrex::Real qf = k_f * (sc[2] * sc[27]);
     const amrex::Real qr =
       k_f *
@@ -16658,7 +17789,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 36:  CH4 + O <=> CH3 + OH
-    const amrex::Real k_f = 4.9 * exp((2.2) * logT - (3819.91771012363) * invT);
+    const amrex::Real k_f = 4.9 * exp((2.2) * logT - (3819.93947878913) * invT);
     const amrex::Real qf = k_f * (sc[3] * sc[27]);
     const amrex::Real qr =
       k_f *
@@ -16675,7 +17806,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 37:  CH4 + OH <=> CH3 + H2O
     const amrex::Real k_f =
-      5.65476 * exp((1.9369) * logT - (1336.6793328771) * invT);
+      5.65476 * exp((1.9369) * logT - (1336.68695024677) * invT);
     const amrex::Real qf = k_f * (sc[4] * sc[27]);
     const amrex::Real qr =
       k_f *
@@ -16692,7 +17823,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 38:  CH4 + HO2 <=> CH3 + H2O2
     const amrex::Real k_f =
-      1.12e-05 * exp((3.74) * logT - (10572.0789318914) * invT);
+      1.12e-05 * exp((3.74) * logT - (10572.1391792756) * invT);
     const amrex::Real qf = k_f * (sc[10] * sc[27]);
     const amrex::Real qr =
       k_f *
@@ -16709,7 +17840,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 39:  CH3O2 + CH4 <=> CH3 + CH3O2H
     const amrex::Real k_f =
-      4.45e-09 * exp((4.691) * logT - (9997.90871620817) * invT);
+      4.45e-09 * exp((4.691) * logT - (9997.96569155348) * invT);
     const amrex::Real qf = k_f * (sc[27] * sc[29]);
     const amrex::Real qr =
       k_f *
@@ -16726,7 +17857,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 40:  CH3 + HO2 <=> CH4 + O2
     const amrex::Real k_f =
-      0.00194633 * exp((2.83) * logT - (-1876.9981634516) * invT);
+      0.00194633 * exp((2.83) * logT - (-1877.0088599504) * invT);
     const amrex::Real qf = k_f * (sc[10] * sc[28]);
     const amrex::Real qr =
       k_f *
@@ -16742,7 +17873,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 41:  CH2 + CH4 <=> 2 CH3
-    const amrex::Real k_f = 2.46 * exp((2) * logT - (4161.60182620503) * invT);
+    const amrex::Real k_f = 2.46 * exp((2) * logT - (4161.62554203479) * invT);
     const amrex::Real qf = k_f * (sc[27] * sc[31]);
     const amrex::Real qr =
       k_f *
@@ -16758,7 +17889,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 43:  CH2 + O2 => CO2 + 2 H
     const amrex::Real k_f =
-      4620 * exp((0.993) * logT - (100.643333160944) * invT);
+      4620 * exp((0.993) * logT - (100.643906699753) * invT);
     const amrex::Real qf = k_f * (sc[6] * sc[31]);
     const amrex::Real qr = 0.0;
     const amrex::Real qdot = qf - qr;
@@ -16771,7 +17902,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 44:  CH2 + O2 <=> CH2O + O
     const amrex::Real k_f =
-      0.156 * exp((2.42) * logT - (807.15953195077) * invT);
+      0.156 * exp((2.42) * logT - (807.16413173202) * invT);
     const amrex::Real qf = k_f * (sc[6] * sc[31]);
     const amrex::Real qr =
       k_f *
@@ -16800,7 +17931,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 46:  CH2 + H2 <=> CH3 + H
     const amrex::Real k_f =
-      0.44 * exp((2.39) * logT - (3698.64249366469) * invT);
+      0.44 * exp((2.39) * logT - (3698.66357121593) * invT);
     const amrex::Real qf = k_f * (sc[1] * sc[31]);
     const amrex::Real qr =
       k_f *
@@ -16817,7 +17948,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 47:  CH2 + OH <=> CH2O + H
     const amrex::Real k_f =
-      28000000 * exp((0.1228) * logT - (-81.0178831945599) * invT);
+      28000000 * exp((0.1228) * logT - (-81.0183448933013) * invT);
     const amrex::Real qf = k_f * (sc[4] * sc[31]);
     const amrex::Real qr =
       k_f *
@@ -16834,7 +17965,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 48:  2 CH2 => C2H2 + 2 H
     const amrex::Real k_f =
-      70000000 * exp((0.0022) * logT - (4.02573332643776) * invT);
+      70000000 * exp((0.0022) * logT - (4.02575626799013) * invT);
     const amrex::Real qf = k_f * ((sc[31] * sc[31]));
     const amrex::Real qr = 0.0;
     const amrex::Real qdot = qf - qr;
@@ -16846,7 +17977,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 49:  2 CH2 <=> C2H2 + H2
     const amrex::Real k_f =
-      18000000 * exp((0.0022) * logT - (4.02573332643776) * invT);
+      18000000 * exp((0.0022) * logT - (4.02575626799013) * invT);
     const amrex::Real qf = k_f * ((sc[31] * sc[31]));
     const amrex::Real qr =
       k_f *
@@ -16862,7 +17993,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 50:  CH2 + CH3 <=> C2H4 + H
     const amrex::Real k_f =
-      1200000000 * exp((-0.3432) * logT - (76.9921498681221) * invT);
+      1200000000 * exp((-0.3432) * logT - (76.9925886253112) * invT);
     const amrex::Real qf = k_f * (sc[28] * sc[31]);
     const amrex::Real qr =
       k_f *
@@ -16878,7 +18009,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 52:  CH3 + O2 <=> CH3O + O
-    const amrex::Real k_f = 7546000 * exp(-(14251.0959755897) * invT);
+    const amrex::Real k_f = 7546000 * exp(-(14251.177188685) * invT);
     const amrex::Real qf = k_f * (sc[6] * sc[28]);
     const amrex::Real qr =
       k_f *
@@ -16895,7 +18026,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 53:  CH3 + O2 <=> CH2O + OH
     const amrex::Real k_f =
-      6.969e-05 * exp((2.858) * logT - (4916.95017024455) * invT);
+      6.969e-05 * exp((2.858) * logT - (4916.97819059778) * invT);
     const amrex::Real qf = k_f * (sc[6] * sc[28]);
     const amrex::Real qr =
       k_f *
@@ -16911,8 +18042,22 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 54:  CH3O2 <=> CH2O + OH
-    const amrex::Real k_f =
-      4.45e+24 * exp((-6.39) * logT - (16772.2114712713) * invT);
+    amrex::Real k_f;
+    {
+      const amrex::Real logp[5] = {
+        6.92091826550842, 9.22350335850246, 11.5260884514965, 13.8286735444906,
+        16.1312586374846};
+      const int off[6] = {0, 1, 2, 3, 4, 5};
+      const amrex::Real a[5] = {
+        6.33e+27, 5.07e+26, 4.45e+24, 8.79e+20, 4.31e+19};
+      const amrex::Real b[5] = {-7.76, -7.27, -6.39, -4.86, -3.86};
+      const amrex::Real ea[5] = {
+        16460.3109407446, 16591.1480194543, 16772.3070515139, 16993.7236462533,
+        18251.7724800002};
+      amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+      k_f = plog_rate(
+        logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+    }
     const amrex::Real qf = k_f * (sc[29]);
     const amrex::Real qr = k_f *
                            (kc_fast ? (inv_ge[4] * ge[29] * inv_ge[33])
@@ -16927,7 +18072,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 55:  CH3O2 <=> CH2O2H
     const amrex::Real k_f =
-      227231 * exp((2.3807) * logT - (20938.6944991346) * invT);
+      227231 * exp((2.3807) * logT - (20938.8138230236) * invT);
     const amrex::Real qf = k_f * (sc[29]);
     const amrex::Real qr =
       k_f * (kc_fast ? (ge[29] * inv_ge[36]) : exp(-(g_RT[29] - g_RT[36]))) *
@@ -16940,7 +18085,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 56:  CH3 + O <=> CH2O + H
     const amrex::Real k_f =
-      55400000 * exp((0.05) * logT - (-68.4374665494419) * invT);
+      55400000 * exp((0.05) * logT - (-68.4378565558322) * invT);
     const amrex::Real qf = k_f * (sc[3] * sc[28]);
     const amrex::Real qr =
       k_f *
@@ -16957,7 +18102,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 57:  CH3 + OH <=> CH2 + H2O
     const amrex::Real k_f =
-      0.04293 * exp((2.568) * logT - (2011.75958655411) * invT);
+      0.04293 * exp((2.568) * logT - (2011.77105102137) * invT);
     const amrex::Real qf = k_f * (sc[4] * sc[28]);
     const amrex::Real qr =
       k_f *
@@ -16973,8 +18118,21 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 58:  CH3 + OH <=> CH2O + H2
-    const amrex::Real k_f =
-      16.5 * exp((0.973) * logT - (-1011.46549826749) * invT);
+    amrex::Real k_f;
+    {
+      const amrex::Real logp[5] = {
+        6.92091826550842, 9.22350335850246, 11.5260884514965, 13.8286735444906,
+        16.1312586374846};
+      const int off[6] = {0, 1, 2, 3, 4, 5};
+      const amrex::Real a[5] = {0.3502, 0.8854, 16.5, 5374, 9494000000000};
+      const amrex::Real b[5] = {1.441, 1.327, 0.973, 0.287, -2.199};
+      const amrex::Real ea[5] = {
+        -1632.44416667, -1497.07811215883, -1011.47126233252, 140.901469379654,
+        4915.95162274944};
+      amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+      k_f = plog_rate(
+        logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+    }
     const amrex::Real qf = k_f * (sc[4] * sc[28]);
     const amrex::Real qr =
       k_f *
@@ -16990,8 +18148,21 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 59:  CH3 + OH <=> CH2OH + H
-    const amrex::Real k_f =
-      30459 * exp((0.833) * logT - (1796.48349692285) * invT);
+    amrex::Real k_f;
+    {
+      const amrex::Real logp[5] = {
+        6.92091826550842, 9.22350335850246, 11.5260884514965, 13.8286735444906,
+        16.1312586374846};
+      const int off[6] = {0, 1, 2, 3, 4, 5};
+      const amrex::Real a[5] = {10536.5, 11745.5, 30459, 9912500, 233350000};
+      const amrex::Real b[5] = {0.965, 0.95, 0.833, 0.134, -0.186};
+      const amrex::Real ea[5] = {
+        1615.33470253104, 1635.46348387099, 1796.49373459059, 2838.15816893304,
+        4327.68798808939};
+      amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+      k_f = plog_rate(
+        logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+    }
     const amrex::Real qf = k_f * (sc[4] * sc[28]);
     const amrex::Real qr =
       k_f *
@@ -17007,8 +18178,21 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 60:  CH3 + OH <=> CH3O + H
-    const amrex::Real k_f =
-      1230 * exp((1.011) * logT - (6013.4391563664) * invT);
+    amrex::Real k_f;
+    {
+      const amrex::Real logp[5] = {
+        6.92091826550842, 9.22350335850246, 11.5260884514965, 13.8286735444906,
+        16.1312586374846};
+      const int off[6] = {0, 1, 2, 3, 4, 5};
+      const amrex::Real a[5] = {1186, 1188, 1230, 1798, 52420};
+      const amrex::Real b[5] = {1.016, 1.016, 1.011, 0.965, 0.551};
+      const amrex::Real ea[5] = {
+        6008.44122997526, 6008.44122997526, 6013.47342531025, 6068.82757399512,
+        6577.07930282887};
+      amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+      k_f = plog_rate(
+        logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+    }
     const amrex::Real qf = k_f * (sc[4] * sc[28]);
     const amrex::Real qr =
       k_f *
@@ -17025,7 +18209,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 61:  CH3 + HO2 <=> CH3O + OH
     const amrex::Real k_f =
-      1000000 * exp((0.269) * logT - (-345.961457740745) * invT);
+      1000000 * exp((0.269) * logT - (-345.963429280401) * invT);
     const amrex::Real qf = k_f * (sc[10] * sc[28]);
     const amrex::Real qr =
       k_f *
@@ -17073,7 +18257,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 64:  CH3O2 + HO2 <=> CH3O2H + O2
-    const amrex::Real k_f = 166000 * exp(-(-880.629165158259) * invT);
+    const amrex::Real k_f = 166000 * exp(-(-880.63418362284) * invT);
     const amrex::Real qf = k_f * (sc[10] * sc[29]);
     const amrex::Real qr =
       k_f *
@@ -17105,8 +18289,21 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 66:  CH3O2 + OH <=> CH3OH + O2
-    const amrex::Real k_f =
-      222 * exp((1.04) * logT - (1787.92881360417) * invT);
+    amrex::Real k_f;
+    {
+      const amrex::Real logp[5] = {
+        6.92091826550842, 9.22350335850246, 11.5260884514965, 13.8286735444906,
+        16.1312586374846};
+      const int off[6] = {0, 1, 2, 3, 4, 5};
+      const amrex::Real a[5] = {271, 259, 222, 857, 310000};
+      const amrex::Real b[5] = {1.01, 1.02, 1.04, 0.87, 0.17};
+      const amrex::Real ea[5] = {
+        1748.68787890821, 1756.73939144419, 1787.93900252111, 1570.04494451615,
+        497.180899096781};
+      amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+      k_f = plog_rate(
+        logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+    }
     const amrex::Real qf = k_f * (sc[4] * sc[29]);
     const amrex::Real qr =
       k_f *
@@ -17123,7 +18320,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 67:  CH3 + CH3O2 <=> CH2O + CH3OH
     const amrex::Real k_f =
-      4.39 * exp((1.55) * logT - (-950.827890038018) * invT);
+      4.39 * exp((1.55) * logT - (-950.833308545918) * invT);
     const amrex::Real qf = k_f * (sc[28] * sc[29]);
     const amrex::Real qr =
       k_f *
@@ -17139,7 +18336,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 68:  CH3O2 + HO2 => CH2O + H2O + O2
-    const amrex::Real k_f = 24700 * exp(-(-790.05016531341) * invT);
+    const amrex::Real k_f = 24700 * exp(-(-790.054667593062) * invT);
     const amrex::Real qf = k_f * (sc[10] * sc[29]);
     const amrex::Real qr = 0.0;
     const amrex::Real qdot = qf - qr;
@@ -17153,7 +18350,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 69:  CH3O2H + HO2 <=> CH3O2 + H2O2
     const amrex::Real k_f =
-      0.041 * exp((2.5) * logT - (5135.82929120297) * invT);
+      0.041 * exp((2.5) * logT - (5135.8585588884) * invT);
     const amrex::Real qf = k_f * (sc[10] * sc[30]);
     const amrex::Real qr =
       k_f *
@@ -17170,7 +18367,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 70:  CH3 + CH3O2 <=> 2 CH3O
     const amrex::Real k_f =
-      543957 * exp((0.353) * logT - (-734.696332074891) * invT);
+      543957 * exp((0.353) * logT - (-734.700518908198) * invT);
     const amrex::Real qf = k_f * (sc[28] * sc[29]);
     const amrex::Real qr =
       k_f *
@@ -17186,7 +18383,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 71:  2 CH3O2 => CH2O + CH3OH + O2
     const amrex::Real k_f =
-      311000000 * exp((-1.61) * logT - (-528.88071576076) * invT);
+      311000000 * exp((-1.61) * logT - (-528.883729707203) * invT);
     const amrex::Real qf = k_f * ((sc[29] * sc[29]));
     const amrex::Real qr = 0.0;
     const amrex::Real qdot = qf - qr;
@@ -17199,7 +18396,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 72:  2 CH3O2 => 2 CH3O + O2
     const amrex::Real k_f =
-      14000000000 * exp((-1.61) * logT - (935.982998396779) * invT);
+      14000000000 * exp((-1.61) * logT - (935.988332307704) * invT);
     const amrex::Real qf = k_f * ((sc[29] * sc[29]));
     const amrex::Real qr = 0.0;
     const amrex::Real qdot = qf - qr;
@@ -17211,7 +18408,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 73:  CH3O2H + H <=> CH2O + H2 + OH
     const amrex::Real k_f =
-      0.0629 * exp((3.01) * logT - (3526.03917729367) * invT);
+      0.0629 * exp((3.01) * logT - (3526.05927122585) * invT);
     const amrex::Real qf = k_f * (sc[2] * sc[30]);
     const amrex::Real qr =
       k_f *
@@ -17229,7 +18426,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 74:  CH3O2H + H <=> CH3O2 + H2
     const amrex::Real k_f =
-      5.51e-05 * exp((3.56) * logT - (1315.91158107934) * invT);
+      5.51e-05 * exp((3.56) * logT - (1315.91908009927) * invT);
     const amrex::Real qf = k_f * (sc[2] * sc[30]);
     const amrex::Real qr =
       k_f *
@@ -17246,7 +18443,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 75:  CH3O2H + H <=> CH3O + H2O
     const amrex::Real k_f =
-      8.413e-06 * exp((3.83) * logT - (1056.75499818991) * invT);
+      8.413e-06 * exp((3.83) * logT - (1056.76102034741) * invT);
     const amrex::Real qf = k_f * (sc[2] * sc[30]);
     const amrex::Real qr =
       k_f *
@@ -17262,8 +18459,20 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 77:  CH2O2H <=> CH2O + OH
-    const amrex::Real k_f =
-      2400000000000 * exp((-0.925) * logT - (788.540515315996) * invT);
+    amrex::Real k_f;
+    {
+      const amrex::Real logp[4] = {
+        8.30721262662831, 11.5260884514965, 13.8286735444906, 16.1312586374846};
+      const int off[5] = {0, 1, 2, 3, 4};
+      const amrex::Real a[4] = {
+        96000000000, 2400000000000, 25000000000000, 700000000000000};
+      const amrex::Real b[4] = {-0.925, -0.925, -0.927, -1.064};
+      const amrex::Real ea[4] = {
+        788.545008992566, 788.545008992566, 794.583643394551, 877.614866421848};
+      amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+      k_f = plog_rate(
+        logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+    }
     const amrex::Real qf = k_f * (sc[36]);
     const amrex::Real qr = k_f *
                            (kc_fast ? (inv_ge[4] * ge[36] * inv_ge[33])
@@ -17278,7 +18487,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 78:  CH3O + OH <=> CH2O + H2O
     const amrex::Real k_f =
-      0.00036192 * exp((2.4976) * logT - (950.802729204727) * invT);
+      0.00036192 * exp((2.4976) * logT - (950.808147569243) * invT);
     const amrex::Real qf = k_f * (sc[4] * sc[35]);
     const amrex::Real qr =
       k_f *
@@ -17294,7 +18503,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 79:  CH3O2H + O <=> CH2O2H + OH
-    const amrex::Real k_f = 16000000 * exp(-(2390.27916257242) * invT);
+    const amrex::Real k_f = 16000000 * exp(-(2390.29278411914) * invT);
     const amrex::Real qf = k_f * (sc[3] * sc[30]);
     const amrex::Real qr =
       k_f *
@@ -17310,7 +18519,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 80:  CH3O2H + O <=> CH3O2 + OH
-    const amrex::Real k_f = 8700000 * exp(-(2390.27916257242) * invT);
+    const amrex::Real k_f = 8700000 * exp(-(2390.29278411914) * invT);
     const amrex::Real qf = k_f * (sc[3] * sc[30]);
     const amrex::Real qr =
       k_f *
@@ -17326,7 +18535,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 81:  CH3O2H + OH <=> CH3O2 + H2O
-    const amrex::Real k_f = 1100000 * exp(-(-219.905682956663) * invT);
+    const amrex::Real k_f = 1100000 * exp(-(-219.906936138961) * invT);
     const amrex::Real qf = k_f * (sc[4] * sc[30]);
     const amrex::Real qr =
       k_f *
@@ -17342,7 +18551,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 82:  CH3O2H + OH <=> CH2O2H + H2O
-    const amrex::Real k_f = 720000 * exp(-(-129.829899777618) * invT);
+    const amrex::Real k_f = 720000 * exp(-(-129.830639642682) * invT);
     const amrex::Real qf = k_f * (sc[4] * sc[30]);
     const amrex::Real qr =
       k_f *
@@ -17359,7 +18568,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 85:  CH3OH + H <=> CH2OH + H2
     const amrex::Real k_f =
-      0.00135 * exp((3.2) * logT - (1755.21973032686) * invT);
+      0.00135 * exp((3.2) * logT - (1755.2297328437) * invT);
     const amrex::Real qf = k_f * (sc[2] * sc[37]);
     const amrex::Real qr =
       k_f *
@@ -17376,7 +18585,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 86:  CH3OH + H <=> CH3O + H2
     const amrex::Real k_f =
-      0.041 * exp((2.658) * logT - (4640.16087538532) * invT);
+      0.041 * exp((2.658) * logT - (4640.18731839212) * invT);
     const amrex::Real qf = k_f * (sc[2] * sc[37]);
     const amrex::Real qr =
       k_f *
@@ -17392,7 +18601,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 87:  CH3OH + O <=> CH3O + OH
-    const amrex::Real k_f = 1700000 * exp(-(1149.85008136378) * invT);
+    const amrex::Real k_f = 1700000 * exp(-(1149.85663404468) * invT);
     const amrex::Real qf = k_f * (sc[3] * sc[37]);
     const amrex::Real qr =
       k_f *
@@ -17409,7 +18618,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 88:  CH3OH + O <=> CH2OH + OH
     const amrex::Real k_f =
-      0.388 * exp((2.5) * logT - (1549.90733067854) * invT);
+      0.388 * exp((2.5) * logT - (1549.9161631762) * invT);
     const amrex::Real qf = k_f * (sc[3] * sc[37]);
     const amrex::Real qr =
       k_f *
@@ -17426,7 +18635,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 89:  CH3OH + OH <=> CH3O + H2O
     const amrex::Real k_f =
-      0.00015 * exp((3.03) * logT - (-383.954316009001) * invT);
+      0.00015 * exp((3.03) * logT - (-383.956504059558) * invT);
     const amrex::Real qf = k_f * (sc[4] * sc[37]);
     const amrex::Real qr =
       k_f *
@@ -17443,7 +18652,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 90:  CH3OH + OH <=> CH2OH + H2O
     const amrex::Real k_f =
-      0.0308 * exp((2.65) * logT - (-405.944884304667) * invT);
+      0.0308 * exp((2.65) * logT - (-405.947197673454) * invT);
     const amrex::Real qf = k_f * (sc[4] * sc[37]);
     const amrex::Real qr =
       k_f *
@@ -17476,7 +18685,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 92:  CH3OH + O2 <=> CH2OH + HO2
     const amrex::Real k_f =
-      0.358 * exp((2.27) * logT - (21519.8091048059) * invT);
+      0.358 * exp((2.27) * logT - (21519.931740308) * invT);
     const amrex::Real qf = k_f * (sc[6] * sc[37]);
     const amrex::Real qr =
       k_f *
@@ -17492,7 +18701,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 93:  CH3OH + HO2 <=> CH3O + H2O2
-    const amrex::Real k_f = 1220000 * exp(-(10099.9107343668) * invT);
+    const amrex::Real k_f = 1220000 * exp(-(10099.9682909937) * invT);
     const amrex::Real qf = k_f * (sc[10] * sc[37]);
     const amrex::Real qr =
       k_f *
@@ -17508,7 +18717,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 94:  CH3OH + HO2 <=> CH2OH + H2O2
-    const amrex::Real k_f = 26100000 * exp(-(9451.5160604774) * invT);
+    const amrex::Real k_f = 26100000 * exp(-(9451.56992208052) * invT);
     const amrex::Real qf = k_f * (sc[10] * sc[37]);
     const amrex::Real qr =
       k_f *
@@ -17525,7 +18734,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 95:  CH3 + CH3OH <=> CH3O + CH4
     const amrex::Real k_f =
-      0.00322 * exp((2.425) * logT - (4317.34738427159) * invT);
+      0.00322 * exp((2.425) * logT - (4317.37198765266) * invT);
     const amrex::Real qf = k_f * (sc[28] * sc[37]);
     const amrex::Real qr =
       k_f *
@@ -17542,7 +18751,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 96:  CH3OH + HCO <=> CH2O + CH2OH
     const amrex::Real k_f =
-      0.00963 * exp((2.9) * logT - (6597.17048869988) * invT);
+      0.00963 * exp((2.9) * logT - (6597.20808416882) * invT);
     const amrex::Real qf = k_f * (sc[32] * sc[37]);
     const amrex::Real qr =
       k_f *
@@ -17558,7 +18767,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 97:  CH3O + CH3OH <=> CH2OH + CH3OH
-    const amrex::Real k_f = 300000 * exp(-(2050.10469648843) * invT);
+    const amrex::Real k_f = 300000 * exp(-(2050.11637947397) * invT);
     const amrex::Real qf = k_f * (sc[35] * sc[37]);
     const amrex::Real qr =
       k_f *
@@ -17575,7 +18784,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 98:  CH3O2 + CH3OH <=> CH3O + CH3O2H
     const amrex::Real k_f =
-      7.94e-10 * exp((4.71) * logT - (6843.74665494419) * invT);
+      7.94e-10 * exp((4.71) * logT - (6843.78565558321) * invT);
     const amrex::Real qf = k_f * (sc[29] * sc[37]);
     const amrex::Real qr =
       k_f *
@@ -17591,7 +18800,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 99:  CH2OH + O2 <=> CH2O + HO2
-    const amrex::Real k_f = 72000000 * exp(-(1880.01746344643) * invT);
+    const amrex::Real k_f = 72000000 * exp(-(1880.02817715139) * invT);
     const amrex::Real qf = k_f * (sc[6] * sc[44]);
     const amrex::Real qr =
       k_f *
@@ -17623,7 +18832,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 101:  CH2OH + H <=> CH2O + H2
-    const amrex::Real k_f = 4 * exp((1.86) * logT - (73.9728498732938) * invT);
+    const amrex::Real k_f = 4 * exp((1.86) * logT - (73.9732714243186) * invT);
     const amrex::Real qf = k_f * (sc[2] * sc[44]);
     const amrex::Real qr =
       k_f *
@@ -17656,7 +18865,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 103:  CH2OH + CH3O2 <=> CH2O + CH3O2H
     const amrex::Real k_f =
-      6.18752e-07 * exp((2.69) * logT - (-1725.02673037858) * invT);
+      6.18752e-07 * exp((2.69) * logT - (-1725.03656083377) * invT);
     const amrex::Real qf = k_f * (sc[29] * sc[44]);
     const amrex::Real qr =
       k_f *
@@ -17736,7 +18945,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 108:  CH3O + O2 <=> CH2O + HO2
     const amrex::Real k_f =
-      61770 * exp((0.009) * logT - (1302.82794776842) * invT);
+      61770 * exp((0.009) * logT - (1302.8353722283) * invT);
     const amrex::Real qf = k_f * (sc[6] * sc[35]);
     const amrex::Real qr =
       k_f *
@@ -17801,7 +19010,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 112:  2 CH3O <=> CH2O + CH3OH
     const amrex::Real k_f =
-      0.144 * exp((2.45) * logT - (-1137.26966471867) * invT);
+      0.144 * exp((2.45) * logT - (-1137.27614570721) * invT);
     const amrex::Real qf = k_f * ((sc[35] * sc[35]));
     const amrex::Real qr =
       k_f *
@@ -17816,7 +19025,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 115:  CH2O + O2 <=> HCO + HO2
-    const amrex::Real k_f = 8070000000 * exp(-(26881.8342872881) * invT);
+    const amrex::Real k_f = 8070000000 * exp(-(26881.9874795041) * invT);
     const amrex::Real qf = k_f * (sc[6] * sc[33]);
     const amrex::Real qr =
       k_f *
@@ -17833,7 +19042,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 116:  CH2O + O <=> HCO + OH
     const amrex::Real k_f =
-      6260 * exp((1.15) * logT - (1137.26966471867) * invT);
+      6260 * exp((1.15) * logT - (1137.27614570721) * invT);
     const amrex::Real qf = k_f * (sc[3] * sc[33]);
     const amrex::Real qr =
       k_f *
@@ -17850,7 +19059,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 117:  CH2O + H <=> H2 + HCO
     const amrex::Real k_f =
-      0.106912 * exp((2.7309) * logT - (949.640298706719) * invT);
+      0.106912 * exp((2.7309) * logT - (949.645710446861) * invT);
     const amrex::Real qf = k_f * (sc[2] * sc[33]);
     const amrex::Real qr =
       k_f *
@@ -17867,7 +19076,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 118:  CH2O + OH <=> H2O + HCO
     const amrex::Real k_f =
-      2185 * exp((1.1782) * logT - (-289.862863836835) * invT);
+      2185 * exp((1.1782) * logT - (-289.864515685959) * invT);
     const amrex::Real qf = k_f * (sc[4] * sc[33]);
     const amrex::Real qr =
       k_f *
@@ -17884,7 +19093,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 119:  CH2O + HO2 <=> H2O2 + HCO
     const amrex::Real k_f =
-      7.1e-09 * exp((4.517) * logT - (3311.16566099506) * invT);
+      7.1e-09 * exp((4.517) * logT - (3311.18453042188) * invT);
     const amrex::Real qf = k_f * (sc[10] * sc[33]);
     const amrex::Real qr =
       k_f *
@@ -17901,7 +19110,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 120:  CH2O + CH3 <=> CH4 + HCO
     const amrex::Real k_f =
-      2.93e-08 * exp((4.3) * logT - (1424.60638089316) * invT);
+      2.93e-08 * exp((4.3) * logT - (1424.61449933501) * invT);
     const amrex::Real qf = k_f * (sc[28] * sc[33]);
     const amrex::Real qr =
       k_f *
@@ -17917,7 +19126,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 121:  CH2O + CH3O <=> CH3OH + HCO
-    const amrex::Real k_f = 662000 * exp(-(1154.37903135603) * invT);
+    const amrex::Real k_f = 662000 * exp(-(1154.38560984617) * invT);
     const amrex::Real qf = k_f * (sc[33] * sc[35]);
     const amrex::Real qr =
       k_f *
@@ -17933,7 +19142,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 122:  CH2O + CH3O2 <=> CH3O2H + HCO
-    const amrex::Real k_f = 1990000 * exp(-(5867.50632328303) * invT);
+    const amrex::Real k_f = 1990000 * exp(-(5867.53976059561) * invT);
     const amrex::Real qf = k_f * (sc[29] * sc[33]);
     const amrex::Real qr =
       k_f *
@@ -17950,7 +19159,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 123:  CH2O + OH => CO + H + H2O
     const amrex::Real k_f =
-      256500 * exp((0.693) * logT - (4714.48597692468) * invT);
+      256500 * exp((0.693) * logT - (4714.51284348989) * invT);
     const amrex::Real qf = k_f * (sc[4] * sc[33]);
     const amrex::Real qr = 0.0;
     const amrex::Real qdot = qf - qr;
@@ -17964,7 +19173,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 126:  HCO + O2 <=> CO + HO2
     const amrex::Real k_f =
-      12000 * exp((0.807) * logT - (-365.838516040031) * invT);
+      12000 * exp((0.807) * logT - (-365.840600853603) * invT);
     const amrex::Real qf = k_f * (sc[6] * sc[32]);
     const amrex::Real qr =
       k_f *
@@ -17997,7 +19206,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 128:  H + HCO <=> CO + H2
     const amrex::Real k_f =
-      9360000 * exp((0.325) * logT - (-64.4117332230041) * invT);
+      9360000 * exp((0.325) * logT - (-64.412100287842) * invT);
     const amrex::Real qf = k_f * (sc[2] * sc[32]);
     const amrex::Real qr =
       k_f *
@@ -18100,8 +19309,22 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 139:  2 CH3 <=> C2H5 + H
-    const amrex::Real k_f =
-      310000000 * exp((-0.362) * logT - (6729.26486347361) * invT);
+    amrex::Real k_f;
+    {
+      const amrex::Real logp[6] = {6.92091826550842, 9.22350335850246,
+                                   11.5260884514965, 13.1355263639306,
+                                   13.8286735444906, 16.1312586374846};
+      const int off[7] = {0, 1, 2, 3, 4, 5, 6};
+      const amrex::Real a[6] = {4740000, 25700000, 310000000,
+                                384100,  10750,    5.16e-05};
+      const amrex::Real b[6] = {0.105, -0.096, -0.362, 0.5096, 0.885, 3.23};
+      const amrex::Real ea[6] = {5366.48407109089, 5739.77232104027,
+                                 6729.30321171225, 6786.41862876436,
+                                 6809.81833707205, 5654.22500034548};
+      amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+      k_f = plog_rate(
+        logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+    }
     const amrex::Real qf = k_f * ((sc[28] * sc[28]));
     const amrex::Real qr =
       k_f *
@@ -18116,7 +19339,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 140:  C2H6 + O2 <=> C2H5 + HO2
-    const amrex::Real k_f = 60300000 * exp(-(26101.8484552908) * invT);
+    const amrex::Real k_f = 60300000 * exp(-(26101.997202581) * invT);
     const amrex::Real qf = k_f * (sc[6] * sc[39]);
     const amrex::Real qr =
       k_f *
@@ -18132,8 +19355,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 141:  C2H6 + O <=> C2H5 + OH
-    const amrex::Real k_f =
-      3.55 * exp((2.4) * logT - (2933.75316164152) * invT);
+    const amrex::Real k_f = 3.55 * exp((2.4) * logT - (2933.7698802978) * invT);
     const amrex::Real qf = k_f * (sc[3] * sc[39]);
     const amrex::Real qr =
       k_f *
@@ -18150,7 +19372,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 142:  C2H6 + H <=> C2H5 + H2
     const amrex::Real k_f =
-      0.00735 * exp((3.1) * logT - (2687.1769953972) * invT);
+      0.00735 * exp((3.1) * logT - (2687.19230888341) * invT);
     const amrex::Real qf = k_f * (sc[2] * sc[39]);
     const amrex::Real qr =
       k_f *
@@ -18166,7 +19388,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 143:  C2H6 + H <=> C2H5 + H2
-    const amrex::Real k_f = 326000000 * exp(-(6894.06832152466) * invT);
+    const amrex::Real k_f = 326000000 * exp(-(6894.10760893309) * invT);
     const amrex::Real qf = k_f * (sc[2] * sc[39]);
     const amrex::Real qr =
       k_f *
@@ -18183,7 +19405,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 144:  C2H6 + OH <=> C2H5 + H2O
     const amrex::Real k_f =
-      1.6139 * exp((2.224) * logT - (372.999289194432) * invT);
+      1.6139 * exp((2.224) * logT - (373.00141481529) * invT);
     const amrex::Real qf = k_f * (sc[4] * sc[39]);
     const amrex::Real qr =
       k_f *
@@ -18200,7 +19422,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 145:  C2H6 + HO2 <=> C2H5 + H2O2
     const amrex::Real k_f =
-      2.216e-05 * exp((3.59) * logT - (7850.17998655363) * invT);
+      2.216e-05 * exp((3.59) * logT - (7850.22472258075) * invT);
     const amrex::Real qf = k_f * (sc[10] * sc[39]);
     const amrex::Real qr =
       k_f *
@@ -18217,7 +19439,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 146:  C2H6 + CH3 <=> C2H5 + CH4
     const amrex::Real k_f =
-      3.45e-05 * exp((3.44) * logT - (5228.92437437684) * invT);
+      3.45e-05 * exp((3.44) * logT - (5228.95417258568) * invT);
     const amrex::Real qf = k_f * (sc[28] * sc[39]);
     const amrex::Real qr =
       k_f *
@@ -18233,7 +19455,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 147:  C2H6 + CH3O <=> C2H5 + CH3OH
-    const amrex::Real k_f = 241000 * exp(-(3567.80616055546) * invT);
+    const amrex::Real k_f = 241000 * exp(-(3567.82649250625) * invT);
     const amrex::Real qf = k_f * (sc[35] * sc[39]);
     const amrex::Real qr =
       k_f *
@@ -18250,7 +19472,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 148:  C2H6 + CH3O2 <=> C2H5 + CH3O2H
     const amrex::Real k_f =
-      4.04e-05 * exp((3.55) * logT - (8504.36165209976) * invT);
+      4.04e-05 * exp((3.55) * logT - (8504.41011612914) * invT);
     const amrex::Real qf = k_f * (sc[29] * sc[39]);
     const amrex::Real qr =
       k_f *
@@ -18267,7 +19489,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 149:  C2H5O2 + C2H6 <=> C2H5 + C2H5O2H
     const amrex::Real k_f =
-      5.88e-05 * exp((3.49) * logT - (8605.00498526071) * invT);
+      5.88e-05 * exp((3.49) * logT - (8605.0540228289) * invT);
     const amrex::Real qf = k_f * (sc[39] * sc[45]);
     const amrex::Real qr =
       k_f *
@@ -18299,7 +19521,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 152:  2 C2H4 <=> C2H3 + C2H5
-    const amrex::Real k_f = 482000000 * exp(-(35995.0881050116) * invT);
+    const amrex::Real k_f = 482000000 * exp(-(35995.2932311667) * invT);
     const amrex::Real qf = k_f * ((sc[34] * sc[34]));
     const amrex::Real qr =
       k_f *
@@ -18315,7 +19537,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 153:  C2H5 + CH3 <=> C2H4 + CH4
     const amrex::Real k_f =
-      0.0118 * exp((2.45) * logT - (-1469.89588081559) * invT);
+      0.0118 * exp((2.45) * logT - (-1469.90425734989) * invT);
     const amrex::Real qf = k_f * (sc[28] * sc[38]);
     const amrex::Real qr =
       k_f *
@@ -18332,7 +19554,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 154:  C2H5 + O <=> C2H5O
     const amrex::Real k_f =
-      31700000 * exp((0.03) * logT - (-198.26736632706) * invT);
+      31700000 * exp((0.03) * logT - (-198.268496198514) * invT);
     const amrex::Real qf = k_f * (sc[3] * sc[38]);
     const amrex::Real qr = k_f *
                            (kc_fast ? (ge[38] * inv_ge[47] * ge[3])
@@ -18347,7 +19569,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 155:  C2H5 + O <=> C2H4 + OH
     const amrex::Real k_f =
-      3170000 * exp((0.03) * logT - (-198.26736632706) * invT);
+      3170000 * exp((0.03) * logT - (-198.268496198514) * invT);
     const amrex::Real qf = k_f * (sc[3] * sc[38]);
     const amrex::Real qr =
       k_f *
@@ -18363,8 +19585,23 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 156:  C2H5 + OH <=> C2H4 + H2O
-    const amrex::Real k_f =
-      7.94060000000001e+16 * exp((-2.9892) * logT - (1943.72469333731) * invT);
+    amrex::Real k_f;
+    {
+      const amrex::Real logp[6] = {4.61833317251437, 6.92091826550842,
+                                   9.22350335850246, 11.5260884514965,
+                                   13.8286735444906, 16.1312586374846};
+      const int off[7] = {0, 1, 2, 3, 4, 5, 6};
+      const amrex::Real a[6] = {12926000000000, 12184000000000, 41052000000000,
+                                7.9406e+16,     2.7926e+18,     4696100000000};
+      const amrex::Real b[6] = {-1.96,   -1.9533, -2.1007,
+                                -2.9892, -3.3287, -1.5805};
+      const amrex::Real ea[6] = {137.227966785113, 120.168824599505,
+                                 314.713496250128, 1943.73577009233,
+                                 3899.34752117524, 4025.35369236333};
+      amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+      k_f = plog_rate(
+        logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+    }
     const amrex::Real qf = k_f * (sc[4] * sc[38]);
     const amrex::Real qr =
       k_f *
@@ -18380,8 +19617,23 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 157:  C2H5 + OH <=> CH2OH + CH3
-    const amrex::Real k_f =
-      6.5278e+15 * exp((-2.3515) * logT - (3030.72301314209) * invT);
+    amrex::Real k_f;
+    {
+      const amrex::Real logp[6] = {4.61833317251437, 6.92091826550842,
+                                   9.22350335850246, 11.5260884514965,
+                                   13.8286735444906, 16.1312586374846};
+      const int off[7] = {0, 1, 2, 3, 4, 5, 6};
+      const amrex::Real a[6] = {920170000000, 1098100000000, 5736700000000,
+                                6.5278e+15,   1.8799e+19,    6.5044e+16};
+      const amrex::Real b[6] = {-1.2994, -1.3206, -1.5182,
+                                -2.3515, -3.2495, -2.4427};
+      const amrex::Real ea[6] = {1260.36364360101, 1292.97226937173,
+                                 1602.65357028687, 3030.74028440302,
+                                 5322.15043018965, 6364.01615234549};
+      amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+      k_f = plog_rate(
+        logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+    }
     const amrex::Real qf = k_f * (sc[4] * sc[38]);
     const amrex::Real qr =
       k_f *
@@ -18429,7 +19681,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 160:  C2H5 + CH3O2 <=> C2H5O + CH3O
-    const amrex::Real k_f = 8000000 * exp(-(-503.21666580472) * invT);
+    const amrex::Real k_f = 8000000 * exp(-(-503.219533498766) * invT);
     const amrex::Real qf = k_f * (sc[29] * sc[38]);
     const amrex::Real qr =
       k_f *
@@ -18445,8 +19697,29 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 161:  C2H5 + O2 <=> C2H5O2
-    const amrex::Real k_f =
-      3.97999999999999e+36 * exp((-9.86) * logT - (4088.13219299754) * invT);
+    amrex::Real k_f;
+    {
+      const amrex::Real logp[13] = {
+        2.31574807952033, 3.41436036818844, 4.61833317251437, 5.71694546118248,
+        6.92091826550842, 8.01953055417653, 9.22350335850246, 10.3221156471706,
+        11.5260884514965, 12.6247007401646, 13.8286735444906, 14.9272858331587,
+        16.1312586374846};
+      const int off[14] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13};
+      const amrex::Real a[13] = {
+        1.28e+36, 1.95e+37, 1.22e+38, 3.23e+38, 1.31e+39, 1.2e+39, 4.34e+38,
+        4.87e+37, 3.98e+36, 1.24e+34, 2.16e+31, 1.59e+28, 1.59e+24};
+      const amrex::Real b[13] = {-11.12, -11.3,  -11.36, -11.32, -11.33,
+                                 -11.15, -10.83, -10.37, -9.86,  -8.95,
+                                 -7.95,  -6.88,  -5.56};
+      const amrex::Real ea[13] = {
+        2585.03874358316, 2760.15914124073, 2943.83427096778, 3118.95466862535,
+        3402.26726598516, 3604.56151845166, 3806.35255138466, 3930.14455662536,
+        4088.15549014397, 3953.7958746998,  3786.72698957821, 3478.75663507697,
+        2973.52422344421};
+      amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+      k_f = plog_rate(
+        logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+    }
     const amrex::Real qf = k_f * (sc[6] * sc[38]);
     const amrex::Real qr = k_f *
                            (kc_fast ? (ge[6] * inv_ge[45] * ge[38])
@@ -18460,9 +19733,19 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 162:  C2H4 + HO2 <=> C2H5 + O2
-    const amrex::Real k_f =
-      370.875393823943 *
-      exp((0.80733711223654) * logT - (6096.81485132986) * invT);
+    amrex::Real k_f;
+    {
+      const amrex::Real logp[4] = {
+        7.19536311117818, 11.5129221549648, 13.8155072479588, 16.1180923409528};
+      const int off[5] = {0, 1, 2, 3, 4};
+      const amrex::Real a[4] = {2800000, 340.7, 950400000, 2.553e+16};
+      const amrex::Real b[4] = {-0.4475, 0.8178, -1.012, -3.0737};
+      const amrex::Real ea[4] = {
+        6370.25607456088, 6083.92416000008, 8344.38630447653, 11390.3741407446};
+      amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+      k_f = plog_rate(
+        logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+    }
     const amrex::Real qf = k_f * (sc[10] * sc[34]);
     const amrex::Real qr =
       k_f *
@@ -18478,9 +19761,19 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 163:  C2H4 + HO2 <=> C2H5O2
-    const amrex::Real k_f =
-      6.37279766479263e+41 *
-      exp((-12.1533508749782) * logT - (10511.7425110769) * invT);
+    amrex::Real k_f;
+    {
+      const amrex::Real logp[4] = {
+        7.19536311117818, 11.5129221549648, 13.8155072479588, 16.1180923409528};
+      const int off[5] = {0, 1, 2, 3, 4};
+      const amrex::Real a[4] = {2.603e+41, 6.596e+41, 1.602e+39, 1.005e+35};
+      const amrex::Real b[4] = {-12.4497, -12.1594, -11.1015, -9.5433};
+      const amrex::Real ea[4] = {
+        9417.7535694294, 10510.7463961887, 10695.4279649828, 10768.3947973401};
+      amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+      k_f = plog_rate(
+        logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+    }
     const amrex::Real qf = k_f * (sc[10] * sc[34]);
     const amrex::Real qr = k_f *
                            (kc_fast ? (ge[10] * inv_ge[45] * ge[34])
@@ -18511,7 +19804,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 165:  C2H5O2 + O <=> C2H5O + O2
     const amrex::Real k_f =
-      28500 * exp((1) * logT - (-364.328866042617) * invT);
+      28500 * exp((1) * logT - (-364.330942253106) * invT);
     const amrex::Real qf = k_f * (sc[3] * sc[45]);
     const amrex::Real qr =
       k_f *
@@ -18527,7 +19820,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 166:  C2H5O2 + HO2 <=> C2H5O2H + O2
-    const amrex::Real k_f = 362000 * exp(-(-637.57551557458) * invT);
+    const amrex::Real k_f = 362000 * exp(-(-637.579148942936) * invT);
     const amrex::Real qf = k_f * (sc[10] * sc[45]);
     const amrex::Real qr =
       k_f *
@@ -18544,7 +19837,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 167:  C2H5O2 + CO <=> C2H5O + CO2
     const amrex::Real k_f =
-      0.16 * exp((2.18) * logT - (9027.70698453667) * invT);
+      0.16 * exp((2.18) * logT - (9027.75843096786) * invT);
     const amrex::Real qf = k_f * (sc[26] * sc[45]);
     const amrex::Real qr =
       k_f *
@@ -18560,7 +19853,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 168:  C2H5O2 + CH3 <=> C2H5O + CH3O
-    const amrex::Real k_f = 5100000 * exp(-(-710.038715450459) * invT);
+    const amrex::Real k_f = 5100000 * exp(-(-710.042761766759) * invT);
     const amrex::Real qf = k_f * (sc[28] * sc[45]);
     const amrex::Real qr =
       k_f *
@@ -18577,7 +19870,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 169:  C2H5O2 + CH4 <=> C2H5O2H + CH3
     const amrex::Real k_f =
-      1.24e-05 * exp((3.69) * logT - (10718.5149816405) * invT);
+      1.24e-05 * exp((3.69) * logT - (10718.5760635237) * invT);
     const amrex::Real qf = k_f * (sc[27] * sc[45]);
     const amrex::Real qr =
       k_f *
@@ -18594,7 +19887,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 170:  C2H5O2 + CH2O <=> C2H5O2H + HCO
     const amrex::Real k_f =
-      1584.8 * exp((1.111) * logT - (6289.95671422609) * invT);
+      1584.8 * exp((1.111) * logT - (6289.99255896782) * invT);
     const amrex::Real qf = k_f * (sc[33] * sc[45]);
     const amrex::Real qr =
       k_f *
@@ -18611,7 +19904,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 171:  C2H5O2 + CH2O <=> C2H5O2H + CO + H
     const amrex::Real k_f =
-      245400000 * exp((0.027) * logT - (15163.5787556934) * invT);
+      245400000 * exp((0.027) * logT - (15163.6651687784) * invT);
     const amrex::Real qf = k_f * (sc[33] * sc[45]);
     const amrex::Real qr =
       k_f *
@@ -18628,7 +19921,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 172:  C2H5 + C2H5O2 <=> 2 C2H5O
-    const amrex::Real k_f = 5100000 * exp(-(-710.038715450459) * invT);
+    const amrex::Real k_f = 5100000 * exp(-(-710.042761766759) * invT);
     const amrex::Real qf = k_f * (sc[38] * sc[45]);
     const amrex::Real qr =
       k_f *
@@ -18644,7 +19937,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 173:  2 C2H5O2 <=> 2 C2H5O + O2
     const amrex::Real k_f =
-      14000000000 * exp((-1.61) * logT - (935.982998396779) * invT);
+      14000000000 * exp((-1.61) * logT - (935.988332307704) * invT);
     const amrex::Real qf = k_f * ((sc[45] * sc[45]));
     const amrex::Real qr =
       k_f *
@@ -18659,7 +19952,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 174:  C2H5O2H + H <=> C2H5O2 + H2
-    const amrex::Real k_f = 43000 * exp(-(935.982998396779) * invT);
+    const amrex::Real k_f = 43000 * exp(-(935.988332307704) * invT);
     const amrex::Real qf = k_f * (sc[2] * sc[46]);
     const amrex::Real qr =
       k_f *
@@ -18675,7 +19968,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 175:  C2H5O2H + H <=> C2H5O + H2O
-    const amrex::Real k_f = 12000 * exp(-(935.982998396779) * invT);
+    const amrex::Real k_f = 12000 * exp(-(935.988332307704) * invT);
     const amrex::Real qf = k_f * (sc[2] * sc[46]);
     const amrex::Real qr =
       k_f *
@@ -18691,7 +19984,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 176:  C2H5O2H + O <=> C2H5O2 + OH
-    const amrex::Real k_f = 8700000 * exp(-(2390.27916257242) * invT);
+    const amrex::Real k_f = 8700000 * exp(-(2390.29278411914) * invT);
     const amrex::Real qf = k_f * (sc[3] * sc[46]);
     const amrex::Real qr =
       k_f *
@@ -18707,7 +20000,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 177:  C2H5O2H + OH <=> C2H5O2 + H2O
-    const amrex::Real k_f = 1100000 * exp(-(-219.905682956663) * invT);
+    const amrex::Real k_f = 1100000 * exp(-(-219.906936138961) * invT);
     const amrex::Real qf = k_f * (sc[4] * sc[46]);
     const amrex::Real qr =
       k_f *
@@ -18724,7 +20017,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 178:  C2H5O2H + HO2 <=> C2H5O2 + H2O2
     const amrex::Real k_f =
-      0.041 * exp((2.5) * logT - (5135.82929120297) * invT);
+      0.041 * exp((2.5) * logT - (5135.8585588884) * invT);
     const amrex::Real qf = k_f * (sc[10] * sc[46]);
     const amrex::Real qr =
       k_f *
@@ -18740,8 +20033,19 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 179:  C2H5O2H <=> C2H5O + OH
-    const amrex::Real k_f =
-      9.26e+52 * exp((-11.91) * logT - (26860.6991873243) * invT);
+    amrex::Real k_f;
+    {
+      const amrex::Real logp[3] = {
+        9.22350335850246, 11.5260884514965, 16.1312586374846};
+      const int off[4] = {0, 1, 2, 3};
+      const amrex::Real a[3] = {6.05e+58, 9.26e+52, 1.38e+33};
+      const amrex::Real b[3] = {-14.05, -11.91, -5.27};
+      const amrex::Real ea[3] = {
+        27239.7765678217, 26860.8522590971, 24504.7784032559};
+      amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+      k_f = plog_rate(
+        logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+    }
     const amrex::Real qf = k_f * (sc[46]);
     const amrex::Real qr = k_f *
                            (kc_fast ? (inv_ge[4] * inv_ge[47] * ge[46])
@@ -18755,8 +20059,22 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 180:  C2H3 + H <=> C2H4
-    const amrex::Real k_f =
-      8.81999999999999e+23 * exp((-5.236) * logT - (2556.4211769545) * invT);
+    amrex::Real k_f;
+    {
+      const amrex::Real logp[6] = {4.61833317251437, 6.92091826550842,
+                                   9.22350335850246, 11.5260884514965,
+                                   13.8286735444906, 16.1312586374846};
+      const int off[7] = {0, 1, 2, 3, 4, 5, 6};
+      const amrex::Real a[6] = {1.1935e+20, 1.0535e+21, 2.107e+22,
+                                8.82e+23,   3.6239e+16, 12495000000000};
+      const amrex::Real b[6] = {-5.021, -5, -5.085, -5.236, -2.791, -1.592};
+      const amrex::Real ea[6] = {1554.82758582315, 1546.57478547377,
+                                 1754.10755328399, 2556.43574529909,
+                                 1326.99494203158, 986.858794949095};
+      amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+      k_f = plog_rate(
+        logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+    }
     const amrex::Real qf = k_f * (sc[2] * sc[40]);
     const amrex::Real qr = k_f *
                            (kc_fast ? (inv_ge[34] * ge[2] * ge[40])
@@ -18770,7 +20088,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 181:  C2H4 + O2 <=> C2H3 + HO2
-    const amrex::Real k_f = 71700000 * exp(-(30198.0321149412) * invT);
+    const amrex::Real k_f = 71700000 * exp(-(30198.2042052609) * invT);
     const amrex::Real qf = k_f * (sc[6] * sc[34]);
     const amrex::Real qr =
       k_f *
@@ -18787,7 +20105,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 182:  C2H4 + H <=> C2H3 + H2
     const amrex::Real k_f =
-      6.189 * exp((2.31) * logT - (6456.21950060797) * invT);
+      6.189 * exp((2.31) * logT - (6456.25629283581) * invT);
     const amrex::Real qf = k_f * (sc[2] * sc[34]);
     const amrex::Real qr =
       k_f *
@@ -18804,7 +20122,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 183:  C2H4 + OH <=> C2H3 + H2O
     const amrex::Real k_f =
-      1.3488e-07 * exp((4.1965) * logT - (-435.59944242054) * invT);
+      1.3488e-07 * exp((4.1965) * logT - (-435.601924782537) * invT);
     const amrex::Real qf = k_f * (sc[4] * sc[34]);
     const amrex::Real qr =
       k_f *
@@ -18821,7 +20139,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 184:  C2H4 + HO2 <=> C2H3 + H2O2
     const amrex::Real k_f =
-      0.001914 * exp((3.059) * logT - (10466.202145406) * invT);
+      0.001914 * exp((3.059) * logT - (10466.2617894274) * invT);
     const amrex::Real qf = k_f * (sc[10] * sc[34]);
     const amrex::Real qr =
       k_f *
@@ -18837,7 +20155,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 185:  C2H4 + CH3O <=> C2H3 + CH3OH
-    const amrex::Real k_f = 120000 * exp(-(3396.71249418186) * invT);
+    const amrex::Real k_f = 120000 * exp(-(3396.73185111667) * invT);
     const amrex::Real qf = k_f * (sc[34] * sc[35]);
     const amrex::Real qr =
       k_f *
@@ -18854,7 +20172,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 186:  C2H4 + CH3O2 <=> C2H3 + CH3O2H
     const amrex::Real k_f =
-      0.003828 * exp((3.059) * logT - (10466.202145406) * invT);
+      0.003828 * exp((3.059) * logT - (10466.2617894274) * invT);
     const amrex::Real qf = k_f * (sc[29] * sc[34]);
     const amrex::Real qr =
       k_f *
@@ -18871,7 +20189,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 187:  C2H4 + C2H5O2 <=> C2H3 + C2H5O2H
     const amrex::Real k_f =
-      0.003828 * exp((3.059) * logT - (10466.202145406) * invT);
+      0.003828 * exp((3.059) * logT - (10466.2617894274) * invT);
     const amrex::Real qf = k_f * (sc[34] * sc[45]);
     const amrex::Real qr =
       k_f *
@@ -18888,7 +20206,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 188:  C2H4 + CH3 <=> C2H3 + CH4
     const amrex::Real k_f =
-      0.000975564 * exp((2.947) * logT - (7622.72605360989) * invT);
+      0.000975564 * exp((2.947) * logT - (7622.7694934393) * invT);
     const amrex::Real qf = k_f * (sc[28] * sc[34]);
     const amrex::Real qr =
       k_f *
@@ -18905,7 +20223,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 189:  C2H4 + CH3 <=> C2H3 + CH4
     const amrex::Real k_f =
-      8.1297e-11 * exp((4.417) * logT - (4446.32181571734) * invT);
+      8.1297e-11 * exp((4.417) * logT - (4446.34715408839) * invT);
     const amrex::Real qf = k_f * (sc[28] * sc[34]);
     const amrex::Real qr =
       k_f *
@@ -18922,7 +20240,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 190:  C2H4 + C2H5 <=> C2H3 + C2H6
     const amrex::Real k_f =
-      0.000487782 * exp((2.947) * logT - (7622.72605360989) * invT);
+      0.000487782 * exp((2.947) * logT - (7622.7694934393) * invT);
     const amrex::Real qf = k_f * (sc[34] * sc[38]);
     const amrex::Real qr =
       k_f *
@@ -18939,7 +20257,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 191:  C2H4 + C2H5 <=> C2H3 + C2H6
     const amrex::Real k_f =
-      4.06485e-11 * exp((4.417) * logT - (4446.32181571734) * invT);
+      4.06485e-11 * exp((4.417) * logT - (4446.34715408839) * invT);
     const amrex::Real qf = k_f * (sc[34] * sc[38]);
     const amrex::Real qr =
       k_f *
@@ -18956,7 +20274,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 192:  C2H4 + O <=> CH3 + HCO
     const amrex::Real k_f =
-      570800000000 * exp((-1.713) * logT - (1453.16895884424) * invT);
+      570800000000 * exp((-1.713) * logT - (1453.1772400564) * invT);
     const amrex::Real qf = k_f * (sc[3] * sc[34]);
     const amrex::Real qr =
       k_f *
@@ -18973,7 +20291,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 193:  C2H4 + O <=> CH2CHO + H
     const amrex::Real k_f =
-      30050 * exp((0.795) * logT - (982.545636483689) * invT);
+      30050 * exp((0.795) * logT - (982.551235742345) * invT);
     const amrex::Real qf = k_f * (sc[3] * sc[34]);
     const amrex::Real qr =
       k_f *
@@ -18990,7 +20308,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 194:  C2H4 + O <=> CH2 + CH2O
     const amrex::Real k_f =
-      116.7 * exp((1.567) * logT - (1615.32549723315) * invT);
+      116.7 * exp((1.567) * logT - (1615.33470253104) * invT);
     const amrex::Real qf = k_f * (sc[3] * sc[34]);
     const amrex::Real qr =
       k_f *
@@ -19007,7 +20325,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 195:  C2H4 + O <=> CH2CO + H2
     const amrex::Real k_f =
-      21180000000 * exp((-1.617) * logT - (1439.01347403515) * invT);
+      21180000000 * exp((-1.617) * logT - (1439.02167457908) * invT);
     const amrex::Real qf = k_f * (sc[3] * sc[34]);
     const amrex::Real qr =
       k_f *
@@ -19023,8 +20341,22 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 196:  C2H4 + OH <=> CH2O + CH3
-    const amrex::Real k_f =
-      0.178 * exp((1.68) * logT - (1036.87793989062) * invT);
+    amrex::Real k_f;
+    {
+      const amrex::Real logp[6] = {6.92091826550842, 7.83720899738257,
+                                   9.22350335850246, 11.5260884514965,
+                                   13.8286735444906, 16.1312586374846};
+      const int off[7] = {0, 1, 2, 3, 4, 5, 6};
+      const amrex::Real a[6] = {5.35e-06, 3.19e-05, 0.000555,
+                                0.178,    2370,     27600000};
+      const amrex::Real b[6] = {2.92, 2.71, 2.36, 1.68, 0.56, -0.5};
+      const amrex::Real ea[6] = {-871.928485693311, -589.924259120603,
+                                 -90.9820916565769, 1036.88384877421,
+                                 3022.68877186704,  5764.43007818171};
+      amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+      k_f = plog_rate(
+        logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+    }
     const amrex::Real qf = k_f * (sc[4] * sc[34]);
     const amrex::Real qr =
       k_f *
@@ -19040,8 +20372,22 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 197:  C2H4 + OH <=> CH3CHO + H
-    const amrex::Real k_f =
-      2.38e-08 * exp((3.91) * logT - (866.89135018179) * invT);
+    amrex::Real k_f;
+    {
+      const amrex::Real logp[6] = {6.92091826550842, 7.83720899738257,
+                                   9.22350335850246, 11.5260884514965,
+                                   13.8286735444906, 16.1312586374846};
+      const int off[7] = {0, 1, 2, 3, 4, 5, 6};
+      const amrex::Real a[6] = {2.37e-13, 8.73e-11, 4.03e-07,
+                                2.38e-08, 825,      6800};
+      const amrex::Real b[6] = {5.3, 4.57, 3.54, 3.91, 1.01, 0.81};
+      const amrex::Real ea[6] = {-1031.90197539257, -310.989671702237,
+                                 946.908196184628,  866.896290358324,
+                                 5287.47860433158,  6978.29623688744};
+      amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+      k_f = plog_rate(
+        logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+    }
     const amrex::Real qf = k_f * (sc[4] * sc[34]);
     const amrex::Real qr =
       k_f *
@@ -19057,8 +20403,30 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 199:  C2H3 + O2 <=> CH2CHO + O
-    const amrex::Real k_f =
-      16600 * exp((0.58) * logT - (19.3235199669012) * invT);
+    amrex::Real k_f;
+    {
+      const amrex::Real logp[8] = {
+        6.92091826550842, 9.22350335850246, 10.3740753861013, 11.5260884514965,
+        12.6766604790953, 13.8286735444906, 14.9792455720894, 16.1312586374846};
+      const int off[9] = {0, 2, 4, 6, 8, 10, 12, 14, 16};
+      const amrex::Real a[16] = {644000000000000, 11200, 632000000000000, 11600,
+                                 807000000000000, 13600, 581000000000000, 16600,
+                                 368000000000000, 7970,  1.44e+17,        6000,
+                                 2.57e+19,        1290,  8.34e+19,        64.3};
+      const amrex::Real b[16] = {-2.67, 0.62, -2.67, 0.62, -2.7,  0.6,
+                                 -2.65, 0.58, -2.53, 0.67, -3.22, 0.72,
+                                 -3.77, 0.92, -3.8,  1.28};
+      const amrex::Real ea[16] = {
+        3392.70609484868,  -139.693742499257, 3378.11272837721,
+        -124.647478447644, 3383.6481432457,   -81.7731741935494,
+        3265.39155287349,  19.3236300863526,  3223.62433159309,
+        124.798444307694,  4376.50028283877,  391.55511901539,
+        5802.12122124077,  613.424611334995,  6999.78371096783,
+        705.010566431771};
+      amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+      k_f = plog_rate(
+        logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+    }
     const amrex::Real qf = k_f * (sc[6] * sc[40]);
     const amrex::Real qr =
       k_f *
@@ -19074,8 +20442,30 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 200:  C2H3 + O2 <=> C2H2 + HO2
-    const amrex::Real k_f =
-      4.6e-05 * exp((2.76) * logT - (-247.985172908566) * invT);
+    amrex::Real k_f;
+    {
+      const amrex::Real logp[8] = {
+        6.92091826550842, 9.22350335850246, 10.3740753861013, 11.5260884514965,
+        12.6766604790953, 13.8286735444906, 14.9792455720894, 16.1312586374846};
+      const int off[9] = {0, 2, 4, 6, 8, 10, 12, 14, 16};
+      const amrex::Real a[16] = {10.8, 4.76e-05, 7.75,         5.16e-05,
+                                 12.1, 5.55e-05, 21.5,         4.6e-05,
+                                 113,  3.75e-06, 131000,       5.48e-06,
+                                 1190, 447,      106000000000, 2.02e-05};
+      const amrex::Real b[16] = {1.28, 2.75, 1.33,  2.73, 1.27, 2.73,
+                                 1.19, 2.76, 1,     3.07, 0.12, 3.07,
+                                 0.82, 0,    -1.45, 2.94};
+      const amrex::Real ea[16] = {
+        1671.6952902829,   -400.764036478417, 1618.35401973203,
+        -386.623567587102, 1666.15987541441,  -331.370062808937,
+        1694.34016929034,  -247.986586108192, 1859.39617627794,
+        -302.434939632758, 2954.90510070475,  43.1259140208442,
+        2826.58411966257,  480.574654491321,  6154.37489468991,
+        929.44647837222};
+      amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+      k_f = plog_rate(
+        logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+    }
     const amrex::Real qf = k_f * (sc[6] * sc[40]);
     const amrex::Real qr =
       k_f *
@@ -19091,8 +20481,28 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 201:  C2H3 + O2 <=> CH2CO + OH
-    const amrex::Real k_f =
-      5.26e-07 * exp((3.01) * logT - (894.216015134987) * invT);
+    amrex::Real k_f;
+    {
+      const amrex::Real logp[8] = {
+        6.92091826550842, 9.22350335850246, 10.3740753861013, 11.5260884514965,
+        12.6766604790953, 13.8286735444906, 14.9792455720894, 16.1312586374846};
+      const int off[9] = {0, 2, 4, 6, 8, 10, 12, 14, 16};
+      const amrex::Real a[16] = {0.000866, 1.82e-07, 0.000891, 2.07e-07,
+                                 0.000943, 2.71e-07, 0.00106,  5.26e-07,
+                                 0.00109,  1.37e-06, 0.00139,  4.19e-07,
+                                 2.49,     1.19e-10, 16600,    1.3e-09};
+      const amrex::Real b[16] = {2.41, 3.12, 2.41, 3.11, 2.4,  3.08,
+                                 2.39, 3.01, 2.38, 2.9,  2.36, 2.93,
+                                 1.42, 4.21, 0.36, 3.97};
+      const amrex::Real ea[16] = {
+        3050.01359253602, 669.785199086857, 3058.5683246055,  695.952614828793,
+        3075.67778874446, 752.816422114154, 3109.89671702237, 894.221111027307,
+        3109.39349748887, 1119.66346203475, 3056.5554464715,  1032.60648273947,
+        4267.30164406953, 1028.07750693798, 6043.66659732018, 1717.99148736479};
+      amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+      k_f = plog_rate(
+        logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+    }
     const amrex::Real qf = k_f * (sc[6] * sc[40]);
     const amrex::Real qr =
       k_f *
@@ -19108,8 +20518,29 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 202:  C2H3 + O2 <=> CH2O + HCO
-    const amrex::Real k_f =
-      6760000000 * exp((-1.31) * logT - (324.927001110108) * invT);
+    amrex::Real k_f;
+    {
+      const amrex::Real logp[8] = {
+        6.92091826550842, 9.22350335850246, 10.3740753861013, 11.5260884514965,
+        12.6766604790953, 13.8286735444906, 14.9792455720894, 16.1312586374846};
+      const int off[9] = {0, 2, 4, 6, 8, 10, 12, 14, 16};
+      const amrex::Real a[16] = {
+        2.77e+30,        5040000000,  2.7e+30,  5100000000,
+        2.17e+30,        5340000000,  3.03e+29, 6760000000,
+        1.59e+30,        10500000000, 5.76e+29, 2840000000,
+        354000000000000, 1.14e+63,    3.03e+27, 46800};
+      const amrex::Real b[16] = {-7.6,  -1.28,  -7.6,  -1.28, -7.57, -1.29,
+                                 -7.32, -1.31,  -7.47, -1.36, -7.2,  -1.18,
+                                 -2.57, -19.23, -6.28, 0.19};
+      const amrex::Real ea[16] = {
+        6360.6949034244,  259.309025611914, 6345.59831741944, 258.151620684867,
+        6285.21197339959, 261.976089139457, 5948.05488595541, 324.928852780153,
+        6270.11538739462, 536.432022709684, 6758.23833488843, 719.100713369736,
+        2806.95855785612, 7427.52031444178, 8051.51253598025, 417.974144524075};
+      amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+      k_f = plog_rate(
+        logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+    }
     const amrex::Real qf = k_f * (sc[6] * sc[40]);
     const amrex::Real qr =
       k_f *
@@ -19125,8 +20556,29 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 203:  C2H3 + O2 => CH2O + CO + H
-    const amrex::Real k_f =
-      15800000000 * exp((-1.31) * logT - (324.927001110108) * invT);
+    amrex::Real k_f;
+    {
+      const amrex::Real logp[8] = {
+        6.92091826550842, 9.22350335850246, 10.3740753861013, 11.5260884514965,
+        12.6766604790953, 13.8286735444906, 14.9792455720894, 16.1312586374846};
+      const int off[9] = {0, 2, 4, 6, 8, 10, 12, 14, 16};
+      const amrex::Real a[16] = {
+        6.47e+30,        11800000000, 6.29e+30, 11900000000,
+        5.06e+30,        12600000000, 7.07e+29, 15800000000,
+        3.72e+30,        24400000000, 1.34e+30, 6640000000,
+        826000000000000, 2.66e+63,    7.07e+27, 109000};
+      const amrex::Real b[16] = {-7.6,  -1.28,  -7.6,  -1.28, -7.57, -1.29,
+                                 -7.32, -1.31,  -7.47, -1.36, -7.2,  -1.18,
+                                 -2.57, -19.23, -6.28, 0.19};
+      const amrex::Real ea[16] = {
+        6360.6949034244,  259.309025611914, 6345.59831741944, 258.151620684867,
+        6285.21197339959, 261.976089139457, 5948.05488595541, 324.928852780153,
+        6270.11538739462, 536.432022709684, 6758.23833488843, 719.100713369736,
+        2806.95855785612, 7427.52031444178, 8051.51253598025, 417.974144524075};
+      amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+      k_f = plog_rate(
+        logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+    }
     const amrex::Real qf = k_f * (sc[6] * sc[40]);
     const amrex::Real qr = 0.0;
     const amrex::Real qdot = qf - qr;
@@ -19139,8 +20591,30 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 204:  C2H3 + O2 <=> CH3O + CO
-    const amrex::Real k_f =
-      5.76999999999999e+15 * exp((-3.54) * logT - (2401.34992922012) * invT);
+    amrex::Real k_f;
+    {
+      const amrex::Real logp[8] = {
+        6.92091826550842, 9.22350335850246, 10.3740753861013, 11.5260884514965,
+        12.6766604790953, 13.8286735444906, 14.9792455720894, 16.1312586374846};
+      const int off[9] = {0, 2, 4, 6, 8, 10, 12, 14, 16};
+      const amrex::Real a[16] = {
+        8190000000000, 1290,     406000000, 599000,     434000000, 291000,
+        103000,        5.77e+15, 1890000,   4990000000, 1.93e+18,  93300000000,
+        1100000000000, 1.02e+66, 5.79e+26,  1100};
+      const amrex::Real b[16] = {-2.66, 0.18,   -1.32, -2.93, -1.33, -2.93,
+                                 -0.33, -3.54,  -3,    -1.62, -5.63, -1.96,
+                                 -2.22, -20.69, -6.45, 0.31};
+      const amrex::Real ea[16] = {
+        1610.80572672955,  -864.027939017381, 445.751862773207,
+        -4812.7916183822,  453.199511868988,  -5092.58167900751,
+        -376.307567150377, 2401.36361385611,  -4526.4597038214,
+        930.452917439218,  0.905795160297778, 1672.7017293499,
+        2605.67074445661,  7981.06180129043,  8459.12035811425,
+        515.296802302736};
+      amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+      k_f = plog_rate(
+        logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+    }
     const amrex::Real qf = k_f * (sc[6] * sc[40]);
     const amrex::Real qr =
       k_f *
@@ -19156,8 +20630,28 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 205:  C2H3 + O2 <=> CH3 + CO2
-    const amrex::Real k_f =
-      53200000.0000001 * exp((-1.14) * logT - (224.786884614968) * invT);
+    amrex::Real k_f;
+    {
+      const amrex::Real logp[8] = {
+        6.92091826550842, 9.22350335850246, 10.3740753861013, 11.5260884514965,
+        12.6766604790953, 13.8286735444906, 14.9792455720894, 16.1312586374846};
+      const int off[9] = {0, 2, 4, 6, 8, 10, 12, 14, 16};
+      const amrex::Real a[16] = {2.37e+29,      62700000,  1.73e+29, 62400000,
+                                 4.47e+28,      61200000,  7.25e+25, 53200000,
+                                 3.63e+29,      145000000, 2.09e+29, 50200000,
+                                 3840000000000, 1.4e+64,   1.21e+26, 921};
+      const amrex::Real b[16] = {-7.76, -1.16,  -7.72, -1.16, -7.55, -1.16,
+                                 -6.7,  -1.14,  -7.75, -1.26, -7.53, -1.11,
+                                 -2.44, -20.11, -6.32, 0.25};
+      const amrex::Real ea[16] = {
+        6355.66270808941, 204.458096460549, 6300.30855940455, 201.992320746405,
+        6109.08513667502, 199.77815479901,  5253.61192972712, 224.788165613899,
+        6456.30661478916, 497.029933236731, 7070.23444565766, 709.036322699761,
+        2721.41123716133, 7764.67740188596, 8147.12424734502, 430.403667001494};
+      amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+      k_f = plog_rate(
+        logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+    }
     const amrex::Real qf = k_f * (sc[6] * sc[40]);
     const amrex::Real qr =
       k_f *
@@ -19233,7 +20727,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 210:  C2H3 + O <=> CH2CHO
     const amrex::Real k_f =
-      10300000 * exp((0.2) * logT - (-214.873516298615) * invT);
+      10300000 * exp((0.2) * logT - (-214.874740803973) * invT);
     const amrex::Real qf = k_f * (sc[3] * sc[40]);
     const amrex::Real qr = k_f *
                            (kc_fast ? (inv_ge[41] * ge[3] * ge[40])
@@ -19248,7 +20742,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 211:  C2H3 + O <=> C2H2 + OH
     const amrex::Real k_f =
-      1030000 * exp((0.2) * logT - (-214.873516298615) * invT);
+      1030000 * exp((0.2) * logT - (-214.874740803973) * invT);
     const amrex::Real qf = k_f * (sc[3] * sc[40]);
     const amrex::Real qr =
       k_f *
@@ -19280,7 +20774,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 213:  C2H2 + O2 <=> 2 HCO
-    const amrex::Real k_f = 6100000 * exp(-(26796.2874541013) * invT);
+    const amrex::Real k_f = 6100000 * exp(-(26796.4401588093) * invT);
     const amrex::Real qf = k_f * (sc[6] * sc[43]);
     const amrex::Real qr =
       k_f *
@@ -19295,7 +20789,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 214:  C2H2 + O2 <=> 2 HCO
-    const amrex::Real k_f = 17 * exp((1.67) * logT - (35708.2546055029) * invT);
+    const amrex::Real k_f = 17 * exp((1.67) * logT - (35708.4580970724) * invT);
     const amrex::Real qf = k_f * (sc[6] * sc[43]);
     const amrex::Real qr =
       k_f *
@@ -19311,7 +20805,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 215:  C2H2 + CH3O2 <=> CH2CHO + CH2O
     const amrex::Real k_f =
-      4.458e-09 * exp((4.301) * logT - (4550.5983732054) * invT);
+      4.458e-09 * exp((4.301) * logT - (4550.62430582001) * invT);
     const amrex::Real qf = k_f * (sc[29] * sc[43]);
     const amrex::Real qr =
       k_f *
@@ -19327,8 +20821,22 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 216:  C2H2 + OH <=> CH2CO + H
-    const amrex::Real k_f =
-      7.528 * exp((1.55) * logT - (1059.77429818474) * invT);
+    amrex::Real k_f;
+    {
+      const amrex::Real logp[6] = {6.92091826550842, 7.83720899738257,
+                                   9.22350335850246, 11.5260884514965,
+                                   13.8286735444906, 16.1312586374846};
+      const int off[7] = {0, 1, 2, 3, 4, 5, 6};
+      const amrex::Real a[6] = {0.001578, 0.01518, 0.3017,
+                                7.528,    5.101,   0.01457};
+      const amrex::Real b[6] = {2.56, 2.28, 1.92, 1.55, 1.65, 2.45};
+      const amrex::Real ea[6] = {-424.968896039708, -146.99042573499,
+                                 300.975602985612,  1059.7803375484,
+                                 1710.9464138958,   2252.91385147397};
+      amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+      k_f = plog_rate(
+        logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+    }
     const amrex::Real qf = k_f * (sc[4] * sc[43]);
     const amrex::Real qr =
       k_f *
@@ -19344,8 +20852,21 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 217:  C2H2 + OH <=> CH3 + CO
-    const amrex::Real k_f =
-      1277 * exp((0.73) * logT - (1297.79578111037) * invT);
+    amrex::Real k_f;
+    {
+      const amrex::Real logp[6] = {6.92091826550842, 7.83720899738257,
+                                   9.22350335850246, 11.5260884514965,
+                                   13.8286735444906, 16.1312586374846};
+      const int off[7] = {0, 1, 2, 3, 4, 5, 6};
+      const amrex::Real a[6] = {0.4757, 4.372, 76.48, 1277, 431.2, 0.825};
+      const amrex::Real b[6] = {1.68, 1.4, 1.05, 0.73, 0.92, 1.77};
+      const amrex::Real ea[6] = {-165.961802147893, 113.97922433747,
+                                 561.089779851124,  1297.80317689332,
+                                 1880.02817715139,  2363.6221488437};
+      amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+      k_f = plog_rate(
+        logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+    }
     const amrex::Real qf = k_f * (sc[4] * sc[43]);
     const amrex::Real qr =
       k_f *
@@ -19362,7 +20883,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 218:  C2H2 + O <=> CH2 + CO
     const amrex::Real k_f =
-      105 * exp((1.35) * logT - (850.436165209976) * invT);
+      105 * exp((1.35) * logT - (850.441011612914) * invT);
     const amrex::Real qf = k_f * (sc[3] * sc[43]);
     const amrex::Real qr =
       k_f *
@@ -19379,7 +20900,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 219:  C2H2 + O <=> H + HCCO
     const amrex::Real k_f =
-      443000 * exp((0.5) * logT - (1423.34833922865) * invT);
+      443000 * exp((0.5) * logT - (1423.35645050126) * invT);
     const amrex::Real qf = k_f * (sc[3] * sc[43]);
     const amrex::Real qr =
       k_f *
@@ -19395,8 +20916,28 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 220:  C2H2 + HO2 <=> CH2CHO + O
-    const amrex::Real k_f =
-      2.48e-10 * exp((4.19) * logT - (4127.88630959612) * invT);
+    amrex::Real k_f;
+    {
+      const amrex::Real logp[8] = {
+        6.92091826550842, 9.22350335850246, 10.3740753861013, 11.5260884514965,
+        12.6766604790953, 13.8286735444906, 14.9792455720894, 16.1312586374846};
+      const int off[9] = {0, 2, 4, 6, 8, 10, 12, 14, 16};
+      const amrex::Real a[16] = {
+        5.5,           2.94e-10, 116,           6.14e-09, 12,        5.44e-10,
+        30.2,          2.48e-10, 1.98e+68,      0.0657,   750000000, 2.92e-07,
+        8630000000000, 1.95e-06, 5780000000000, 1.1e-07};
+      const amrex::Real b[16] = {1.19,  4.16, 0.77,   3.81, 1.09,  4.09,
+                                 0.98,  4.19, -16.33, 1.85, -1.17, 3.38,
+                                 -2.27, 3.17, -2.09,  3.52};
+      const amrex::Real ea[16] = {
+        6481.4675914641,  3892.90631114645, 6843.78565558321, 4224.02476418864,
+        6567.01491215889, 4047.89792746407, 6697.85199086857, 4127.90983329038,
+        54951.5730580652, 6219.79343404475, 9234.07843970235, 5329.09485975193,
+        11186.5702296776, 5907.79732327551, 12253.3956406949, 6028.57001131521};
+      amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+      k_f = plog_rate(
+        logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+    }
     const amrex::Real qf = k_f * (sc[10] * sc[43]);
     const amrex::Real qr =
       k_f *
@@ -19412,8 +20953,28 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 221:  C2H2 + HO2 <=> CH2CO + OH
-    const amrex::Real k_f =
-      3.28e-21 * exp((6.7) * logT - (5077.45615796962) * invT);
+    amrex::Real k_f;
+    {
+      const amrex::Real logp[8] = {
+        6.92091826550842, 9.22350335850246, 10.3740753861013, 11.5260884514965,
+        12.6766604790953, 13.8286735444906, 14.9792455720894, 16.1312586374846};
+      const int off[9] = {0, 2, 4, 6, 8, 10, 12, 14, 16};
+      const amrex::Real a[16] = {6.25e-13, 1.31e-20, 6.7e-13,  1.29e-20,
+                                 4.18e-13, 3.99e-20, 5.28e-13, 3.28e-21,
+                                 1.04e-12, 8.71e-27, 4.68e-11, 8.36e-28,
+                                 8.99e-07, 6.87e-20, 0.00358,  6.63e-18};
+      const amrex::Real b[16] = {4.75, 6.58, 4.74, 6.59, 4.81, 6.36,
+                                 4.78, 6.7,  4.69, 8.3,  4.22, 8.76,
+                                 2.97, 6.67, 1.97, 6.15};
+      const amrex::Real ea[16] = {
+        7814.99935523583, 5168.06460903232, 7825.06374590581, 5198.25778104225,
+        7754.61301121598, 5168.06460903232, 7779.77398789092, 5077.48509300255,
+        7870.3535039207,  4079.60075807449, 8444.02377210929, 4430.34477292313,
+        9928.52139593065, 6607.27247483879, 11579.0814658066, 7412.42372843682};
+      amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+      k_f = plog_rate(
+        logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+    }
     const amrex::Real qf = k_f * (sc[10] * sc[43]);
     const amrex::Real qr =
       k_f *
@@ -19429,8 +20990,28 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 222:  C2H2 + HO2 <=> CH2O + HCO
-    const amrex::Real k_f =
-      80.7000000000001 * exp((0.6) * logT - (5459.90082398121) * invT);
+    amrex::Real k_f;
+    {
+      const amrex::Real logp[8] = {
+        6.92091826550842, 9.22350335850246, 10.3740753861013, 11.5260884514965,
+        12.6766604790953, 13.8286735444906, 14.9792455720894, 16.1312586374846};
+      const int off[9] = {0, 2, 4, 6, 8, 10, 12, 14, 16};
+      const amrex::Real a[16] = {39000000,   8.43e-06, 4.26e-06,    15600000,
+                                 2.59e-12,   6900,     3.33e+96,    80.7,
+                                 5220000000, 3.54e-06, 7.32e+29,    9.84,
+                                 1.78e+22,   0.0179,   24700000000, 4.32e-12};
+      const amrex::Real b[16] = {-1.17,  2.56, 2.64,  -1.05, 4.34,  0,
+                                 -24.18, 0.6,  -1.75, 2.69,  -7.77, 0.91,
+                                 -5.3,   1.7,  -1.7,  4.31};
+      const amrex::Real ea[16] = {
+        6919.26858560803, 3714.76659628789, 3649.85127646655, 6803.52809290331,
+        2277.06838908192, 5897.73293260554, 69746.2273429289, 5459.93193846161,
+        7638.87251851127, 4038.3367563276,  13571.8308184617, 5892.70073727055,
+        12645.906876824,  5661.21975186112, 10079.4872559803, 3436.48619426307};
+      amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+      k_f = plog_rate(
+        logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+    }
     const amrex::Real qf = k_f * (sc[10] * sc[43]);
     const amrex::Real qr =
       k_f *
@@ -19446,7 +21027,28 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 223:  C2H2 + HO2 => CH2O + CO + H
-    const amrex::Real k_f = 188 * exp((0.6) * logT - (5459.90082398121) * invT);
+    amrex::Real k_f;
+    {
+      const amrex::Real logp[8] = {
+        6.92091826550842, 9.22350335850246, 10.3740753861013, 11.5260884514965,
+        12.6766604790953, 13.8286735444906, 14.9792455720894, 16.1312586374846};
+      const int off[9] = {0, 2, 4, 6, 8, 10, 12, 14, 16};
+      const amrex::Real a[16] = {91000000,    1.97e-05, 9.94e-06,    36300000,
+                                 6.05e-12,    16100,    7.77e+96,    188,
+                                 12200000000, 8.26e-06, 1.71e+30,    23,
+                                 4.14e+22,    0.0419,   57700000000, 1.01e-11};
+      const amrex::Real b[16] = {-1.17,  2.56, 2.64,  -1.05, 4.34,  0,
+                                 -24.18, 0.6,  -1.75, 2.69,  -7.77, 0.91,
+                                 -5.3,   1.7,  -1.7,  4.31};
+      const amrex::Real ea[16] = {
+        6919.26858560803, 3714.76659628789, 3649.85127646655, 6803.52809290331,
+        2277.06838908192, 5897.73293260554, 69746.2273429289, 5459.93193846161,
+        7638.87251851127, 4038.3367563276,  13571.8308184617, 5892.70073727055,
+        12645.906876824,  5661.21975186112, 10079.4872559803, 3436.48619426307};
+      amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+      k_f = plog_rate(
+        logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+    }
     const amrex::Real qf = k_f * (sc[10] * sc[43]);
     const amrex::Real qr = 0.0;
     const amrex::Real qdot = qf - qr;
@@ -19459,8 +21061,28 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 224:  C2H2 + HO2 <=> CH3O + CO
-    const amrex::Real k_f =
-      0.538 * exp((0.86) * logT - (5384.4183241105) * invT);
+    amrex::Real k_f;
+    {
+      const amrex::Real logp[8] = {
+        6.92091826550842, 9.22350335850246, 10.3740753861013, 11.5260884514965,
+        12.6766604790953, 13.8286735444906, 14.9792455720894, 16.1312586374846};
+      const int off[9] = {0, 2, 4, 6, 8, 10, 11, 13, 15};
+      const amrex::Real a[15] = {354000,   0.0289,        278,      9.67e-13,
+                                 80.6,     1.84e-14,      8.94e+63, 0.538,
+                                 5660000,  5.37e-10,      3.3e+17,  2.43e+16,
+                                 8.11e-06, 1170000000000, 6.86e-10};
+      const amrex::Real b[15] = {0,     1.23,   0.01, 4.15,  0.18,
+                                 4.62,  -15.85, 0.86, -1.25, 3.42,
+                                 -4.45, -3.96,  2.3,  -2.57, 3.42};
+      const amrex::Real ea[15] = {
+        24914.3991035239, 4983.38304023828, 5998.37683930529, 2603.15464678912,
+        5862.50756526062, 2273.04263281393, 51580.0021836235, 5384.44900843679,
+        7331.90860307702, 3632.23859279409, 10673.2863055088, 11397.922433747,
+        5313.99827374697, 11251.9887690324, 4694.53502800999};
+      amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+      k_f = plog_rate(
+        logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+    }
     const amrex::Real qf = k_f * (sc[10] * sc[43]);
     const amrex::Real qr =
       k_f *
@@ -19476,8 +21098,28 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 225:  C2H2 + HO2 <=> CH3 + CO2
-    const amrex::Real k_f =
-      1.38 * exp((0.68) * logT - (5439.77215734902) * invT);
+    amrex::Real k_f;
+    {
+      const amrex::Real logp[8] = {
+        6.92091826550842, 9.22350335850246, 10.3740753861013, 11.5260884514965,
+        12.6766604790953, 13.8286735444906, 14.9792455720894, 16.1312586374846};
+      const int off[9] = {0, 2, 4, 6, 8, 10, 12, 14, 16};
+      const amrex::Real a[16] = {1.15e-13,  201,      1.1e-13,    201,
+                                 1.75e+136, 0.155,    3.96e+78,   1.38,
+                                 50200000,  9.29e-09, 8.56e+22,   0.0186,
+                                 1.28e+21,  0.000289, 1710000000, 3.9e-13};
+      const amrex::Real b[16] = {4.31,  0,    4.32, 0,   -35.04, 0.95,
+                                 -19.8, 0.68, -1.6, 3,   -6.15,  1.26,
+                                 -5.42, 1.79, -1.8, 4.21};
+      const amrex::Real ea[16] = {
+        2321.85492756331, 5932.95829995045, 2325.8806838313,  5927.92610461546,
+        94957.5259712171, 5132.83924168741, 60285.7001131521, 5439.80315712166,
+        7538.22861181151, 3854.15840706705, 12092.3653899753, 5651.15536119114,
+        12771.7117601987, 5656.18755652613, 10250.5818973699, 3680.54766800997};
+      amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+      k_f = plog_rate(
+        logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+    }
     const amrex::Real qf = k_f * (sc[10] * sc[43]);
     const amrex::Real qr =
       k_f *
@@ -19493,8 +21135,19 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 227:  CH3CHO <=> CH4 + CO
-    const amrex::Real k_f =
-      1.867e+45 * exp((-9.43) * logT - (44995.118172929) * invT);
+    amrex::Real k_f;
+    {
+      const amrex::Real logp[4] = {
+        8.53035617794252, 9.22350335850246, 11.5260884514965, 13.8286735444906};
+      const int off[5] = {0, 1, 2, 3, 4};
+      const amrex::Real a[4] = {5.124e+45, 1.438e+45, 1.867e+45, 1.639e+45};
+      const amrex::Real b[4] = {-9.85, -9.65, -9.43, -9.1};
+      const amrex::Real ea[4] = {
+        44795.5964329931, 44245.577482879, 44995.3745877921, 46695.250171951};
+      amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+      k_f = plog_rate(
+        logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+    }
     const amrex::Real qf = k_f * (sc[48]);
     const amrex::Real qr = k_f *
                            (kc_fast ? (inv_ge[27] * ge[48] * inv_ge[26])
@@ -19508,8 +21161,19 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 228:  CH3CHO <=> CH2CO + H2
-    const amrex::Real k_f =
-      8.54399999999994e+44 * exp((-9.77) * logT - (45744.911004978) * invT);
+    amrex::Real k_f;
+    {
+      const amrex::Real logp[4] = {
+        8.53035617794252, 9.22350335850246, 11.5260884514965, 13.8286735444906};
+      const int off[5] = {0, 1, 2, 3, 4};
+      const amrex::Real a[4] = {3.979e+44, 7.38e+44, 8.544e+44, 2.219e+45};
+      const amrex::Real b[4] = {-10.07, -10.05, -9.77, -9.55};
+      const amrex::Real ea[4] = {
+        43995.4773747301, 44495.6775910279, 45745.1716927053, 47744.9661188294};
+      amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+      k_f = plog_rate(
+        logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+    }
     const amrex::Real qf = k_f * (sc[48]);
     const amrex::Real qr = k_f *
                            (kc_fast ? (inv_ge[1] * inv_ge[42] * ge[48])
@@ -19524,7 +21188,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 229:  CH3CHO + H <=> CH2CHO + H2
     const amrex::Real k_f =
-      0.105 * exp((2.5) * logT - (4046.36520973575) * invT);
+      0.105 * exp((2.5) * logT - (4046.38826886358) * invT);
     const amrex::Real qf = k_f * (sc[2] * sc[48]);
     const amrex::Real qr =
       k_f *
@@ -19540,7 +21204,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 230:  CH3CHO + OH <=> CH2CHO + H2O
-    const amrex::Real k_f = 85000000 * exp(-(2673.59014542048) * invT);
+    const amrex::Real k_f = 85000000 * exp(-(2673.60538147894) * invT);
     const amrex::Real qf = k_f * (sc[4] * sc[48]);
     const amrex::Real qr =
       k_f *
@@ -19556,7 +21220,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 231:  CH3CHO + HO2 <=> CH2CHO + H2O2
-    const amrex::Real k_f = 11000000 * exp(-(11698.7810466281) * invT);
+    const amrex::Real k_f = 11000000 * exp(-(11698.8477147793) * invT);
     const amrex::Real qf = k_f * (sc[10] * sc[48]);
     const amrex::Real qr =
       k_f *
@@ -19573,7 +21237,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 232:  CH3 + CH3CHO <=> CH2CHO + CH4
     const amrex::Real k_f =
-      1.437e-06 * exp((3.7) * logT - (4456.9900090324) * invT);
+      1.437e-06 * exp((3.7) * logT - (4457.01540819857) * invT);
     const amrex::Real qf = k_f * (sc[28] * sc[48]);
     const amrex::Real qr =
       k_f *
@@ -19590,7 +21254,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 233:  CH3CHO + CH3O2 <=> CH2CHO + CH3O2H
     const amrex::Real k_f =
-      8.23e-09 * exp((4.2759) * logT - (8462.59466883797) * invT);
+      8.23e-09 * exp((4.2759) * logT - (8462.64289484874) * invT);
     const amrex::Real qf = k_f * (sc[29] * sc[48]);
     const amrex::Real qr =
       k_f *
@@ -19607,7 +21271,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 234:  CH3CHO + CH3O2 <=> CH2CHO + CH3O2H
     const amrex::Real k_f =
-      7.08e-15 * exp((5.6571) * logT - (5887.13177324942) * invT);
+      7.08e-15 * exp((5.6571) * logT - (5887.16532240206) * invT);
     const amrex::Real qf = k_f * (sc[29] * sc[48]);
     const amrex::Real qr =
       k_f *
@@ -19649,8 +21313,22 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 237:  CH2CHO <=> CH2CO + H
-    const amrex::Real k_f =
-      1.32e+34 * exp((-6.57) * logT - (24886.0769907066) * invT);
+    amrex::Real k_f;
+    {
+      const amrex::Real logp[6] = {6.92091826550842, 7.83720899738257,
+                                   9.22350335850246, 11.5260884514965,
+                                   13.8286735444906, 16.1312586374846};
+      const int off[7] = {0, 1, 2, 3, 4, 5, 6};
+      const amrex::Real a[6] = {2.39e+25, 2.48e+27, 2.37e+30,
+                                1.32e+34, 3.46e+36, 1.18e+36};
+      const amrex::Real b[6] = {-4.8, -5.23, -5.86, -6.57, -6.92, -6.48};
+      const amrex::Real ea[6] = {21851.8050226504, 22294.6382121293,
+                                 23205.4655677621, 24886.218809648,
+                                 26660.0676652311, 27763.1248826604};
+      amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+      k_f = plog_rate(
+        logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+    }
     const amrex::Real qf = k_f * (sc[41]);
     const amrex::Real qr = k_f *
                            (kc_fast ? (ge[41] * inv_ge[42] * inv_ge[2])
@@ -19664,8 +21342,22 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 238:  CH2CHO <=> CH3 + CO
-    const amrex::Real k_f =
-      6.51000000000001e+34 * exp((-6.87) * logT - (23747.2976759905) * invT);
+    amrex::Real k_f;
+    {
+      const amrex::Real logp[6] = {6.92091826550842, 7.83720899738257,
+                                   9.22350335850246, 11.5260884514965,
+                                   13.8286735444906, 16.1312586374846};
+      const int off[7] = {0, 1, 2, 3, 4, 5, 6};
+      const amrex::Real a[6] = {1.16e+30, 1.54e+31, 6.37e+32,
+                                6.51e+34, 2.15e+35, 2.23e+33};
+      const amrex::Real b[6] = {-6.07, -6.27, -6.57, -6.87, -6.67, -5.97};
+      const amrex::Real ea[6] = {20799.069758571,  21375.7593439606,
+                                 22283.5673823923, 23747.4330053403,
+                                 24933.5214457968, 25386.4190259457};
+      amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+      k_f = plog_rate(
+        logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+    }
     const amrex::Real qf = k_f * (sc[41]);
     const amrex::Real qr = k_f *
                            (kc_fast ? (ge[41] * inv_ge[26] * inv_ge[28])
@@ -19679,8 +21371,22 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 239:  CH2CHO + H <=> CH3 + HCO
-    const amrex::Real k_f =
-      1.9282e+16 * exp((-2.3) * logT - (3871.09484503597) * invT);
+    amrex::Real k_f;
+    {
+      const amrex::Real logp[6] = {4.61833317251437, 6.92091826550842,
+                                   9.22350335850246, 11.5260884514965,
+                                   13.8286735444906, 16.1312586374846};
+      const int off[7] = {0, 1, 2, 3, 4, 5, 6};
+      const amrex::Real a[6] = {148650000000, 193310000000, 2535800000000,
+                                1.9282e+16,   2.7876e+19,   746730000000000};
+      const amrex::Real b[6] = {-0.903, -0.935, -1.243, -2.3, -3.1, -1.693};
+      const amrex::Real ea[6] = {1521.48425953352, 1569.94430060945,
+                                 2043.97710116529, 3871.11690534596,
+                                 6267.29735800703, 6757.88608121498};
+      amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+      k_f = plog_rate(
+        logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+    }
     const amrex::Real qf = k_f * (sc[2] * sc[41]);
     const amrex::Real qr =
       k_f *
@@ -19744,8 +21450,19 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 243:  CH2CHO + O2 <=> CH2CO + HO2
-    const amrex::Real k_f =
-      0.251 * exp((2.33) * logT - (11976.5566461523) * invT);
+    amrex::Real k_f;
+    {
+      const amrex::Real logp[4] = {
+        6.92091826550842, 9.22350335850246, 11.5260884514965, 13.8286735444906};
+      const int off[5] = {0, 1, 2, 3, 4};
+      const amrex::Real a[4] = {0.188, 0.188, 0.251, 70.5};
+      const amrex::Real b[4] = {2.37, 2.37, 2.33, 1.63};
+      const amrex::Real ea[4] = {
+        11941.3995299257, 13773.1186318612, 11976.6248972706, 12726.4220021838};
+      amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+      k_f = plog_rate(
+        logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+    }
     const amrex::Real qf = k_f * (sc[6] * sc[41]);
     const amrex::Real qr =
       k_f *
@@ -19761,8 +21478,20 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 244:  CH2CHO + O2 => CH2O + CO + OH
-    const amrex::Real k_f =
-      16500000000000.1 * exp((-2.22) * logT - (5203.2603244208) * invT);
+    amrex::Real k_f;
+    {
+      const amrex::Real logp[4] = {
+        6.92091826550842, 9.22350335850246, 11.5260884514965, 13.8286735444906};
+      const int off[5] = {0, 1, 2, 3, 4};
+      const amrex::Real a[4] = {
+        268000000000, 152000000000000, 16500000000000, 89530000};
+      const amrex::Real b[4] = {-1.84, -2.58, -2.22, -0.6};
+      const amrex::Real ea[4] = {
+        3286.02355374694, 4518.91141081892, 5203.28997637724, 5092.58167900751};
+      amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+      k_f = plog_rate(
+        logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+    }
     const amrex::Real qf = k_f * (sc[6] * sc[41]);
     const amrex::Real qr = 0.0;
     const amrex::Real qdot = qf - qr;
@@ -19776,7 +21505,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 246:  CH2CO + H <=> H2 + HCCO
     const amrex::Real k_f =
-      1401000000 * exp((-0.171) * logT - (4419.85261909601) * invT);
+      1401000000 * exp((-0.171) * logT - (4419.87780662636) * invT);
     const amrex::Real qf = k_f * (sc[2] * sc[42]);
     const amrex::Real qr =
       k_f *
@@ -19793,7 +21522,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 247:  CH2CO + OH => H2O + HCCO
     const amrex::Real k_f =
-      0.0393 * exp((2.45) * logT - (2276.55219610055) * invT);
+      0.0393 * exp((2.45) * logT - (2276.56516954842) * invT);
     const amrex::Real qf = k_f * (sc[4] * sc[42]);
     const amrex::Real qr = 0.0;
     const amrex::Real qdot = qf - qr;
@@ -19806,7 +21535,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 248:  CH2CO + OH => H2O + HCCO
     const amrex::Real k_f =
-      0.00026 * exp((2.7) * logT - (643.614115564236) * invT);
+      0.00026 * exp((2.7) * logT - (643.617783344921) * invT);
     const amrex::Real qf = k_f * (sc[4] * sc[42]);
     const amrex::Real qr = 0.0;
     const amrex::Real qdot = qf - qr;
@@ -19819,7 +21548,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 249:  CH2CO + OH <=> CH2OH + CO
     const amrex::Real k_f =
-      35 * exp((1.41) * logT - (-628.517615590095) * invT);
+      35 * exp((1.41) * logT - (-628.521197339959) * invT);
     const amrex::Real qf = k_f * (sc[4] * sc[42]);
     const amrex::Real qr =
       k_f *
@@ -19836,7 +21565,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 250:  CH2CO + OH <=> CH2OH + CO
     const amrex::Real k_f =
-      4.09 * exp((1.76) * logT - (1050.71639820025) * invT);
+      4.09 * exp((1.76) * logT - (1050.72238594542) * invT);
     const amrex::Real qf = k_f * (sc[4] * sc[42]);
     const amrex::Real qr =
       k_f *
@@ -19852,8 +21581,30 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 251:  CH2CO + OH => CH3 + CO2
-    const amrex::Real k_f =
-      306 * exp((0.91) * logT - (188.605606343609) * invT);
+    amrex::Real k_f;
+    {
+      const amrex::Real logp[8] = {
+        2.31574807952033, 4.61833317251437, 6.92091826550842, 11.5260884514965,
+        13.8286735444906, 14.5218207250505, 15.4381114569247, 16.1312586374846};
+      const int off[9] = {0, 2, 4, 6, 8, 10, 12, 14, 16};
+      const amrex::Real a[16] = {1170000,  3.61e-21, 1170000,  2.81e-13,
+                                 1540000,  1.34e-14, 2.7e+19,  306,
+                                 4.64e+17, 0.392,    4.58e+16, 0.0422,
+                                 1.7e+16,  0.00099,  9.59e+15, 2.67e-05};
+      const amrex::Real b[16] = {-0.11, -15.54, -0.11, -0.8, -0.15, -0.62,
+                                 -3.95, 0.91,   -3.26, 1.68, -2.93, 1.93,
+                                 -2.76, 2.38,   -2.66, 2.83};
+      const amrex::Real ea[16] = {
+        18.4681568794047,  -45581.6253443182, 18.3171910193551,
+        -13375.5752003972, 67.1294857687353,  -14029.7605939456,
+        5026.15670058567,  188.606681155337,  6491.53198213408,
+        217.189550658067,  6848.8178509182,   175.37200742432,
+        7674.09788585618,  98.8323163791576,  8388.66962342443,
+        1.5096586004963};
+      amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+      k_f = plog_rate(
+        logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+    }
     const amrex::Real qf = k_f * (sc[4] * sc[42]);
     const amrex::Real qr = 0.0;
     const amrex::Real qdot = qf - qr;
@@ -19866,7 +21617,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 252:  CH2CO + H <=> CH3 + CO
     const amrex::Real k_f =
-      780 * exp((1.45) * logT - (1398.94233093712) * invT);
+      780 * exp((1.45) * logT - (1398.95030312657) * invT);
     const amrex::Real qf = k_f * (sc[2] * sc[42]);
     const amrex::Real qr =
       k_f *
@@ -19882,7 +21633,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 253:  CH2CO + O2 => CH2O + CO2
-    const amrex::Real k_f = 100000000 * exp(-(18619.0166347746) * invT);
+    const amrex::Real k_f = 100000000 * exp(-(18619.1227394543) * invT);
     const amrex::Real qf = k_f * (sc[6] * sc[42]);
     const amrex::Real qr = 0.0;
     const amrex::Real qdot = qf - qr;
@@ -19894,7 +21645,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 254:  CH2CO + O2 => CO + HCO + OH
-    const amrex::Real k_f = 300000000 * exp(-(20128.6666321888) * invT);
+    const amrex::Real k_f = 300000000 * exp(-(20128.7813399506) * invT);
     const amrex::Real qf = k_f * (sc[6] * sc[42]);
     const amrex::Real qr = 0.0;
     const amrex::Real qdot = qf - qr;
@@ -19907,7 +21658,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 255:  CH2CO + O2 => HCCO + HO2
-    const amrex::Real k_f = 13.6 * exp((2) * logT - (27438.5932063345) * invT);
+    const amrex::Real k_f = 13.6 * exp((2) * logT - (27438.7495713671) * invT);
     const amrex::Real qf = k_f * (sc[6] * sc[42]);
     const amrex::Real qr = 0.0;
     const amrex::Real qdot = qf - qr;
@@ -19919,7 +21670,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 256:  CH2CO + O <=> CH2 + CO2
-    const amrex::Real k_f = 1800000 * exp(-(679.342498836372) * invT);
+    const amrex::Real k_f = 1800000 * exp(-(679.346370223334) * invT);
     const amrex::Real qf = k_f * (sc[3] * sc[42]);
     const amrex::Real qr =
       k_f *
@@ -19936,7 +21687,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 257:  CH2CO + CH3 <=> C2H5 + CO
     const amrex::Real k_f =
-      0.04769 * exp((2.312) * logT - (4764.45539183909) * invT);
+      0.04769 * exp((2.312) * logT - (4764.48254316631) * invT);
     const amrex::Real qf = k_f * (sc[28] * sc[42]);
     const amrex::Real qr =
       k_f *
@@ -19953,7 +21704,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 258:  HCCO + O2 => 2 CO + OH
     const amrex::Real k_f =
-      286500 * exp((-0.02) * logT - (513.280999120814) * invT);
+      286500 * exp((-0.02) * logT - (513.283924168741) * invT);
     const amrex::Real qf = k_f * (sc[6] * sc[49]);
     const amrex::Real qr = 0.0;
     const amrex::Real qdot = qf - qr;
@@ -19966,7 +21717,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 259:  HCCO + O2 => CO + CO2 + H
     const amrex::Real k_f =
-      7170000 * exp((-0.142) * logT - (578.699165675428) * invT);
+      7170000 * exp((-0.142) * logT - (578.702463523581) * invT);
     const amrex::Real qf = k_f * (sc[6] * sc[49]);
     const amrex::Real qr = 0.0;
     const amrex::Real qdot = qf - qr;
@@ -19980,7 +21731,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 260:  HCCO + O2 => CO + HCO + O
     const amrex::Real k_f =
-      0.000327 * exp((2.692) * logT - (1781.89021361451) * invT);
+      0.000327 * exp((2.692) * logT - (1781.90036811913) * invT);
     const amrex::Real qf = k_f * (sc[6] * sc[49]);
     const amrex::Real qr = 0.0;
     const amrex::Real qdot = qf - qr;
@@ -19994,7 +21745,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 261:  HCCO + OH <=> CH2CO + O
     const amrex::Real k_f =
-      1.265 * exp((1.99) * logT - (5676.28399027724) * invT);
+      1.265 * exp((1.99) * logT - (5676.31633786608) * invT);
     const amrex::Real qf = k_f * (sc[4] * sc[49]);
     const amrex::Real qr =
       k_f *
@@ -20010,8 +21761,17 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 262:  HCCO + OH <=> CH2O + CO
-    const amrex::Real k_f =
-      1.187e+15 * exp((-2.459) * logT - (1271.93044448801) * invT);
+    amrex::Real k_f;
+    {
+      const amrex::Real logp[2] = {11.5260884514965, 16.1312586374846};
+      const int off[3] = {0, 1, 2};
+      const amrex::Real a[2] = {1.187e+15, 110};
+      const amrex::Real b[2] = {-2.459, 0.11};
+      const amrex::Real ea[2] = {1271.93769287148, 26.1674157419358};
+      amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+      k_f = plog_rate(
+        logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+    }
     const amrex::Real qf = k_f * (sc[4] * sc[49]);
     const amrex::Real qr =
       k_f *
@@ -20027,8 +21787,21 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 263:  HCCO + OH => 2 CO + 2 H
-    const amrex::Real k_f =
-      263.8 * exp((1.41) * logT - (427.230949268207) * invT);
+    amrex::Real k_f;
+    {
+      const amrex::Real logp[5] = {
+        6.92091826550842, 9.22350335850246, 11.5260884514965, 13.8286735444906,
+        16.1312586374846};
+      const int off[6] = {0, 1, 2, 3, 4, 5};
+      const amrex::Real a[5] = {263.2, 263.2, 263.8, 296.3, 819};
+      const amrex::Real b[5] = {1.41, 1.41, 1.41, 1.4, 1.28};
+      const amrex::Real ea[5] = {
+        425.220505806457, 425.220505806457, 427.233383940452, 461.452312218368,
+        770.42910578661};
+      amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+      k_f = plog_rate(
+        logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+    }
     const amrex::Real qf = k_f * (sc[4] * sc[49]);
     const amrex::Real qr = 0.0;
     const amrex::Real qdot = qf - qr;
@@ -20040,8 +21813,21 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 264:  HCCO + OH <=> CH2 + CO2
-    const amrex::Real k_f =
-      208200000000001 * exp((-2.415) * logT - (1057.25821485572) * invT);
+    amrex::Real k_f;
+    {
+      const amrex::Real logp[4] = {
+        6.92091826550842, 9.22350335850246, 11.5260884514965, 13.8286735444906};
+      const int off[5] = {0, 1, 3, 5, 6};
+      const amrex::Real a[6] = {10180000000000, 7912000000000,   657200000,
+                                1.47e+21,       208200000000000, 2.126e+18};
+      const amrex::Real b[6] = {-2.08, -2.018, -1.035, -4.654, -2.415, -3.6};
+      const amrex::Real ea[6] = {22.1416594739457, 10.2656784833748,
+                                 1629.57581532905, 1095.10634880001,
+                                 1057.26423988091, 1004.97973035039};
+      amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+      k_f = plog_rate(
+        logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+    }
     const amrex::Real qf = k_f * (sc[4] * sc[49]);
     const amrex::Real qr =
       k_f *
@@ -20086,7 +21872,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 267:  H + HCCO <=> CH2 + CO
     const amrex::Real k_f =
-      0.0105 * exp((2.77) * logT - (736.205982072305) * invT);
+      0.0105 * exp((2.77) * logT - (736.210177508694) * invT);
     const amrex::Real qf = k_f * (sc[2] * sc[49]);
     const amrex::Real qr =
       k_f *
@@ -20114,7 +21900,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 269:  CH3CHO + H <=> C2H5O
     const amrex::Real k_f =
-      46.1 * exp((1.71) * logT - (3567.80616055546) * invT);
+      46.1 * exp((1.71) * logT - (3567.82649250625) * invT);
     const amrex::Real qf = k_f * (sc[2] * sc[48]);
     const amrex::Real qr = k_f *
                            (kc_fast ? (inv_ge[47] * ge[48] * ge[2])
@@ -20128,7 +21914,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 271:  C2H5O + O2 <=> CH3CHO + HO2
-    const amrex::Real k_f = 42800 * exp(-(552.028682387778) * invT);
+    const amrex::Real k_f = 42800 * exp(-(552.031828248146) * invT);
     const amrex::Real qf = k_f * (sc[6] * sc[47]);
     const amrex::Real qr =
       k_f *
@@ -20175,7 +21961,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 276:  C3H8 + IC3H7 <=> C3H8 + NC3H7
     const amrex::Real k_f =
-      8.44e-09 * exp((4.2) * logT - (4390.06219248037) * invT);
+      8.44e-09 * exp((4.2) * logT - (4390.08721024323) * invT);
     const amrex::Real qf = k_f * (sc[50] * sc[55]);
     const amrex::Real qr =
       k_f *
@@ -20191,7 +21977,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 277:  C3H8 + O2 <=> HO2 + NC3H7
-    const amrex::Real k_f = 39700000 * exp(-(25613.7282894602) * invT);
+    const amrex::Real k_f = 39700000 * exp(-(25613.8742550872) * invT);
     const amrex::Real qf = k_f * (sc[6] * sc[50]);
     const amrex::Real qr =
       k_f *
@@ -20208,7 +21994,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 278:  C3H8 + H <=> H2 + NC3H7
     const amrex::Real k_f =
-      7.7 * exp((2.25) * logT - (3737.89339359746) * invT);
+      7.7 * exp((2.25) * logT - (3737.91469482883) * invT);
     const amrex::Real qf = k_f * (sc[2] * sc[50]);
     const amrex::Real qr =
       k_f *
@@ -20225,7 +22011,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 279:  C3H8 + H <=> H2 + IC3H7
     const amrex::Real k_f =
-      6.1 * exp((2.22) * logT - (2495.95466239141) * invT);
+      6.1 * exp((2.22) * logT - (2495.96888615388) * invT);
     const amrex::Real qf = k_f * (sc[2] * sc[50]);
     const amrex::Real qr =
       k_f *
@@ -20242,7 +22028,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 280:  C3H8 + O <=> NC3H7 + OH
     const amrex::Real k_f =
-      3.71 * exp((2.4) * logT - (2770.20774525498) * invT);
+      3.71 * exp((2.4) * logT - (2770.22353191071) * invT);
     const amrex::Real qf = k_f * (sc[3] * sc[50]);
     const amrex::Real qr =
       k_f *
@@ -20259,7 +22045,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 281:  C3H8 + OH <=> H2O + NC3H7
     const amrex::Real k_f =
-      6.86508 * exp((2) * logT - (340.833176699529) * invT);
+      6.86508 * exp((2) * logT - (340.835119014515) * invT);
     const amrex::Real qf = k_f * (sc[4] * sc[50]);
     const amrex::Real qr =
       k_f *
@@ -20276,7 +22062,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 282:  C3H8 + OH <=> H2O + IC3H7
     const amrex::Real k_f =
-      5.3 * exp((1.93) * logT - (-121.275216458937) * invT);
+      5.3 * exp((1.93) * logT - (-121.275907573203) * invT);
     const amrex::Real qf = k_f * (sc[4] * sc[50]);
     const amrex::Real qr =
       k_f *
@@ -20293,7 +22079,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 283:  C3H8 + HO2 <=> H2O2 + NC3H7
     const amrex::Real k_f =
-      2.704e-07 * exp((4.125) * logT - (7636.81612025243) * invT);
+      2.704e-07 * exp((4.125) * logT - (7636.85964037727) * invT);
     const amrex::Real qf = k_f * (sc[10] * sc[50]);
     const amrex::Real qr =
       k_f *
@@ -20310,7 +22096,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 284:  C3H8 + HO2 <=> H2O2 + IC3H7
     const amrex::Real k_f =
-      6.324e-06 * exp((3.67) * logT - (6751.15478843612) * invT);
+      6.324e-06 * exp((3.67) * logT - (6751.19326141944) * invT);
     const amrex::Real qf = k_f * (sc[10] * sc[50]);
     const amrex::Real qr =
       k_f *
@@ -20327,7 +22113,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 285:  C3H8 + CH3 <=> CH4 + IC3H7
     const amrex::Real k_f =
-      1.51e-06 * exp((3.46) * logT - (2757.62732860986) * invT);
+      1.51e-06 * exp((3.46) * logT - (2757.64304357324) * invT);
     const amrex::Real qf = k_f * (sc[28] * sc[50]);
     const amrex::Real qr =
       k_f *
@@ -20344,7 +22130,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 286:  C3H8 + CH3 <=> CH4 + NC3H7
     const amrex::Real k_f =
-      3.45e-05 * exp((3.44) * logT - (5233.45332436908) * invT);
+      3.45e-05 * exp((3.44) * logT - (5233.48314838716) * invT);
     const amrex::Real qf = k_f * (sc[28] * sc[50]);
     const amrex::Real qr =
       k_f *
@@ -20361,7 +22147,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 287:  C2H3 + C3H8 <=> C2H4 + NC3H7
     const amrex::Real k_f =
-      0.00084 * exp((3.05) * logT - (3019.29999482832) * invT);
+      0.00084 * exp((3.05) * logT - (3019.31720099259) * invT);
     const amrex::Real qf = k_f * (sc[40] * sc[50]);
     const amrex::Real qr =
       k_f *
@@ -20378,7 +22164,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 288:  C2H5 + C3H8 <=> C2H6 + NC3H7
     const amrex::Real k_f =
-      3.132e-07 * exp((3.76) * logT - (4823.73431507088) * invT);
+      3.132e-07 * exp((3.76) * logT - (4823.76180421247) * invT);
     const amrex::Real qf = k_f * (sc[38] * sc[50]);
     const amrex::Real qr =
       k_f *
@@ -20395,7 +22181,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 289:  C3H8 + CH3O2 <=> CH3O2H + NC3H7
     const amrex::Real k_f =
-      6.71e-06 * exp((3.72) * logT - (8504.36165209976) * invT);
+      6.71e-06 * exp((3.72) * logT - (8504.41011612914) * invT);
     const amrex::Real qf = k_f * (sc[29] * sc[50]);
     const amrex::Real qr =
       k_f *
@@ -20412,7 +22198,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 290:  C2H5O2 + C3H8 <=> C2H5O2H + NC3H7
     const amrex::Real k_f =
-      7.14e-06 * exp((3.65) * logT - (8605.00498526071) * invT);
+      7.14e-06 * exp((3.65) * logT - (8605.0540228289) * invT);
     const amrex::Real qf = k_f * (sc[45] * sc[50]);
     const amrex::Real qr =
       k_f *
@@ -20428,7 +22214,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 291:  C3H8 + O2 <=> HO2 + IC3H7
-    const amrex::Real k_f = 39700000 * exp(-(24003.4349588851) * invT);
+    const amrex::Real k_f = 39700000 * exp(-(24003.5717478911) * invT);
     const amrex::Real qf = k_f * (sc[6] * sc[50]);
     const amrex::Real qr =
       k_f *
@@ -20445,7 +22231,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 292:  C3H8 + O <=> IC3H7 + OH
     const amrex::Real k_f =
-      0.549 * exp((2.5) * logT - (1580.10033062682) * invT);
+      0.549 * exp((2.5) * logT - (1580.10933518612) * invT);
     const amrex::Real qf = k_f * (sc[3] * sc[50]);
     const amrex::Real qr =
       k_f *
@@ -20462,7 +22248,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 293:  C2H3 + C3H8 <=> C2H4 + IC3H7
     const amrex::Real k_f =
-      0.00102 * exp((2.92) * logT - (2113.50999637982) * invT);
+      0.00102 * exp((2.92) * logT - (2113.52204069482) * invT);
     const amrex::Real qf = k_f * (sc[40] * sc[50]);
     const amrex::Real qr =
       k_f *
@@ -20479,7 +22265,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 294:  C2H5 + C3H8 <=> C2H6 + IC3H7
     const amrex::Real k_f =
-      1.566e-07 * exp((3.71) * logT - (3298.78653101626) * invT);
+      1.566e-07 * exp((3.71) * logT - (3298.80532989781) * invT);
     const amrex::Real qf = k_f * (sc[38] * sc[50]);
     const amrex::Real qr =
       k_f *
@@ -20496,7 +22282,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 295:  C3H8 + CH3O2 <=> CH3O2H + IC3H7
     const amrex::Real k_f =
-      4.02e-05 * exp((3.41) * logT - (7095.35498784655) * invT);
+      4.02e-05 * exp((3.41) * logT - (7095.3954223326) * invT);
     const amrex::Real qf = k_f * (sc[29] * sc[50]);
     const amrex::Real qr =
       k_f *
@@ -20576,8 +22362,22 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 300:  NC3H7 + O2 <=> C3H6 + HO2
-    const amrex::Real k_f =
-      11800000000000 * exp((-2.35) * logT - (3673.24514854153) * invT);
+    amrex::Real k_f;
+    {
+      const amrex::Real logp[5] = {
+        6.92091826550842, 9.22350335850246, 11.5260884514965, 13.8286735444906,
+        16.1312586374846};
+      const int off[6] = {0, 1, 2, 3, 4, 5};
+      const amrex::Real a[5] = {
+        50500, 7470000000, 11800000000000, 2.63e-06, 0.000737};
+      const amrex::Real b[5] = {0.0206, -1.45, -2.35, 3.46, 2.71};
+      const amrex::Real ea[5] = {
+        252.568399960698, 2069.69161932707, 3673.26608136025, 1248.57320993113,
+        2765.93106928996};
+      amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+      k_f = plog_rate(
+        logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+    }
     const amrex::Real qf = k_f * (sc[6] * sc[51]);
     const amrex::Real qr =
       k_f *
@@ -20593,8 +22393,22 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 301:  IC3H7 + O2 <=> C3H6 + HO2
-    const amrex::Real k_f =
-      4049999999999.99 * exp((-2.07) * logT - (2501.72655754819) * invT);
+    amrex::Real k_f;
+    {
+      const amrex::Real logp[5] = {
+        6.92091826550842, 9.22350335850246, 11.5260884514965, 13.8286735444906,
+        16.1312586374846};
+      const int off[6] = {0, 1, 2, 3, 4, 5};
+      const amrex::Real a[5] = {
+        5910, 160000000, 4050000000000, 491000000000, 98.4};
+      const amrex::Real b[5] = {0.428, -0.845, -2.07, -1.66, 1.34};
+      const amrex::Real ea[5] = {
+        -723.91652430532, 716.468875209538, 2501.74081420311, 3504.44096006674,
+        2706.87825703388};
+      amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+      k_f = plog_rate(
+        logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+    }
     const amrex::Real qf = k_f * (sc[6] * sc[55]);
     const amrex::Real qr =
       k_f *
@@ -20610,8 +22424,25 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 302:  NC3H7 + O2 <=> C3H6OOH1-3
-    const amrex::Real k_f =
-      207000000 * exp((-0.4) * logT - (7627.80854193452) * invT);
+    amrex::Real k_f;
+    {
+      const amrex::Real logp[5] = {
+        6.92091826550842, 9.22350335850246, 11.5260884514965, 13.8286735444906,
+        16.1312586374846};
+      const int off[6] = {0, 2, 4, 6, 8, 10};
+      const amrex::Real a[10] = {3.09e+140, 619,       1.26e+41, 112000000,
+                                 1.3e+17,   207000000, 3.94e-24, 1.02e+15,
+                                 6.58e-21,  1050000000};
+      const amrex::Real b[10] = {-45.9, 0.878, -12.4, -0.531, -4.03,
+                                 -0.4,  8.88,  -2.26, 7.8,    -0.486};
+      const amrex::Real ea[10] = {
+        15741.8140908151, 5629.31563343729, 4127.97525182973, 6993.4934667991,
+        2560.71814352916, 7627.85201072764, -3119.8101418323, 9336.7352245361,
+        -1726.5512516296, 7989.46556749986};
+      amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+      k_f = plog_rate(
+        logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+    }
     const amrex::Real qf = k_f * (sc[6] * sc[51]);
     const amrex::Real qr = k_f *
                            (kc_fast ? (ge[6] * inv_ge[57] * ge[51])
@@ -20625,8 +22456,22 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 303:  NC3H7 + O2 <=> NC3H7O2
-    const amrex::Real k_f =
-      20900100 * exp((-0.499) * logT - (-472.230093174462) * invT);
+    amrex::Real k_f;
+    {
+      const amrex::Real logp[5] = {
+        6.92091826550842, 9.22350335850246, 11.5260884514965, 13.8286735444906,
+        16.1312586374846};
+      const int off[6] = {0, 1, 2, 3, 4, 5};
+      const amrex::Real a[5] = {
+        920, 145001000, 20900100, 115001000000000, 20700100000};
+      const amrex::Real b[5] = {0.405, -0.984, -0.499, -2.42, -1.3};
+      const amrex::Real ea[5] = {
+        -2213.48660102435, -860.907977909688, -472.232784284512,
+        1233.52191368418, 404.296134384045};
+      amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+      k_f = plog_rate(
+        logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+    }
     const amrex::Real qf = k_f * (sc[6] * sc[51]);
     const amrex::Real qr = k_f *
                            (kc_fast ? (ge[6] * inv_ge[54] * ge[51])
@@ -20640,8 +22485,19 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 304:  NC3H7O2 <=> C3H6OOH1-3
-    const amrex::Real k_f =
-      1500 * exp((2.32) * logT - (9963.68998293345) * invT);
+    amrex::Real k_f;
+    {
+      const amrex::Real logp[3] = {
+        11.5260884514965, 13.8286735444906, 16.1312586374846};
+      const int off[4] = {0, 1, 2, 3};
+      const amrex::Real a[3] = {1500, 14400, 7.87};
+      const amrex::Real b[3] = {2.32, 2.06, 3.12};
+      const amrex::Real ea[3] = {
+        9963.74676327556, 9913.42480992569, 9712.13699652618};
+      amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+      k_f = plog_rate(
+        logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+    }
     const amrex::Real qf = k_f * (sc[54]);
     const amrex::Real qr =
       k_f * (kc_fast ? (ge[54] * inv_ge[57]) : exp(-(g_RT[54] - g_RT[57]))) *
@@ -20653,8 +22509,22 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 305:  C3H6OOH1-3 <=> C3H6 + HO2
-    const amrex::Real k_f =
-      1.96999999999999e+26 * exp((-5.97) * logT - (9431.6893238447) * invT);
+    amrex::Real k_f;
+    {
+      const amrex::Real logp[5] = {
+        6.92091826550842, 9.22350335850246, 11.5260884514965, 13.8286735444906,
+        16.1312586374846};
+      const int off[6] = {0, 1, 2, 3, 4, 5};
+      const amrex::Real a[5] = {
+        3.55e-90, 32100, 1.97e+26, 16000000000, 3.45e+17};
+      const amrex::Real b[5] = {27.5, -0.342, -5.97, -0.444, -2.82};
+      const amrex::Real ea[5] = {
+        -17641.3671858662, 2183.58529634385, 9431.74307246067, 8822.34421739366,
+        10859.0246353232};
+      amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+      k_f = plog_rate(
+        logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+    }
     const amrex::Real qf = k_f * (sc[57]);
     const amrex::Real qr = k_f *
                            (kc_fast ? (inv_ge[10] * ge[57] * inv_ge[56])
@@ -20668,8 +22538,22 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 306:  C3H6OOH1-3 + O2 <=> C3H6OOH1-3O2
-    const amrex::Real k_f =
-      7.46999999999997e+30 * exp((-7.85) * logT - (3383.80498670397) * invT);
+    amrex::Real k_f;
+    {
+      const amrex::Real logp[5] = {
+        6.92091826550842, 9.22350335850246, 11.5260884514965, 13.8286735444906,
+        16.1312586374846};
+      const int off[6] = {0, 1, 2, 3, 4, 5};
+      const amrex::Real a[5] = {
+        2.95e+36, 4.3e+36, 7.47e+30, 2.18e+21, 1460000000000};
+      const amrex::Real b[5] = {-10.2, -9.88, -7.85, -4.75, -1.85};
+      const amrex::Real ea[5] = {
+        2950.05406440182, 3787.66297791052, 3383.82427008243, 2026.04738918673,
+        506.158335574399};
+      amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+      k_f = plog_rate(
+        logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+    }
     const amrex::Real qf = k_f * (sc[6] * sc[57]);
     const amrex::Real qr = k_f *
                            (kc_fast ? (ge[6] * inv_ge[58] * ge[57])
@@ -20683,8 +22567,22 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 307:  C3H6OOH1-3 + O2 => OCHCH2CH2O + 2 OH
-    const amrex::Real k_f =
-      3.70000000000001e+21 * exp((-5.03) * logT - (4355.05340904034) * invT);
+    amrex::Real k_f;
+    {
+      const amrex::Real logp[5] = {
+        6.92091826550842, 9.22350335850246, 11.5260884514965, 13.8286735444906,
+        16.1312586374846};
+      const int off[6] = {0, 1, 2, 3, 4, 5};
+      const amrex::Real a[5] = {
+        6.2e+24, 2.42e+26, 3.7e+21, 3580000000, 6.32e-06};
+      const amrex::Real b[5] = {-6.23, -6.58, -5.03, -1.36, 3.02};
+      const amrex::Real ea[5] = {
+        2637.65034581046, 4098.58219887807, 4355.07822729772, 3012.13625824957,
+        817.766967302839};
+      amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+      k_f = plog_rate(
+        logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+    }
     const amrex::Real qf = k_f * (sc[6] * sc[57]);
     const amrex::Real qr = 0.0;
     const amrex::Real qdot = qf - qr;
@@ -20696,8 +22594,19 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 308:  C3H6OOH1-3O2 <=> C3KET13 + OH
-    const amrex::Real k_f =
-      1.5e+19 * exp((-2.88) * logT - (10466.9066487382) * invT);
+    amrex::Real k_f;
+    {
+      const amrex::Real logp[3] = {
+        11.5260884514965, 13.8286735444906, 16.1312586374846};
+      const int off[4] = {0, 1, 2, 3};
+      const amrex::Real a[3] = {1.5e+19, 803000000000, 301000};
+      const amrex::Real b[3] = {-2.88, -0.538, 1.48};
+      const amrex::Real ea[3] = {
+        10466.9662967743, 9259.23941637729, 8152.15644268001};
+      amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+      k_f = plog_rate(
+        logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+    }
     const amrex::Real qf = k_f * (sc[58]);
     const amrex::Real qr = k_f *
                            (kc_fast ? (inv_ge[4] * ge[58] * inv_ge[60])
@@ -20712,7 +22621,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 309:  NC3H7O2 <=> C3H6 + HO2
     const amrex::Real k_f =
-      187200000 * exp((1.25) * logT - (14895.2133078197) * invT);
+      187200000 * exp((1.25) * logT - (14895.2981915635) * invT);
     const amrex::Real qf = k_f * (sc[54]);
     const amrex::Real qr = k_f *
                            (kc_fast ? (inv_ge[10] * ge[54] * inv_ge[56])
@@ -20726,8 +22635,22 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 310:  C3KET13 <=> OCHCH2CH2O + OH
-    const amrex::Real k_f =
-      1.07000000000001e+54 * exp((-12.1) * logT - (28111.0919585159) * invT);
+    amrex::Real k_f;
+    {
+      const amrex::Real logp[5] = {
+        6.92091826550842, 9.22350335850246, 11.5260884514965, 13.8286735444906,
+        16.1312586374846};
+      const int off[6] = {0, 1, 2, 3, 4, 5};
+      const amrex::Real a[5] = {
+        3.41e+64, 1.97e+61, 1.07e+54, 5.29e+43, 4.06e+33};
+      const amrex::Real b[5] = {-15.9, -14.6, -12.1, -8.74, -5.54};
+      const amrex::Real ea[5] = {
+        28714.4110887865, 28840.2662941145, 28111.2521559349, 26604.4619067795,
+        25173.7584510892};
+      amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+      k_f = plog_rate(
+        logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+    }
     const amrex::Real qf = k_f * (sc[60]);
     const amrex::Real qr = k_f *
                            (kc_fast ? (inv_ge[4] * inv_ge[59] * ge[60])
@@ -20742,7 +22665,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 311:  OCHCH2CH2O <=> CH2CHO + CH2O
     const amrex::Real k_f =
-      49400000000 * exp((0.857) * logT - (2923.28625499278) * invT);
+      49400000000 * exp((0.857) * logT - (2923.30291400103) * invT);
     const amrex::Real qf = k_f * (sc[59]);
     const amrex::Real qr = k_f *
                            (kc_fast ? (inv_ge[41] * ge[59] * inv_ge[33])
@@ -20756,7 +22679,8 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 312:  C3KET13 + OH => CH2CO + CH2O + H2O + OH
-    const amrex::Real k_f = 0.639 * exp((2) * logT - (-1682.6709836178) * invT);
+    const amrex::Real k_f =
+      0.639 * exp((2) * logT - (-1682.68057269918) * invT);
     const amrex::Real qf = k_f * (sc[4] * sc[60]);
     const amrex::Real qr = 0.0;
     const amrex::Real qdot = qf - qr;
@@ -20771,7 +22695,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 313:  C3KET13 + OH => CH3CHO + CO + H2O + OH
     const amrex::Real k_f =
-      0.1598 * exp((2) * logT - (-1682.6709836178) * invT);
+      0.1598 * exp((2) * logT - (-1682.68057269918) * invT);
     const amrex::Real qf = k_f * (sc[4] * sc[60]);
     const amrex::Real qr = 0.0;
     const amrex::Real qdot = qf - qr;
@@ -20849,7 +22773,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 318:  C2H4 + IC3H7 <=> C2H5 + C3H6
-    const amrex::Real k_f = 26500 * exp(-(3320.22356097954) * invT);
+    const amrex::Real k_f = 26500 * exp(-(3320.24248202486) * invT);
     const amrex::Real qf = k_f * (sc[34] * sc[55]);
     const amrex::Real qr =
       k_f *
@@ -20879,8 +22803,25 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 320:  C3H6 <=> C2H3 + CH3
-    const amrex::Real k_f =
-      6.69999999999996e+54 * exp((-11.8) * logT - (57286.1852352093) * invT);
+    amrex::Real k_f;
+    {
+      const amrex::Real logp[5] = {
+        6.92091826550842, 9.22350335850246, 11.5260884514965, 13.8286735444906,
+        16.1312586374846};
+      const int off[6] = {0, 2, 4, 6, 8, 10};
+      const amrex::Real a[10] = {1.88e+78, 1.69e+59, 8.73e+76, 2e+60,
+                                 5.8e+75,  6.7e+54,  8.12e+71, 1.06e+47,
+                                 2.15e+64, 7.29e+38};
+      const amrex::Real b[10] = {-18.7, -13.6, -17.9, -13.7, -17.2,
+                                 -11.8, -15.8, -9.27, -13.4, -6.7};
+      const amrex::Real ea[10] = {
+        65418.5393548396, 57009.7409500752, 66424.9784218371, 57814.8922036732,
+        67431.4174888346, 57286.5116934995, 68437.8565558321, 56114.0101804474,
+        67934.6370223334, 54720.0920726558};
+      amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+      k_f = plog_rate(
+        logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+    }
     const amrex::Real qf = k_f * (sc[56]);
     const amrex::Real qr = k_f *
                            (kc_fast ? (inv_ge[28] * ge[56] * inv_ge[40])
@@ -20895,7 +22836,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 321:  C3H6 + O <=> CH2CHO + CH3
     const amrex::Real k_f =
-      924 * exp((1.2) * logT - (-119.916531461265) * invT);
+      924 * exp((1.2) * logT - (-119.917214832756) * invT);
     const amrex::Real qf = k_f * (sc[3] * sc[56]);
     const amrex::Real qr =
       k_f *
@@ -20912,7 +22853,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 322:  C3H6 + O <=> C2H5 + HCO
     const amrex::Real k_f =
-      6230 * exp((0.79) * logT - (-73.9728498732938) * invT);
+      6230 * exp((0.79) * logT - (-73.9732714243186) * invT);
     const amrex::Real qf = k_f * (sc[3] * sc[56]);
     const amrex::Real qr =
       k_f *
@@ -20929,7 +22870,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 323:  C3H6 + O <=> C2H4 + CH2O
     const amrex::Real k_f =
-      0.146 * exp((2.365) * logT - (-418.726587616107) * invT);
+      0.146 * exp((2.365) * logT - (-418.728973824323) * invT);
     const amrex::Real qf = k_f * (sc[3] * sc[56]);
     const amrex::Real qr =
       k_f *
@@ -20945,8 +22886,22 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 324:  C3H6 + H <=> NC3H7
-    const amrex::Real k_f =
-      1.25000000000001e+29 * exp((-7.36) * logT - (4522.91139225282) * invT);
+    amrex::Real k_f;
+    {
+      const amrex::Real logp[6] = {6.92091826550842, 9.22350335850246,
+                                   11.5260884514965, 13.8286735444906,
+                                   16.1312586374846, 18.4338437304786};
+      const int off[7] = {0, 1, 2, 3, 4, 5, 6};
+      const amrex::Real a[6] = {5.63e+32, 3.08e+33,        1.25e+29,
+                                1.38e+21, 150000000000000, 1530000000};
+      const amrex::Real b[6] = {-9.36, -9.12, -7.36, -4.6, -2.27, -0.63};
+      const amrex::Real ea[6] = {4007.64036478417, 4612.00702451619,
+                                 4522.93716708691, 3744.45654876432,
+                                 2927.22802636232, 2278.07482814891};
+      amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+      k_f = plog_rate(
+        logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+    }
     const amrex::Real qf = k_f * (sc[2] * sc[56]);
     const amrex::Real qr = k_f *
                            (kc_fast ? (ge[56] * inv_ge[51] * ge[2])
@@ -20960,7 +22915,25 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 325:  C3H6 + H <=> C2H4 + CH3
-    const amrex::Real k_f = 1e-16;
+    amrex::Real k_f;
+    {
+      const amrex::Real logp[5] = {
+        4.88069743698186, 8.30721262662831, 11.5260884514965, 13.8286735444906,
+        16.1312586374846};
+      const int off[6] = {0, 2, 4, 6, 8, 10};
+      const amrex::Real a[10] = {1540,  1e-16,    78800, 1e-16,    2670000,
+                                 1e-16, 9.25e+16, 0.124, 1.32e+17, 0.00251};
+      const amrex::Real b[10] = {1.35, 0,    0.87, 0,     0.47,
+                                 0,    -2.6, 2.52, -2.42, 2.91};
+      const amrex::Real ea[10] = {1279.18405415386, 0,
+                                  1811.38903278216, 0,
+                                  2733.03560838515, 0,
+                                  6490.52554306708, 1851.39498569531,
+                                  8303.12230272964, 2003.26664090524};
+      amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+      k_f = plog_rate(
+        logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+    }
     const amrex::Real qf = k_f * (sc[2] * sc[56]);
     const amrex::Real qr =
       k_f *
@@ -20976,8 +22949,22 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 326:  C3H6 + H <=> IC3H7
-    const amrex::Real k_f =
-      1.34e+22 * exp((-4.72) * logT - (3338.33936094851) * invT);
+    amrex::Real k_f;
+    {
+      const amrex::Real logp[6] = {6.92091826550842, 9.22350335850246,
+                                   11.5260884514965, 13.8286735444906,
+                                   16.1312586374846, 18.4338437304786};
+      const int off[7] = {0, 1, 2, 3, 4, 5, 6};
+      const amrex::Real a[6] = {9.14e+32, 1.56e+27,     1.34e+22,
+                                1.15e+15, 196000000000, 2400000};
+      const amrex::Real b[6] = {-8.49, -6.46, -4.72, -2.41, -1.17, 0.38};
+      const amrex::Real ea[6] = {4355.36506243182, 3845.60367499757,
+                                 3338.35838523081, 2405.8925896576,
+                                 1919.78252029779, 1162.43712238215};
+      amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+      k_f = plog_rate(
+        logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+    }
     const amrex::Real qf = k_f * (sc[2] * sc[56]);
     const amrex::Real qr = k_f *
                            (kc_fast ? (ge[56] * inv_ge[55] * ge[2])
@@ -20991,8 +22978,22 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 327:  NC3H7 <=> C2H4 + CH3
-    const amrex::Real k_f =
-      4.17999999999999e+31 * exp((-5.91) * logT - (18151.0251355762) * invT);
+    amrex::Real k_f;
+    {
+      const amrex::Real logp[6] = {6.92091826550842, 9.22350335850246,
+                                   11.5260884514965, 13.8286735444906,
+                                   16.1312586374846, 18.4338437304786};
+      const int off[7] = {0, 1, 2, 3, 4, 5, 6};
+      const amrex::Real a[6] = {1.16e+41, 3.97e+37, 4.18e+31,
+                                3.25e+24, 2.18e+19, 7.8e+15};
+      const amrex::Real b[6] = {-9.4, -8.02, -5.91, -3.52, -1.8, -0.67};
+      const amrex::Real ea[6] = {18729.8310368241, 18664.4124974692,
+                                 18151.1285733005, 17335.9129290325,
+                                 16701.856316824,  16248.9587366751};
+      amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+      k_f = plog_rate(
+        logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+    }
     const amrex::Real qf = k_f * (sc[51]);
     const amrex::Real qr = k_f *
                            (kc_fast ? (inv_ge[34] * ge[51] * inv_ge[28])
@@ -21006,8 +23007,23 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 328:  C2H3 + CH2O <=> C2H4 + HCO
-    const amrex::Real k_f =
-      14200 * exp((0.209) * logT - (1979.75500660893) * invT);
+    amrex::Real k_f;
+    {
+      const amrex::Real logp[7] = {
+        4.61833317251437, 6.92091826550842, 9.22350335850246, 11.5260884514965,
+        13.8286735444906, 16.1312586374846, 18.4338437304786};
+      const int off[8] = {0, 1, 2, 3, 4, 5, 6, 7};
+      const amrex::Real a[7] = {11.1,     24.7,      247,     14200,
+                                34500000, 331000000, 1.65e-05};
+      const amrex::Real b[7] = {1.09,   0.993,  0.704, 0.209,
+                                -0.726, -0.866, 3.17};
+      const amrex::Real ea[7] = {
+        909.418340938969, 1003.87264737669, 1306.4585528695, 1979.76628869084,
+        3494.50740647548, 5518.15443848742, 4730.1629709817};
+      amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+      k_f = plog_rate(
+        logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+    }
     const amrex::Real qf = k_f * (sc[33] * sc[40]);
     const amrex::Real qr =
       k_f *
@@ -21023,8 +23039,26 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 329:  C3H6 + OH <=> CH3 + CH3CHO
-    const amrex::Real k_f =
-      3.16e-10 * exp((4.05) * logT - (-575.679865680599) * invT);
+    amrex::Real k_f;
+    {
+      const amrex::Real logp[9] = {
+        4.88069743698186, 6.92091826550842, 7.18328252997591,
+        7.83720899738257, 9.22350335850246, 9.49734002413219,
+        11.5260884514965, 13.8286735444906, 16.1312586374846};
+      const int off[10] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9};
+      const amrex::Real a[9] = {0.693,    0.00594,  0.0011,
+                                0.000107, 7.83e-07, 3.07e-07,
+                                3.16e-10, 7.59e-12, 5.45e-11};
+      const amrex::Real b[9] = {1.49, 2.01, 2.22, 2.5, 3.1,
+                                3.22, 4.05, 4.49, 4.22};
+      const amrex::Real ea[9] = {
+        -269.725669955338, -281.802938759309, -342.189282779161,
+        -381.943625925563, -462.458751285366, -476.045678689832,
+        -575.683146322588, -342.189282779161, 574.173487722092};
+      amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+      k_f = plog_rate(
+        logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+    }
     const amrex::Real qf = k_f * (sc[4] * sc[56]);
     const amrex::Real qr =
       k_f *
@@ -21040,8 +23074,20 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 330:  C2H2 + HCO <=> C2H3 + CO
-    const amrex::Real k_f =
-      4.01000000000004e+55 * exp((-14.55) * logT - (24544.896091291) * invT);
+    amrex::Real k_f;
+    {
+      const amrex::Real logp[4] = {
+        8.01953055417653, 9.22350335850246, 11.5260884514965, 13.8286735444906};
+      const int off[5] = {0, 1, 2, 3, 4};
+      const amrex::Real a[4] = {0.00014, 9.3e-55, 4.01e+55, 5.88e-40};
+      const amrex::Real b[4] = {2.43, 16.21, -14.55, 12.44};
+      const amrex::Real ea[4] = {
+        6938.39092788098, -15210.8168390672, 24545.0359659358,
+        -4764.98576269981};
+      amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+      k_f = plog_rate(
+        logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+    }
     const amrex::Real qf = k_f * (sc[32] * sc[43]);
     const amrex::Real qr =
       k_f *
@@ -21057,8 +23103,22 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 331:  C2H4 + C2H5 <=> C3H6 + CH3
-    const amrex::Real k_f =
-      217000000 * exp((-0.54) * logT - (11589.0798134827) * invT);
+    amrex::Real k_f;
+    {
+      const amrex::Real logp[6] = {6.92091826550842, 9.22350335850246,
+                                   11.5260884514965, 13.8286735444906,
+                                   16.1312586374846, 18.4338437304786};
+      const int off[7] = {0, 1, 2, 3, 4, 5, 6};
+      const amrex::Real a[6] = {0.00272, 5340,     217000000,
+                                1430000, 4.57e-07, 6.33e-27};
+      const amrex::Real b[6] = {2.47, 0.7, -0.54, 0.25, 4.07, 9.94};
+      const amrex::Real ea[6] = {7075.26664099265, 9284.40039305223,
+                                 11589.1458564766, 12872.3556668984,
+                                 12213.138078015,  9928.52139593065};
+      amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+      k_f = plog_rate(
+        logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+    }
     const amrex::Real qf = k_f * (sc[34] * sc[38]);
     const amrex::Real qr =
       k_f *
@@ -21074,7 +23134,25 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 332:  C2H3 + C2H4 <=> C2H2 + C2H5
-    const amrex::Real k_f = 126 * exp((0.78) * logT - (10980.187647859) * invT);
+    amrex::Real k_f;
+    {
+      const amrex::Real logp[5] = {
+        6.92091826550842, 9.22350335850246, 11.5260884514965, 13.8286735444906,
+        16.1312586374846};
+      const int off[6] = {0, 2, 4, 6, 8, 10};
+      const amrex::Real a[10] = {9960000,  45,      15500000000, 5.52e+22,
+                                 1.94e+28, 126,     9.39e+27,    1.8e-05,
+                                 0.00756,  3.38e-09};
+      const amrex::Real b[10] = {-1.1, 0.85,  -1.8, -4.75, -7.03,
+                                 0.78, -6.52, 2.8,  2.51,  0.44};
+      const amrex::Real ea[10] = {
+        8353.44425607951, 10114.7126233252, 10512.2560547892, 22846.166820844,
+        16671.6631448141, 10980.2502209431, 20033.1696285859, 11654.5643958314,
+        15861.4796958811, 7135.6529850125};
+      amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+      k_f = plog_rate(
+        logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+    }
     const amrex::Real qf = k_f * (sc[34] * sc[40]);
     const amrex::Real qr =
       k_f *
@@ -21090,8 +23168,22 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 333:  C2H4 + NC3H7 <=> C2H5 + C3H6
-    const amrex::Real k_f =
-      3.00999999999998e+34 * exp((-8.18) * logT - (16255.2569904901) * invT);
+    amrex::Real k_f;
+    {
+      const amrex::Real logp[6] = {6.92091826550842, 9.22350335850246,
+                                   11.5260884514965, 13.8286735444906,
+                                   16.1312586374846, 18.4338437304786};
+      const int off[7] = {0, 1, 2, 3, 4, 5, 6};
+      const amrex::Real a[6] = {6.88e+21, 4.6e+31, 3.01e+34,
+                                1.29e+20, 0.00134, 1.34e-35};
+      const amrex::Real b[6] = {-4.89, -7.61, -8.18, -3.65, 3.21, 12.49};
+      const amrex::Real ea[6] = {8964.55405756041, 12994.4367257252,
+                                 16255.3496247506, 15992.8199941243,
+                                 13171.7712893302, 7383.63957112069};
+      amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+      k_f = plog_rate(
+        logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+    }
     const amrex::Real qf = k_f * (sc[34] * sc[51]);
     const amrex::Real qr =
       k_f *
@@ -21108,7 +23200,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 335:  H + NH3 <=> H2 + NH2
     const amrex::Real k_f =
-      2.89 * exp((2.23) * logT - (5233.45332436908) * invT);
+      2.89 * exp((2.23) * logT - (5233.48314838716) * invT);
     const amrex::Real qf = k_f * (sc[2] * sc[11]);
     const amrex::Real qr =
       k_f *
@@ -21125,7 +23217,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 336:  NH3 + O <=> NH2 + OH
     const amrex::Real k_f =
-      9.33e-05 * exp((3.29) * logT - (1846.80516350332) * invT);
+      9.33e-05 * exp((3.29) * logT - (1846.81568794047) * invT);
     const amrex::Real qf = k_f * (sc[3] * sc[11]);
     const amrex::Real qr =
       k_f *
@@ -21142,7 +23234,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 337:  NH3 + OH <=> H2O + NH2
     const amrex::Real k_f =
-      0.109 * exp((2.37) * logT - (-91.0822165106543) * invT);
+      0.109 * exp((2.37) * logT - (-91.0827355632766) * invT);
     const amrex::Real qf = k_f * (sc[4] * sc[11]);
     const amrex::Real qr =
       k_f *
@@ -21159,7 +23251,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 338:  HO2 + NH3 <=> H2O2 + NH2
     const amrex::Real k_f =
-      1.173e-06 * exp((3.839) * logT - (8685.51965178946) * invT);
+      1.173e-06 * exp((3.839) * logT - (8685.5691481887) * invT);
     const amrex::Real qf = k_f * (sc[10] * sc[11]);
     const amrex::Real qr =
       k_f *
@@ -21176,7 +23268,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 339:  NH3 + NO2 <=> HONO + NH2
     const amrex::Real k_f =
-      4.23562e-16 * exp((6.48) * logT - (13590.6744233875) * invT);
+      4.23562e-16 * exp((6.48) * logT - (13590.7518729213) * invT);
     const amrex::Real qf = k_f * (sc[11] * sc[13]);
     const amrex::Real qr =
       k_f *
@@ -21193,7 +23285,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 340:  NH3 + NO2 <=> HONO + NH2
     const amrex::Real k_f =
-      2.68376e-07 * exp((4.02) * logT - (11700.0390882926) * invT);
+      2.68376e-07 * exp((4.02) * logT - (11700.1057636131) * invT);
     const amrex::Real qf = k_f * (sc[11] * sc[13]);
     const amrex::Real qr =
       k_f *
@@ -21210,7 +23302,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 342:  H + NH2 <=> H2 + NH
     const amrex::Real k_f =
-      0.109 * exp((2.59) * logT - (910.822165106543) * invT);
+      0.109 * exp((2.59) * logT - (910.827355632766) * invT);
     const amrex::Real qf = k_f * (sc[2] * sc[12]);
     const amrex::Real qr =
       k_f *
@@ -21227,7 +23319,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 343:  NH2 + O <=> NH + OH
     const amrex::Real k_f =
-      0.00309 * exp((2.84) * logT - (-1398.94233093712) * invT);
+      0.00309 * exp((2.84) * logT - (-1398.95030312657) * invT);
     const amrex::Real qf = k_f * (sc[3] * sc[12]);
     const amrex::Real qr =
       k_f *
@@ -21244,7 +23336,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 344:  NH2 + OH <=> H2O + NH
     const amrex::Real k_f =
-      3.3 * exp((1.949) * logT - (-109.198016479624) * invT);
+      3.3 * exp((1.949) * logT - (-109.198638769232) * invT);
     const amrex::Real qf = k_f * (sc[4] * sc[12]);
     const amrex::Real qr =
       k_f *
@@ -21261,7 +23353,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 345:  2 NH2 <=> NH + NH3
     const amrex::Real k_f =
-      5.636e-06 * exp((3.53) * logT - (278.077529523688) * invT);
+      5.636e-06 * exp((3.53) * logT - (278.079114211418) * invT);
     const amrex::Real qf = k_f * ((sc[12] * sc[12]));
     const amrex::Real qr =
       k_f *
@@ -21277,7 +23369,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 346:  2 NH <=> N + NH2
     const amrex::Real k_f =
-      5.66e-07 * exp((3.88) * logT - (172.100099705214) * invT);
+      5.66e-07 * exp((3.88) * logT - (172.101080456578) * invT);
     const amrex::Real qf = k_f * ((sc[15] * sc[15]));
     const amrex::Real qr =
       k_f *
@@ -21293,7 +23385,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 347:  NH2 + O <=> H + HNO
     const amrex::Real k_f =
-      27800000 * exp((-0.065) * logT - (-94.6047331712873) * invT);
+      27800000 * exp((-0.065) * logT - (-94.605272297768) * invT);
     const amrex::Real qf = k_f * (sc[3] * sc[12]);
     const amrex::Real qr =
       k_f *
@@ -21310,7 +23402,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 348:  NH2 + O <=> H2 + NO
     const amrex::Real k_f =
-      2380000 * exp((0.112) * logT - (-174.616183034238) * invT);
+      2380000 * exp((0.112) * logT - (-174.617178124072) * invT);
     const amrex::Real qf = k_f * (sc[3] * sc[12]);
     const amrex::Real qr =
       k_f *
@@ -21326,7 +23418,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 349:  NH2 + OH <=> H + H2NO
-    const amrex::Real k_f = 63812000 * exp(-(9272.92446578331) * invT);
+    const amrex::Real k_f = 63812000 * exp(-(9272.97730964181) * invT);
     const amrex::Real qf = k_f * (sc[4] * sc[12]);
     const amrex::Real qr =
       k_f *
@@ -21343,7 +23435,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 350:  NH2 + O2 <=> HNO + OH
     const amrex::Real k_f =
-      2.9e-08 * exp((3.764) * logT - (9150.99506765883) * invT);
+      2.9e-08 * exp((3.764) * logT - (9151.04721667506) * invT);
     const amrex::Real qf = k_f * (sc[6] * sc[12]);
     const amrex::Real qr =
       k_f *
@@ -21359,7 +23451,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 351:  NH2 + O2 <=> H2NO + O
-    const amrex::Real k_f = 30000000 * exp(-(14995.8566409806) * invT);
+    const amrex::Real k_f = 30000000 * exp(-(14995.9420982632) * invT);
     const amrex::Real qf = k_f * (sc[6] * sc[12]);
     const amrex::Real qr =
       k_f *
@@ -21376,7 +23468,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 352:  HO2 + NH2 <=> NH3 + O2
     const amrex::Real k_f =
-      6040000000000 * exp((-1.91) * logT - (153.984299736244) * invT);
+      6040000000000 * exp((-1.91) * logT - (153.985177250622) * invT);
     const amrex::Real qf = k_f * (sc[10] * sc[12]);
     const amrex::Real qr =
       k_f *
@@ -21393,7 +23485,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 353:  HO2 + NH2 <=> NH3 + O2
     const amrex::Real k_f =
-      59.1 * exp((1.59) * logT - (-690.91648214988) * invT);
+      59.1 * exp((1.59) * logT - (-690.920419493805) * invT);
     const amrex::Real qf = k_f * (sc[10] * sc[12]);
     const amrex::Real qr =
       k_f *
@@ -21410,7 +23502,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 354:  HO2 + NH2 <=> H2NO + OH
     const amrex::Real k_f =
-      2550000 * exp((0.166) * logT - (-472.017232524827) * invT);
+      2550000 * exp((0.166) * logT - (-472.019922421842) * invT);
     const amrex::Real qf = k_f * (sc[10] * sc[12]);
     const amrex::Real qr =
       k_f *
@@ -21427,7 +23519,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 355:  HO2 + NH2 <=> H2O + HNO
     const amrex::Real k_f =
-      2190 * exp((0.791) * logT - (-718.59339876914) * invT);
+      2190 * exp((0.791) * logT - (-718.597493836238) * invT);
     const amrex::Real qf = k_f * (sc[10] * sc[12]);
     const amrex::Real qr =
       k_f *
@@ -21444,7 +23536,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 356:  NH2 + NO <=> NNH + OH
     const amrex::Real k_f =
-      43000 * exp((0.294) * logT - (-435.785632586887) * invT);
+      43000 * exp((0.294) * logT - (-435.788116009931) * invT);
     const amrex::Real qf = k_f * (sc[12] * sc[18]);
     const amrex::Real qr =
       k_f *
@@ -21461,7 +23553,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 357:  NH2 + NO <=> H2O + N2
     const amrex::Real k_f =
-      26000000000000 * exp((-2.369) * logT - (437.798499250106) * invT);
+      26000000000000 * exp((-2.369) * logT - (437.800994143926) * invT);
     const amrex::Real qf = k_f * (sc[12] * sc[18]);
     const amrex::Real qr =
       k_f *
@@ -21478,7 +23570,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 358:  NH2 + NO2 <=> H2NO + NO
     const amrex::Real k_f =
-      818000 * exp((0.032) * logT - (-759.857165365127) * invT);
+      818000 * exp((0.032) * logT - (-759.861495583136) * invT);
     const amrex::Real qf = k_f * (sc[12] * sc[13]);
     const amrex::Real qr =
       k_f *
@@ -21495,7 +23587,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 359:  NH2 + NO2 <=> H2O + N2O
     const amrex::Real k_f =
-      2600000000000 * exp((-2.19) * logT - (228.963582941147) * invT);
+      2600000000000 * exp((-2.19) * logT - (228.964887741938) * invT);
     const amrex::Real qf = k_f * (sc[12] * sc[13]);
     const amrex::Real qr =
       k_f *
@@ -21556,7 +23648,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 363:  2 NH2 <=> H2 + N2H2
     const amrex::Real k_f =
-      174 * exp((1.02) * logT - (5929.40197317701) * invT);
+      174 * exp((1.02) * logT - (5929.43576321596) * invT);
     const amrex::Real qf = k_f * ((sc[12] * sc[12]));
     const amrex::Real qr =
       k_f *
@@ -21571,7 +23663,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 364:  NH2 + NH3 <=> H2 + N2H3
-    const amrex::Real k_f = 15000000 * exp(-(29639.461615898) * invT);
+    const amrex::Real k_f = 15000000 * exp(-(29639.6305230773) * invT);
     const amrex::Real qf = k_f * (sc[11] * sc[12]);
     const amrex::Real qr =
       k_f *
@@ -21588,7 +23680,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 366:  H + NH <=> H2 + N
     const amrex::Real k_f =
-      165000 * exp((0.71) * logT - (468.494715864194) * invT);
+      165000 * exp((0.71) * logT - (468.497385687351) * invT);
     const amrex::Real qf = k_f * (sc[2] * sc[15]);
     const amrex::Real qr =
       k_f *
@@ -21605,7 +23697,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 367:  NH + O <=> N + OH
     const amrex::Real k_f =
-      20700 * exp((0.622) * logT - (-180.15156635809) * invT);
+      20700 * exp((0.622) * logT - (-180.152592992558) * invT);
     const amrex::Real qf = k_f * (sc[3] * sc[15]);
     const amrex::Real qr =
       k_f *
@@ -21622,7 +23714,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 368:  NH + OH <=> H2O + N
     const amrex::Real k_f =
-      26.1 * exp((1.66) * logT - (-475.53974918546) * invT);
+      26.1 * exp((1.66) * logT - (-475.542459156334) * invT);
     const amrex::Real qf = k_f * (sc[4] * sc[15]);
     const amrex::Real qr =
       k_f *
@@ -21639,7 +23731,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 369:  NH + NH2 <=> N + NH3
     const amrex::Real k_f =
-      0.00957 * exp((2.46) * logT - (53.844183241105) * invT);
+      0.00957 * exp((2.46) * logT - (53.8444900843679) * invT);
     const amrex::Real qf = k_f * (sc[12] * sc[15]);
     const amrex::Real qr =
       k_f *
@@ -21656,7 +23748,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 370:  NH + O <=> H + NO
     const amrex::Real k_f =
-      141000000 * exp((-0.216) * logT - (23.3358677300286) * invT);
+      141000000 * exp((-0.216) * logT - (23.3360007147517) * invT);
     const amrex::Real qf = k_f * (sc[3] * sc[15]);
     const amrex::Real qr =
       k_f *
@@ -21673,7 +23765,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 371:  NH + OH <=> H + HNO
     const amrex::Real k_f =
-      151000000 * exp((-0.314) * logT - (-154.990733067854) * invT);
+      151000000 * exp((-0.314) * logT - (-154.99161631762) * invT);
     const amrex::Real qf = k_f * (sc[4] * sc[15]);
     const amrex::Real qr =
       k_f *
@@ -21690,7 +23782,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 372:  NH + OH <=> H2 + NO
     const amrex::Real k_f =
-      34300000 * exp((-0.303) * logT - (-169.080799710386) * invT);
+      34300000 * exp((-0.303) * logT - (-169.081763255585) * invT);
     const amrex::Real qf = k_f * (sc[4] * sc[15]);
     const amrex::Real qr =
       k_f *
@@ -21707,7 +23799,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 373:  NH + O2 <=> HNO + O
     const amrex::Real k_f =
-      3320 * exp((1.034) * logT - (5746.7343234899) * invT);
+      3320 * exp((1.034) * logT - (5746.76707255591) * invT);
     const amrex::Real qf = k_f * (sc[6] * sc[15]);
     const amrex::Real qr =
       k_f *
@@ -21723,7 +23815,8 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 374:  NH + O2 <=> NO + OH
-    const amrex::Real k_f = 450 * exp((0.79) * logT - (601.34391563664) * invT);
+    const amrex::Real k_f =
+      450 * exp((0.79) * logT - (601.347342531025) * invT);
     const amrex::Real qf = k_f * (sc[6] * sc[15]);
     const amrex::Real qr =
       k_f *
@@ -21740,7 +23833,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 375:  2 NH => H2 + N2
     const amrex::Real k_f =
-      6260000 * exp((-0.036) * logT - (-80.9675615279794) * invT);
+      6260000 * exp((-0.036) * logT - (-80.9680229399514) * invT);
     const amrex::Real qf = k_f * ((sc[15] * sc[15]));
     const amrex::Real qr = 0.0;
     const amrex::Real qdot = qf - qr;
@@ -21752,7 +23845,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 376:  2 NH => 2 H + N2
     const amrex::Real k_f =
-      56340000 * exp((-0.036) * logT - (-80.9675615279794) * invT);
+      56340000 * exp((-0.036) * logT - (-80.9680229399514) * invT);
     const amrex::Real qf = k_f * ((sc[15] * sc[15]));
     const amrex::Real qr = 0.0;
     const amrex::Real qdot = qf - qr;
@@ -21764,7 +23857,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 377:  N + NH <=> H + N2
     const amrex::Real k_f =
-      642000 * exp((0.51) * logT - (9.61143831687015) * invT);
+      642000 * exp((0.51) * logT - (9.61149308982643) * invT);
     const amrex::Real qf = k_f * (sc[15] * sc[16]);
     const amrex::Real qr =
       k_f *
@@ -21781,7 +23874,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 378:  NH + NO <=> H + N2O
     const amrex::Real k_f =
-      2250000000 * exp((-0.78) * logT - (10.0643333160944) * invT);
+      2250000000 * exp((-0.78) * logT - (10.0643906699753) * invT);
     const amrex::Real qf = k_f * (sc[15] * sc[18]);
     const amrex::Real qr =
       k_f *
@@ -21798,7 +23891,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 379:  NH + NO <=> N2 + OH
     const amrex::Real k_f =
-      680000000 * exp((-0.78) * logT - (10.0643333160944) * invT);
+      680000000 * exp((-0.78) * logT - (10.0643906699753) * invT);
     const amrex::Real qf = k_f * (sc[15] * sc[18]);
     const amrex::Real qr =
       k_f *
@@ -21847,7 +23940,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 383:  N + OH <=> H + NO
     const amrex::Real k_f =
-      185000000 * exp((-0.3094) * logT - (2.00645065072987) * invT);
+      185000000 * exp((-0.3094) * logT - (2.00646208494295) * invT);
     const amrex::Real qf = k_f * (sc[4] * sc[16]);
     const amrex::Real qr =
       k_f *
@@ -21864,7 +23957,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 384:  N + O2 <=> NO + O
     const amrex::Real k_f =
-      5840 * exp((1.01) * logT - (3119.94332798926) * invT);
+      5840 * exp((1.01) * logT - (3119.96110769235) * invT);
     const amrex::Real qf = k_f * (sc[6] * sc[16]);
     const amrex::Real qr =
       k_f *
@@ -21881,7 +23974,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 385:  N + NO <=> N2 + O
     const amrex::Real k_f =
-      70300000 * exp((-0.0505) * logT - (122.471865690221) * invT);
+      70300000 * exp((-0.0505) * logT - (122.472563623863) * invT);
     const amrex::Real qf = k_f * (sc[16] * sc[18]);
     const amrex::Real qr =
       k_f *
@@ -21898,7 +23991,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 386:  N + NO <=> N2 + O
     const amrex::Real k_f =
-      -65500000000 * exp((-1.0436) * logT - (750.301080881495) * invT);
+      -65500000000 * exp((-1.0436) * logT - (750.305356641995) * invT);
     const amrex::Real qf = k_f * (sc[16] * sc[18]);
     const amrex::Real qr =
       k_f *
@@ -21915,7 +24008,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 388:  H + N2H4 <=> H2 + N2H3
     const amrex::Real k_f =
-      0.276 * exp((2.56) * logT - (613.924332281758) * invT);
+      0.276 * exp((2.56) * logT - (613.927830868494) * invT);
     const amrex::Real qf = k_f * (sc[2] * sc[24]);
     const amrex::Real qr =
       k_f *
@@ -21931,7 +24024,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 389:  N2H4 + O <=> N2H3 + OH
-    const amrex::Real k_f = 450000 * exp(-(-639.085165571994) * invT);
+    const amrex::Real k_f = 450000 * exp(-(-639.088807543433) * invT);
     const amrex::Real qf = k_f * (sc[3] * sc[24]);
     const amrex::Real qr =
       k_f *
@@ -21948,7 +24041,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 390:  N2H4 + OH <=> H2O + N2H3
     const amrex::Real k_f =
-      151 * exp((1.6491) * logT - (-756.817736703666) * invT);
+      151 * exp((1.6491) * logT - (-756.822049600804) * invT);
     const amrex::Real qf = k_f * (sc[4] * sc[24]);
     const amrex::Real qr =
       k_f *
@@ -21964,7 +24057,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 391:  N2H4 + O2 <=> HO2 + N2H3
-    const amrex::Real k_f = 5050000 * exp(-(16153.2549723315) * invT);
+    const amrex::Real k_f = 5050000 * exp(-(16153.3470253104) * invT);
     const amrex::Real qf = k_f * (sc[6] * sc[24]);
     const amrex::Real qr =
       k_f *
@@ -21981,7 +24074,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 392:  N2H4 + NH2 <=> N2H3 + NH3
     const amrex::Real k_f =
-      3.8e-05 * exp((3.44) * logT - (-288.846366171909) * invT);
+      3.8e-05 * exp((3.44) * logT - (-288.848012228292) * invT);
     const amrex::Real qf = k_f * (sc[12] * sc[24]);
     const amrex::Real qr =
       k_f *
@@ -21998,7 +24091,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 393:  N2H4 + NH <=> N2H3 + NH2
     const amrex::Real k_f =
-      6.09e-05 * exp((3.61) * logT - (2922.60188032728) * invT);
+      6.09e-05 * exp((3.61) * logT - (2922.61853543547) * invT);
     const amrex::Real qf = k_f * (sc[15] * sc[24]);
     const amrex::Real qr =
       k_f *
@@ -22014,7 +24107,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 394:  N + N2H4 <=> N2H3 + NH
-    const amrex::Real k_f = 10000 * exp((1) * logT - (1006.43333160944) * invT);
+    const amrex::Real k_f = 10000 * exp((1) * logT - (1006.43906699753) * invT);
     const amrex::Real qf = k_f * (sc[16] * sc[24]);
     const amrex::Real qr =
       k_f *
@@ -22031,7 +24124,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 395:  N2H4 + NO <=> HNO + N2H3
     const amrex::Real k_f =
-      6e-05 * exp((3.16) * logT - (15521.7180567466) * invT);
+      6e-05 * exp((3.16) * logT - (15521.8065107694) * invT);
     const amrex::Real qf = k_f * (sc[18] * sc[24]);
     const amrex::Real qr =
       k_f *
@@ -22048,7 +24141,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 396:  N2H4 + NO2 <=> HONO + N2H3
     const amrex::Real k_f =
-      8.2e-05 * exp((3.13) * logT - (4458.49965902982) * invT);
+      8.2e-05 * exp((3.13) * logT - (4458.52506679906) * invT);
     const amrex::Real qf = k_f * (sc[13] * sc[24]);
     const amrex::Real qr =
       k_f *
@@ -22064,7 +24157,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 397:  N2H4 + O <=> H2O + N2H2
-    const amrex::Real k_f = 290000 * exp(-(-639.085165571994) * invT);
+    const amrex::Real k_f = 290000 * exp(-(-639.088807543433) * invT);
     const amrex::Real qf = k_f * (sc[3] * sc[24]);
     const amrex::Real qr =
       k_f *
@@ -22080,7 +24173,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 398:  H + N2H4 <=> NH2 + NH3
-    const amrex::Real k_f = 2400 * exp(-(1559.97166399463) * invT);
+    const amrex::Real k_f = 2400 * exp(-(1559.98055384617) * invT);
     const amrex::Real qf = k_f * (sc[2] * sc[24]);
     const amrex::Real qr =
       k_f *
@@ -22097,7 +24190,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 401:  H + N2H3 <=> H2 + N2H2
     const amrex::Real k_f =
-      0.007476 * exp((2.796) * logT - (2355.05399596609) * invT);
+      0.007476 * exp((2.796) * logT - (2355.06741677422) * invT);
     const amrex::Real qf = k_f * (sc[2] * sc[23]);
     const amrex::Real qr =
       k_f *
@@ -22114,7 +24207,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 402:  N2H3 + O <=> N2H2 + OH
     const amrex::Real k_f =
-      170 * exp((1.5) * logT - (-325.077966109849) * invT);
+      170 * exp((1.5) * logT - (-325.079818640203) * invT);
     const amrex::Real qf = k_f * (sc[3] * sc[23]);
     const amrex::Real qr =
       k_f *
@@ -22130,7 +24223,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 403:  N2H3 + OH <=> H2O + N2H2
-    const amrex::Real k_f = 1.2 * exp((2) * logT - (-599.834265639226) * invT);
+    const amrex::Real k_f = 1.2 * exp((2) * logT - (-599.837683930529) * invT);
     const amrex::Real qf = k_f * (sc[4] * sc[23]);
     const amrex::Real qr =
       k_f *
@@ -22147,7 +24240,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 404:  HO2 + N2H3 <=> H2O2 + N2H2
     const amrex::Real k_f =
-      0.028 * exp((2.69) * logT - (-805.146665287552) * invT);
+      0.028 * exp((2.69) * logT - (-805.151253598025) * invT);
     const amrex::Real qf = k_f * (sc[10] * sc[23]);
     const amrex::Real qr =
       k_f *
@@ -22180,7 +24273,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 406:  N2H3 + NH2 <=> N2H2 + NH3
     const amrex::Real k_f =
-      6.08e-07 * exp((3.574) * logT - (598.827832307616) * invT);
+      6.08e-07 * exp((3.574) * logT - (598.831244863531) * invT);
     const amrex::Real qf = k_f * (sc[12] * sc[23]);
     const amrex::Real qr =
       k_f *
@@ -22241,7 +24334,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 410:  N2H3 + OH <=> HNO + NH3
-    const amrex::Real k_f = 1000000 * exp(-(7548.2499870708) * invT);
+    const amrex::Real k_f = 1000000 * exp(-(7548.29300248149) * invT);
     const amrex::Real qf = k_f * (sc[4] * sc[23]);
     const amrex::Real qr =
       k_f *
@@ -22258,7 +24351,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 412:  H + N2H2 <=> H2 + NNH
     const amrex::Real k_f =
-      434 * exp((1.76) * logT - (1378.81366430493) * invT);
+      434 * exp((1.76) * logT - (1378.82152178662) * invT);
     const amrex::Real qf = k_f * (sc[2] * sc[22]);
     const amrex::Real qr =
       k_f *
@@ -22275,7 +24368,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 413:  N2H2 + O <=> NNH + OH
     const amrex::Real k_f =
-      111 * exp((1.62) * logT - (404.996824106291) * invT);
+      111 * exp((1.62) * logT - (404.999132072343) * invT);
     const amrex::Real qf = k_f * (sc[3] * sc[22]);
     const amrex::Real qr =
       k_f *
@@ -22292,7 +24385,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 414:  N2H2 + OH <=> H2O + NNH
     const amrex::Real k_f =
-      0.00674 * exp((2.8) * logT - (-255.130849562993) * invT);
+      0.00674 * exp((2.8) * logT - (-255.132303483874) * invT);
     const amrex::Real qf = k_f * (sc[4] * sc[22]);
     const amrex::Real qr =
       k_f *
@@ -22308,7 +24401,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 415:  N2H2 + NH <=> NH2 + NNH
-    const amrex::Real k_f = 2.4 * exp((2) * logT - (-599.834265639226) * invT);
+    const amrex::Real k_f = 2.4 * exp((2) * logT - (-599.837683930529) * invT);
     const amrex::Real qf = k_f * (sc[15] * sc[22]);
     const amrex::Real qr =
       k_f *
@@ -22325,7 +24418,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 416:  N2H2 + NH2 <=> NH3 + NNH
     const amrex::Real k_f =
-      0.271 * exp((2.226) * logT - (-518.313165778861) * invT);
+      0.271 * exp((2.226) * logT - (-518.316119503729) * invT);
     const amrex::Real qf = k_f * (sc[12] * sc[22]);
     const amrex::Real qr =
       k_f *
@@ -22341,7 +24434,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 417:  N2H2 + NO <=> N2O + NH2
-    const amrex::Real k_f = 4000000 * exp(-(5999.34908972387) * invT);
+    const amrex::Real k_f = 4000000 * exp(-(5999.38327837229) * invT);
     const amrex::Real qf = k_f * (sc[18] * sc[22]);
     const amrex::Real qr =
       k_f *
@@ -22372,7 +24465,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 419:  NNH + O <=> N2 + OH
     const amrex::Real k_f =
-      12000000 * exp((0.145) * logT - (-109.198016479624) * invT);
+      12000000 * exp((0.145) * logT - (-109.198638769232) * invT);
     const amrex::Real qf = k_f * (sc[3] * sc[20]);
     const amrex::Real qr =
       k_f *
@@ -22389,7 +24482,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 420:  NNH + O2 <=> HO2 + N2
     const amrex::Real k_f =
-      560000000 * exp((-0.385) * logT - (-6.54181665546136) * invT);
+      560000000 * exp((-0.385) * logT - (-6.54185393548396) * invT);
     const amrex::Real qf = k_f * (sc[6] * sc[20]);
     const amrex::Real qr =
       k_f *
@@ -22406,7 +24499,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 421:  HO2 + NNH <=> H2O2 + N2
     const amrex::Real k_f =
-      0.014 * exp((2.69) * logT - (-804.915185621281) * invT);
+      0.014 * exp((2.69) * logT - (-804.919772612616) * invT);
     const amrex::Real qf = k_f * (sc[10] * sc[20]);
     const amrex::Real qr =
       k_f *
@@ -22503,7 +24596,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 427:  NNH + O <=> NH + NO
     const amrex::Real k_f =
-      780000 * exp((0.381) * logT - (-205.81561631413) * invT);
+      780000 * exp((0.381) * logT - (-205.816789200995) * invT);
     const amrex::Real qf = k_f * (sc[3] * sc[20]);
     const amrex::Real qr =
       k_f *
@@ -22520,7 +24613,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 428:  NNH + O <=> H + N2O
     const amrex::Real k_f =
-      190000000 * exp((-0.274) * logT - (-11.0707666477038) * invT);
+      190000000 * exp((-0.274) * logT - (-11.0708297369728) * invT);
     const amrex::Real qf = k_f * (sc[3] * sc[20]);
     const amrex::Real qr =
       k_f *
@@ -22536,7 +24629,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 430:  HO2 + NO <=> NO2 + OH
-    const amrex::Real k_f = 2100000 * exp(-(-250.098682904946) * invT);
+    const amrex::Real k_f = 2100000 * exp(-(-250.100108148887) * invT);
     const amrex::Real qf = k_f * (sc[10] * sc[18]);
     const amrex::Real qr =
       k_f *
@@ -22553,7 +24646,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 432:  H + NO2 <=> NO + OH
     const amrex::Real k_f =
-      230000 * exp((0.84) * logT - (-532.403232421393) * invT);
+      230000 * exp((0.84) * logT - (-532.406266441694) * invT);
     const amrex::Real qf = k_f * (sc[2] * sc[13]);
     const amrex::Real qr =
       k_f *
@@ -22570,7 +24663,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 433:  NO2 + O <=> NO + O2
     const amrex::Real k_f =
-      5180000000 * exp((-1.035) * logT - (27.1693722901289) * invT);
+      5180000000 * exp((-1.035) * logT - (27.1695271209453) * invT);
     const amrex::Real qf = k_f * (sc[3] * sc[13]);
     const amrex::Real qr =
       k_f *
@@ -22587,7 +24680,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 434:  NO2 + O <=> NO + O2
     const amrex::Real k_f =
-      84800000000 * exp((-0.861) * logT - (6121.17784451519) * invT);
+      84800000000 * exp((-0.861) * logT - (6121.21272743234) * invT);
     const amrex::Real qf = k_f * (sc[3] * sc[13]);
     const amrex::Real qr =
       k_f *
@@ -22603,7 +24696,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 435:  2 NO2 <=> 2 NO + O2
-    const amrex::Real k_f = 4500000 * exp(-(13888.2767595445) * invT);
+    const amrex::Real k_f = 4500000 * exp(-(13888.3559050324) * invT);
     const amrex::Real qf = k_f * ((sc[13] * sc[13]));
     const amrex::Real qr =
       k_f *
@@ -22619,7 +24712,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 436:  H2 + NO2 <=> H + HONO
     const amrex::Real k_f =
-      1.155e-06 * exp((3.886) * logT - (13073.5689776066) * invT);
+      1.155e-06 * exp((3.886) * logT - (13073.6434802979) * invT);
     const amrex::Real qf = k_f * (sc[1] * sc[13]);
     const amrex::Real qr =
       k_f *
@@ -22636,7 +24729,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 437:  HO2 + NO2 <=> HONO + O2
     const amrex::Real k_f =
-      1.9e-06 * exp((3.32) * logT - (1531.79153070957) * invT);
+      1.9e-06 * exp((3.32) * logT - (1531.80025997024) * invT);
     const amrex::Real qf = k_f * (sc[10] * sc[13]);
     const amrex::Real qr =
       k_f *
@@ -22652,7 +24745,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 439:  H + N2O <=> N2 + OH
-    const amrex::Real k_f = 67000 * exp(-(2712.33782868744) * invT);
+    const amrex::Real k_f = 67000 * exp(-(2712.35328555835) * invT);
     const amrex::Real qf = k_f * (sc[2] * sc[21]);
     const amrex::Real qr =
       k_f *
@@ -22668,7 +24761,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 440:  H + N2O <=> N2 + OH
-    const amrex::Real k_f = 440000000 * exp(-(9510.7949837092) * invT);
+    const amrex::Real k_f = 440000000 * exp(-(9510.84918312667) * invT);
     const amrex::Real qf = k_f * (sc[2] * sc[21]);
     const amrex::Real qr =
       k_f *
@@ -22685,7 +24778,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 441:  N2O + O <=> 2 NO
     const amrex::Real k_f =
-      17480000000 * exp((-0.557) * logT - (14115.2274758224) * invT);
+      17480000000 * exp((-0.557) * logT - (14115.3079146404) * invT);
     const amrex::Real qf = k_f * (sc[3] * sc[21]);
     const amrex::Real qr =
       k_f *
@@ -22700,7 +24793,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 442:  N2O + O <=> N2 + O2
-    const amrex::Real k_f = 3690000 * exp(-(8019.26078626401) * invT);
+    const amrex::Real k_f = 3690000 * exp(-(8019.30648583633) * invT);
     const amrex::Real qf = k_f * (sc[3] * sc[21]);
     const amrex::Real qr =
       k_f *
@@ -22717,7 +24810,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 443:  N2O + OH <=> HO2 + N2
     const amrex::Real k_f =
-      1.3e-08 * exp((4.72) * logT - (18397.6013018206) * invT);
+      1.3e-08 * exp((4.72) * logT - (18397.7061447149) * invT);
     const amrex::Real qf = k_f * (sc[4] * sc[21]);
     const amrex::Real qr =
       k_f *
@@ -22734,7 +24827,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 444:  N2O + OH <=> HNO + NO
     const amrex::Real k_f =
-      1.2e-10 * exp((4.33) * logT - (12620.6739783824) * invT);
+      1.2e-10 * exp((4.33) * logT - (12620.745900149) * invT);
     const amrex::Real qf = k_f * (sc[4] * sc[21]);
     const amrex::Real qr =
       k_f *
@@ -22751,7 +24844,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 445:  N2O + NO <=> N2 + NO2
     const amrex::Real k_f =
-      0.53 * exp((2.23) * logT - (23289.3705101082) * invT);
+      0.53 * exp((2.23) * logT - (23289.5032298564) * invT);
     const amrex::Real qf = k_f * (sc[18] * sc[21]);
     const amrex::Real qr =
       k_f *
@@ -22767,8 +24860,22 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 446:  HNO <=> H + NO
-    const amrex::Real k_f =
-      1.82590000000001e+20 * exp((-3.008) * logT - (24094.01395873) * invT);
+    amrex::Real k_f;
+    {
+      const amrex::Real logp[5] = {
+        9.22350335850246, 11.5260884514965, 13.8286735444906, 16.1312586374846,
+        18.4338437304786};
+      const int off[6] = {0, 1, 2, 3, 4, 5};
+      const amrex::Real a[5] = {
+        2.0121e+19, 1.8259e+20, 1.2762e+21, 5.6445e+21, 9.7111e+21};
+      const amrex::Real b[5] = {-3.021, -3.008, -2.959, -2.855, -2.642};
+      const amrex::Real ea[5] = {
+        24049.867944973, 24094.1512639209, 24204.8595612906, 24385.5153738167,
+        24627.5639694296};
+      amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+      k_f = plog_rate(
+        logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+    }
     const amrex::Real qf = k_f * (sc[17]);
     const amrex::Real qr = k_f *
                            (kc_fast ? (inv_ge[18] * ge[17] * inv_ge[2])
@@ -22783,7 +24890,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 447:  H + HNO <=> H2 + NO
     const amrex::Real k_f =
-      16600 * exp((1.18) * logT - (-224.434632948905) * invT);
+      16600 * exp((1.18) * logT - (-224.43591194045) * invT);
     const amrex::Real qf = k_f * (sc[2] * sc[17]);
     const amrex::Real qr =
       k_f *
@@ -22800,7 +24907,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 448:  NH3 + NO <=> HNO + NH2
     const amrex::Real k_f =
-      0.0014583 * exp((3.12) * logT - (27421.9367346963) * invT);
+      0.0014583 * exp((3.12) * logT - (27422.0930048083) * invT);
     const amrex::Real qf = k_f * (sc[11] * sc[18]);
     const amrex::Real qr =
       k_f *
@@ -22833,7 +24940,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 450:  HNO + OH <=> H2O + NO
     const amrex::Real k_f =
-      1200 * exp((1.189) * logT - (168.074366378776) * invT);
+      1200 * exp((1.189) * logT - (168.075324188588) * invT);
     const amrex::Real qf = k_f * (sc[4] * sc[17]);
     const amrex::Real qr =
       k_f *
@@ -22849,8 +24956,22 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 451:  HNO + OH <=> H2O + NO
-    const amrex::Real k_f =
-      63000 * exp((0.39) * logT - (1903.16543007345) * invT);
+    amrex::Real k_f;
+    {
+      const amrex::Real logp[8] = {
+        6.92091826550842, 9.22350335850246, 10.3740753861013, 11.5260884514965,
+        12.6766604790953, 13.8286735444906, 14.9792455720894, 16.1312586374846};
+      const int off[9] = {0, 1, 2, 3, 4, 5, 6, 7, 8};
+      const amrex::Real a[8] = {58200, 58500,  59200,  63000,
+                                95300, 260000, 383000, 41800};
+      const amrex::Real b[8] = {0.4, 0.4, 0.4, 0.39, 0.34, 0.23, 0.2, 0.51};
+      const amrex::Real ea[8] = {
+        1893.11188502236, 1893.61510455586, 1894.11832408935, 1903.17627569233,
+        1978.15598618365, 2220.70780133005, 2565.91640131021, 2783.81045931517};
+      amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+      k_f = plog_rate(
+        logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+    }
     const amrex::Real qf = k_f * (sc[4] * sc[17]);
     const amrex::Real qr =
       k_f *
@@ -22866,7 +24987,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 452:  HNO + O2 <=> HO2 + NO
-    const amrex::Real k_f = 20000000 * exp(-(7045.03332126608) * invT);
+    const amrex::Real k_f = 20000000 * exp(-(7045.07346898272) * invT);
     const amrex::Real qf = k_f * (sc[6] * sc[17]);
     const amrex::Real qr =
       k_f *
@@ -22883,7 +25004,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 453:  HNO + NO2 <=> HONO + NO
     const amrex::Real k_f =
-      0.044 * exp((2.6) * logT - (2032.99532985107) * invT);
+      0.044 * exp((2.6) * logT - (2033.00691533501) * invT);
     const amrex::Real qf = k_f * (sc[13] * sc[17]);
     const amrex::Real qr =
       k_f *
@@ -22899,8 +25020,22 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 454:  HNO + OH <=> H + HONO
-    const amrex::Real k_f =
-      0.00148 * exp((2.72) * logT - (2291.64869607469) * invT);
+    amrex::Real k_f;
+    {
+      const amrex::Real logp[8] = {
+        6.92091826550842, 9.22350335850246, 10.3740753861013, 11.5260884514965,
+        12.6766604790953, 13.8286735444906, 14.9792455720894, 16.1312586374846};
+      const int off[9] = {0, 1, 2, 3, 4, 5, 6, 7, 8};
+      const amrex::Real a[8] = {0.00106, 0.00109, 0.00118, 0.00148,
+                                0.00271, 0.00967, 0.0531,  0.103};
+      const amrex::Real b[8] = {2.76, 2.75, 2.74, 2.72, 2.64, 2.49, 2.29, 2.24};
+      const amrex::Real ea[8] = {
+        2233.79150920102, 2239.32692406951, 2252.41063194048, 2291.66175555338,
+        2399.35073572212, 2643.41220946902, 3051.02003160302, 3497.87897734992};
+      amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+      k_f = plog_rate(
+        logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+    }
     const amrex::Real qf = k_f * (sc[4] * sc[17]);
     const amrex::Real qr =
       k_f *
@@ -22916,7 +25051,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 455:  2 HNO <=> H2O + N2O
-    const amrex::Real k_f = 900 * exp(-(1559.97166399463) * invT);
+    const amrex::Real k_f = 900 * exp(-(1559.98055384617) * invT);
     const amrex::Real qf = k_f * ((sc[17] * sc[17]));
     const amrex::Real qr =
       k_f *
@@ -22931,7 +25066,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 457:  H + H2NO <=> H2 + HNO
-    const amrex::Real k_f = 480 * exp((1.5) * logT - (784.917355322202) * invT);
+    const amrex::Real k_f = 480 * exp((1.5) * logT - (784.921828351375) * invT);
     const amrex::Real qf = k_f * (sc[2] * sc[19]);
     const amrex::Real qr =
       k_f *
@@ -22947,7 +25082,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 458:  H2NO + O <=> HNO + OH
-    const amrex::Real k_f = 330 * exp((1.5) * logT - (244.965872913738) * invT);
+    const amrex::Real k_f = 330 * exp((1.5) * logT - (244.967268907199) * invT);
     const amrex::Real qf = k_f * (sc[3] * sc[19]);
     const amrex::Real qr =
       k_f *
@@ -22963,7 +25098,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 459:  H2NO + OH <=> H2O + HNO
-    const amrex::Real k_f = 2.4 * exp((2) * logT - (599.934908972387) * invT);
+    const amrex::Real k_f = 2.4 * exp((2) * logT - (599.938327837228) * invT);
     const amrex::Real qf = k_f * (sc[4] * sc[19]);
     const amrex::Real qr =
       k_f *
@@ -22980,7 +25115,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 460:  H2NO + O2 <=> HNO + HO2
     const amrex::Real k_f =
-      0.173 * exp((2.19) * logT - (9057.89998448495) * invT);
+      0.173 * exp((2.19) * logT - (9057.95160297778) * invT);
     const amrex::Real qf = k_f * (sc[6] * sc[19]);
     const amrex::Real qr =
       k_f *
@@ -22997,7 +25132,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 461:  H2NO + HO2 <=> H2O2 + HNO
     const amrex::Real k_f =
-      0.1082 * exp((2.16) * logT - (-1810.07034689958) * invT);
+      0.1082 * exp((2.16) * logT - (-1810.08066199506) * invT);
     const amrex::Real qf = k_f * (sc[10] * sc[19]);
     const amrex::Real qr =
       k_f *
@@ -23013,7 +25148,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 462:  H2NO + NO2 <=> HNO + HONO
-    const amrex::Real k_f = 300000 * exp(-(1006.43333160944) * invT);
+    const amrex::Real k_f = 300000 * exp(-(1006.43906699753) * invT);
     const amrex::Real qf = k_f * (sc[13] * sc[19]);
     const amrex::Real qr =
       k_f *
@@ -23030,7 +25165,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 463:  H2NO + NH2 <=> HNO + NH3
     const amrex::Real k_f =
-      0.9 * exp((1.94) * logT - (-291.865666166737) * invT);
+      0.9 * exp((1.94) * logT - (-291.867329429284) * invT);
     const amrex::Real qf = k_f * (sc[12] * sc[19]);
     const amrex::Real qr =
       k_f *
@@ -23046,7 +25181,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 464:  H2NO + NO <=> 2 HNO
-    const amrex::Real k_f = 0.02 * exp((2) * logT - (6541.81665546136) * invT);
+    const amrex::Real k_f = 0.02 * exp((2) * logT - (6541.85393548396) * invT);
     const amrex::Real qf = k_f * (sc[18] * sc[19]);
     const amrex::Real qr =
       k_f *
@@ -23061,8 +25196,23 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 465:  NO + OH <=> HONO
-    const amrex::Real k_f =
-      3.09e+17 * exp((-4.17) * logT - (815.714215269451) * invT);
+    amrex::Real k_f;
+    {
+      const amrex::Real logp[8] = {
+        6.92091826550842, 9.22350335850246, 10.3740753861013, 11.5260884514965,
+        12.6766604790953, 13.8286735444906, 14.9792455720894, 16.1312586374846};
+      const int off[9] = {0, 1, 2, 3, 4, 5, 6, 7, 8};
+      const amrex::Real a[8] = {5.02e+15, 5.31e+16, 1.38e+17, 3.09e+17,
+                                5.45e+17, 6.35e+17, 3.68e+17, 7.29e+16};
+      const amrex::Real b[8] = {-4.24, -4.24, -4.22, -4.17,
+                                -4.09, -3.97, -3.75, -3.41};
+      const amrex::Real ea[8] = {
+        452.344038662041, 595.811927662539, 692.430078094302, 815.718863801499,
+        961.652528516142, 1118.15380343426, 1258.55205328041, 1338.56395910672};
+      amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+      k_f = plog_rate(
+        logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+    }
     const amrex::Real qf = k_f * (sc[4] * sc[18]);
     const amrex::Real qr = k_f *
                            (kc_fast ? (ge[4] * ge[18] * inv_ge[14])
@@ -23076,7 +25226,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 466:  HONO + O <=> NO2 + OH
-    const amrex::Real k_f = 12000000 * exp(-(2999.17132819613) * invT);
+    const amrex::Real k_f = 12000000 * exp(-(2999.18841965264) * invT);
     const amrex::Real qf = k_f * (sc[3] * sc[14]);
     const amrex::Real qr =
       k_f *
@@ -23092,7 +25242,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 467:  HONO + OH <=> H2O + NO2
-    const amrex::Real k_f = 1700000 * exp(-(-261.672666218454) * invT);
+    const amrex::Real k_f = 1700000 * exp(-(-261.674157419358) * invT);
     const amrex::Real qf = k_f * (sc[4] * sc[14]);
     const amrex::Real qr =
       k_f *
@@ -23109,7 +25259,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 468:  2 HONO <=> H2O + NO + NO2
     const amrex::Real k_f =
-      3.5e-07 * exp((3.64) * logT - (6109.0503228693) * invT);
+      3.5e-07 * exp((3.64) * logT - (6109.08513667502) * invT);
     const amrex::Real qf = k_f * ((sc[14] * sc[14]));
     const amrex::Real qr =
       k_f *
@@ -23125,8 +25275,22 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 469:  H + HONO <=> H2O + NO
-    const amrex::Real k_f =
-      4300 * exp((0.98) * logT - (2048.09182982521) * invT);
+    amrex::Real k_f;
+    {
+      const amrex::Real logp[8] = {
+        6.92091826550842, 9.22350335850246, 10.3740753861013, 11.5260884514965,
+        12.6766604790953, 13.8286735444906, 14.9792455720894, 16.1312586374846};
+      const int off[9] = {0, 1, 2, 3, 4, 5, 6, 7, 8};
+      const amrex::Real a[8] = {3910, 3930,  3970,  4300,
+                                7040, 26000, 79100, 27900};
+      const amrex::Real b[8] = {0.99, 0.99, 0.99, 0.98, 0.92, 0.76, 0.64, 0.8};
+      const amrex::Real ea[8] = {
+        2037.5358911365,  2037.5358911365,  2038.5423302035,  2048.10350133998,
+        2126.10252903229, 2383.24771065015, 2777.26860537969, 3092.78725288341};
+      amrex::Real dlnkdT_plog, dlnkdlnP_plog;
+      k_f = plog_rate(
+        logP, logT, invT, logp, off, a, b, ea, dlnkdT_plog, dlnkdlnP_plog);
+    }
     const amrex::Real qf = k_f * (sc[2] * sc[14]);
     const amrex::Real qr =
       k_f *
@@ -23142,7 +25306,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 470:  CO + NO2 <=> CO2 + NO
-    const amrex::Real k_f = 90000000 * exp(-(17008.7233041995) * invT);
+    const amrex::Real k_f = 90000000 * exp(-(17008.8202322583) * invT);
     const amrex::Real qf = k_f * (sc[13] * sc[26]);
     const amrex::Real qr =
       k_f *
@@ -23158,7 +25322,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 471:  CO + N2O <=> CO2 + N2
-    const amrex::Real k_f = 270000 * exp(-(10183.5956658901) * invT);
+    const amrex::Real k_f = 270000 * exp(-(10183.6536994145) * invT);
     const amrex::Real qf = k_f * (sc[21] * sc[26]);
     const amrex::Real qr =
       k_f *
@@ -23191,7 +25355,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 473:  HCO + HNO <=> CH2O + NO
     const amrex::Real k_f =
-      5.8e-07 * exp((3.84) * logT - (57.8699165675428) * invT);
+      5.8e-07 * exp((3.84) * logT - (57.8702463523581) * invT);
     const amrex::Real qf = k_f * (sc[17] * sc[32]);
     const amrex::Real qr =
       k_f *
@@ -23258,7 +25422,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 477:  CH4 + NH2 <=> CH3 + NH3
     const amrex::Real k_f =
-      0.0015 * exp((3.01) * logT - (5001.97365809891) * invT);
+      0.0015 * exp((3.01) * logT - (5002.00216297773) * invT);
     const amrex::Real qf = k_f * (sc[12] * sc[27]);
     const amrex::Real qr =
       k_f *
@@ -23275,7 +25439,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 478:  CH4 + NO2 <=> CH3 + HONO
     const amrex::Real k_f =
-      1.1e-07 * exp((4.28) * logT - (13234.5983106641) * invT);
+      1.1e-07 * exp((4.28) * logT - (13234.6737310175) * invT);
     const amrex::Real qf = k_f * (sc[13] * sc[27]);
     const amrex::Real qr =
       k_f *
@@ -23292,7 +25456,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 479:  CH4 + NO2 <=> CH3 + HONO
     const amrex::Real k_f =
-      7.4e-05 * exp((3.42) * logT - (16656.4716381362) * invT);
+      7.4e-05 * exp((3.42) * logT - (16656.5665588091) * invT);
     const amrex::Real qf = k_f * (sc[13] * sc[27]);
     const amrex::Real qr =
       k_f *
@@ -23309,7 +25473,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 480:  CH3 + NH2 <=> CH4 + NH
     const amrex::Real k_f =
-      2.8 * exp((1.94) * logT - (4634.62549206147) * invT);
+      2.8 * exp((1.94) * logT - (4634.65190352363) * invT);
     const amrex::Real qf = k_f * (sc[12] * sc[28]);
     const amrex::Real qr =
       k_f *
@@ -23326,7 +25490,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 481:  CH3 + NH2 <=> CH2 + NH3
     const amrex::Real k_f =
-      1.6 * exp((1.87) * logT - (3809.35016014173) * invT);
+      1.6 * exp((1.87) * logT - (3809.37186858566) * invT);
     const amrex::Real qf = k_f * (sc[12] * sc[28]);
     const amrex::Real qr =
       k_f *
@@ -23359,7 +25523,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 483:  CH3 + H2NO <=> CH4 + HNO
     const amrex::Real k_f =
-      1.6 * exp((1.87) * logT - (1490.02454744777) * invT);
+      1.6 * exp((1.87) * logT - (1490.03303868985) * invT);
     const amrex::Real qf = k_f * (sc[19] * sc[28]);
     const amrex::Real qr =
       k_f *
@@ -23376,7 +25540,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 484:  CH3 + HNO <=> CH4 + NO
     const amrex::Real k_f =
-      150000 * exp((0.76) * logT - (175.119399700042) * invT);
+      150000 * exp((0.76) * logT - (175.12039765757) * invT);
     const amrex::Real qf = k_f * (sc[17] * sc[28]);
     const amrex::Real qr =
       k_f *
@@ -23393,7 +25557,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 485:  CH3 + NO <=> H2CN + OH
     const amrex::Real k_f =
-      1.5e-07 * exp((3.52) * logT - (1987.70582992864) * invT);
+      1.5e-07 * exp((3.52) * logT - (1987.71715732012) * invT);
     const amrex::Real qf = k_f * (sc[18] * sc[28]);
     const amrex::Real qr =
       k_f *
@@ -23441,7 +25605,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 488:  CH3O + NO <=> CH2O + HNO
-    const amrex::Real k_f = 7500000 * exp(-(1014.98801492812) * invT);
+    const amrex::Real k_f = 7500000 * exp(-(1014.99379906701) * invT);
     const amrex::Real qf = k_f * (sc[18] * sc[35]);
     const amrex::Real qr =
       k_f *
@@ -23473,7 +25637,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 490:  CH3O + NO2 <=> CH2O + HONO
-    const amrex::Real k_f = 6000000 * exp(-(1149.85008136378) * invT);
+    const amrex::Real k_f = 6000000 * exp(-(1149.85663404468) * invT);
     const amrex::Real qf = k_f * (sc[13] * sc[35]);
     const amrex::Real qr =
       k_f *
@@ -23505,7 +25669,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 492:  CH3O2 + NO <=> CH3O + NO2
-    const amrex::Real k_f = 1400000 * exp(-(-359.799916050375) * invT);
+    const amrex::Real k_f = 1400000 * exp(-(-359.801966451618) * invT);
     const amrex::Real qf = k_f * (sc[18] * sc[29]);
     const amrex::Real qr =
       k_f *
@@ -23522,7 +25686,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 494:  CH3NO2 <=> CH3O + NO
     const amrex::Real k_f =
-      1.299e+57 * exp((-13.41) * logT - (37016.6179365952) * invT);
+      1.299e+57 * exp((-13.41) * logT - (37016.8288841692) * invT);
     const amrex::Real qf = k_f * (sc[53]);
     const amrex::Real qr = k_f *
                            (kc_fast ? (inv_ge[18] * inv_ge[35] * ge[53])
@@ -23537,7 +25701,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 495:  CH3OH + NH2 <=> CH3O + NH3
     const amrex::Real k_f =
-      2.4669e-06 * exp((3.564) * logT - (2080.0712489371) * invT);
+      2.4669e-06 * exp((3.564) * logT - (2080.08310269382) * invT);
     const amrex::Real qf = k_f * (sc[12] * sc[37]);
     const amrex::Real qr =
       k_f *
@@ -23554,7 +25718,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 496:  CH3OH + NH2 <=> CH2OH + NH3
     const amrex::Real k_f =
-      3.55145e-06 * exp((3.7243) * logT - (2016.15266804658) * invT);
+      3.55145e-06 * exp((3.7243) * logT - (2016.16415754881) * invT);
     const amrex::Real qf = k_f * (sc[12] * sc[37]);
     const amrex::Real qr =
       k_f *
@@ -23571,7 +25735,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 497:  CH2OH + NH2 <=> CH2O + NH3
     const amrex::Real k_f =
-      1.3 * exp((1.94) * logT - (578.699165675428) * invT);
+      1.3 * exp((1.94) * logT - (578.702463523581) * invT);
     const amrex::Real qf = k_f * (sc[12] * sc[44]);
     const amrex::Real qr =
       k_f *
@@ -23588,7 +25752,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 498:  CH2OH + NH2 <=> CH3OH + NH
     const amrex::Real k_f =
-      5.6 * exp((1.94) * logT - (7333.37647077218) * invT);
+      5.6 * exp((1.94) * logT - (7333.41826167751) * invT);
     const amrex::Real qf = k_f * (sc[12] * sc[44]);
     const amrex::Real qr =
       k_f *
@@ -23605,7 +25769,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 499:  CH3O + NH2 <=> CH2O + NH3
     const amrex::Real k_f =
-      3.3 * exp((1.94) * logT - (-578.699165675428) * invT);
+      3.3 * exp((1.94) * logT - (-578.702463523581) * invT);
     const amrex::Real qf = k_f * (sc[12] * sc[35]);
     const amrex::Real qr =
       k_f *
@@ -23621,7 +25785,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 500:  H2CN + O2 <=> CH2O + NO
-    const amrex::Real k_f = 3000000 * exp(-(2999.67454486193) * invT);
+    const amrex::Real k_f = 3000000 * exp(-(2999.69163918614) * invT);
     const amrex::Real qf = k_f * (sc[6] * sc[52]);
     const amrex::Real qr =
       k_f *
@@ -23638,7 +25802,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 501:  C2H6 + NO2 <=> C2H5 + HONO
     const amrex::Real k_f =
-      3.3e-06 * exp((3.84) * logT - (12026.8783127328) * invT);
+      3.3e-06 * exp((3.84) * logT - (12026.9468506205) * invT);
     const amrex::Real qf = k_f * (sc[13] * sc[39]);
     const amrex::Real qr =
       k_f *
@@ -23655,7 +25819,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 502:  C2H6 + NO2 <=> C2H5 + HONO
     const amrex::Real k_f =
-      8.5e-05 * exp((3.45) * logT - (16102.933305751) * invT);
+      8.5e-05 * exp((3.45) * logT - (16103.0250719605) * invT);
     const amrex::Real qf = k_f * (sc[13] * sc[39]);
     const amrex::Real qr =
       k_f *
@@ -23720,7 +25884,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 506:  CH2CHO + NO2 <=> CH2CO + HONO
     const amrex::Real k_f =
-      2000000000 * exp((-0.68) * logT - (719.599832100749) * invT);
+      2000000000 * exp((-0.68) * logT - (719.603932903235) * invT);
     const amrex::Real qf = k_f * (sc[13] * sc[41]);
     const amrex::Real qr =
       k_f *
@@ -23736,7 +25900,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
 
   {
     // reaction 507:  C2H5O2 + NO <=> C2H5O + NO2
-    const amrex::Real k_f = 1400000 * exp(-(-359.799916050375) * invT);
+    const amrex::Real k_f = 1400000 * exp(-(-359.801966451618) * invT);
     const amrex::Real qf = k_f * (sc[18] * sc[45]);
     const amrex::Real qr =
       k_f *
@@ -23753,7 +25917,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 508:  C2H4 + NO2 <=> C2H3 + HONO
     const amrex::Real k_f =
-      3.1698e-05 * exp((3.7653) * logT - (16010.3917609095) * invT);
+      3.1698e-05 * exp((3.7653) * logT - (16010.4829997501) * invT);
     const amrex::Real qf = k_f * (sc[13] * sc[34]);
     const amrex::Real qr =
       k_f *
@@ -23770,7 +25934,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 509:  CH2CO + NO2 <=> HCCO + HONO
     const amrex::Real k_f =
-      3.1698e-05 * exp((3.7653) * logT - (16010.3917609095) * invT);
+      3.1698e-05 * exp((3.7653) * logT - (16010.4829997501) * invT);
     const amrex::Real qf = k_f * (sc[13] * sc[42]);
     const amrex::Real qr =
       k_f *
@@ -23787,7 +25951,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 510:  CH2O + NO2 <=> HCO + HONO
     const amrex::Real k_f =
-      0.0016 * exp((2.77) * logT - (6909.1648214988) * invT);
+      0.0016 * exp((2.77) * logT - (6909.20419493805) * invT);
     const amrex::Real qf = k_f * (sc[13] * sc[33]);
     const amrex::Real qr =
       k_f *
@@ -23820,7 +25984,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 512:  C3H8 + NO2 <=> HONO + NC3H7
     const amrex::Real k_f =
-      6.175e-06 * exp((3.83) * logT - (12127.5216458937) * invT);
+      6.175e-06 * exp((3.83) * logT - (12127.5907573203) * invT);
     const amrex::Real qf = k_f * (sc[13] * sc[50]);
     const amrex::Real qr =
       k_f *
@@ -23837,7 +26001,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 513:  C3H8 + NO2 <=> HONO + NC3H7
     const amrex::Real k_f =
-      0.0001225 * exp((3.5) * logT - (16404.8633052339) * invT);
+      0.0001225 * exp((3.5) * logT - (16404.9567920598) * invT);
     const amrex::Real qf = k_f * (sc[13] * sc[50]);
     const amrex::Real qr =
       k_f *
@@ -23854,7 +26018,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 514:  C3H8 + NO2 <=> HONO + IC3H7
     const amrex::Real k_f =
-      4.125e-06 * exp((3.69) * logT - (10617.8716484796) * invT);
+      4.125e-06 * exp((3.69) * logT - (10617.932156824) * invT);
     const amrex::Real qf = k_f * (sc[13] * sc[50]);
     const amrex::Real qr =
       k_f *
@@ -23871,7 +26035,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 515:  C3H8 + NO2 <=> HONO + IC3H7
     const amrex::Real k_f =
-      4.5e-05 * exp((3.38) * logT - (14995.8566409806) * invT);
+      4.5e-05 * exp((3.38) * logT - (14995.9420982632) * invT);
     const amrex::Real qf = k_f * (sc[13] * sc[50]);
     const amrex::Real qr =
       k_f *
@@ -23888,7 +26052,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 516:  HNO + NC3H7 <=> C3H8 + NO
     const amrex::Real k_f =
-      150000 * exp((0.76) * logT - (175.119399700042) * invT);
+      150000 * exp((0.76) * logT - (175.12039765757) * invT);
     const amrex::Real qf = k_f * (sc[17] * sc[51]);
     const amrex::Real qr =
       k_f *
@@ -23905,7 +26069,7 @@ productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)
   {
     // reaction 517:  HNO + IC3H7 <=> C3H8 + NO
     const amrex::Real k_f =
-      150000 * exp((0.76) * logT - (175.119399700042) * invT);
+      150000 * exp((0.76) * logT - (175.12039765757) * invT);
     const amrex::Real qf = k_f * (sc[17] * sc[55]);
     const amrex::Real qr =
       k_f *
@@ -24219,7 +26383,7 @@ aJacobian_precond(
   const amrex::Real logT = log(T);
 
   // reference concentration: P_atm / (RT) in inverse mol/m^3
-  amrex::Real refC = 101325 / 8.31446 / T;
+  amrex::Real refC = 101325 / 8.31446261815324 / T;
   amrex::Real refCinv = 1.0 / refC;
 
   // compute the mixture concentration
@@ -24227,6 +26391,10 @@ aJacobian_precond(
   for (int k = 0; k < 61; ++k) {
     mixture += sc[k];
   }
+
+  // ln of the pressure for the PLOG rates: 101325 Pa
+  const amrex::Real logP = 11.5260884514965;
+  amrex::Real dlnkfdlnP;
 
   // compute the Gibbs free energy
   amrex::Real g_RT[61];
@@ -24265,13 +26433,13 @@ aJacobian_precond(
           (0 - 1) * sc[6] + (0.4 - 1) * sc[8];
   // forward
   phi_f = sc[2] * sc[4];
-  k_f = 25000000 * exp(0.234 * logT - (-57.366699901738) * invT);
-  dlnkfdT = 0.234 * invT + (-57.366699901738) * invT2;
+  k_f = 25000000 * exp(0.234 * logT - (-57.3670268188593) * invT);
+  dlnkfdT = 0.234 * invT + (-57.3670268188593) * invT2;
   // pressure-fall-off
-  k_0 = 4.53e+21 * exp(-1.81 * logT - (247.582599575922) * invT);
+  k_0 = 4.53e+21 * exp(-1.81 * logT - (247.584010481393) * invT);
   Pr = 1e-12 * alpha / k_f * k_0;
   fPr = Pr / (1.0 + Pr);
-  dlnk0dT = -1.81 * invT + (247.582599575922) * invT2;
+  dlnk0dT = -1.81 * invT + (247.584010481393) * invT2;
   dlogPrdT = log10e * (dlnk0dT - dlnkfdT);
   dlogfPrdT = dlogPrdT / (1.0 + Pr);
   // Troe form
@@ -24394,13 +26562,13 @@ aJacobian_precond(
           (1.86 - 1) * sc[25] + (2.4 - 1) * sc[26];
   // forward
   phi_f = sc[9];
-  k_f = 2000000000000 * exp(0.9 * logT - (24531.3092413143) * invT);
-  dlnkfdT = 0.9 * invT + (24531.3092413143) * invT2;
+  k_f = 2000000000000 * exp(0.9 * logT - (24531.4490385313) * invT);
+  dlnkfdT = 0.9 * invT + (24531.4490385313) * invT2;
   // pressure-fall-off
-  k_0 = 2.35302e+24 * exp(-2.2929 * logT - (24528.4912279858) * invT);
+  k_0 = 2.35302e+24 * exp(-2.2929 * logT - (24528.6310091437) * invT);
   Pr = 1e-6 * alpha / k_f * k_0;
   fPr = Pr / (1.0 + Pr);
-  dlnk0dT = -2.2929 * invT + (24528.4912279858) * invT2;
+  dlnk0dT = -2.2929 * invT + (24528.6310091437) * invT2;
   dlogPrdT = log10e * (dlnk0dT - dlnkfdT);
   dlogfPrdT = dlogPrdT / (1.0 + Pr);
   // Troe form
@@ -24522,10 +26690,10 @@ aJacobian_precond(
   k_f = 4660000 * exp(0.44 * logT);
   dlnkfdT = 0.44 * invT;
   // pressure-fall-off
-  k_0 = 4.0662e+19 * exp(-1.4 * logT - (-90.8492271943867) * invT);
+  k_0 = 4.0662e+19 * exp(-1.4 * logT - (-90.8497449192667) * invT);
   Pr = 1e-12 * alpha / k_f * k_0;
   fPr = Pr / (1.0 + Pr);
-  dlnk0dT = -1.4 * invT + (-90.8492271943867) * invT2;
+  dlnk0dT = -1.4 * invT + (-90.8497449192667) * invT2;
   dlogPrdT = log10e * (dlnk0dT - dlnkfdT);
   dlogfPrdT = dlogPrdT / (1.0 + Pr);
   // Troe form
@@ -24649,10 +26817,10 @@ aJacobian_precond(
   k_f = 4660000 * exp(0.44 * logT);
   dlnkfdT = 0.44 * invT;
   // pressure-fall-off
-  k_0 = 1.91e+20 * exp(-1.5568 * logT - (127.746582781186) * invT);
+  k_0 = 1.91e+20 * exp(-1.5568 * logT - (127.747310773997) * invT);
   Pr = 1e-12 * alpha / k_f * k_0;
   fPr = Pr / (1.0 + Pr);
-  dlnk0dT = -1.5568 * invT + (127.746582781186) * invT2;
+  dlnk0dT = -1.5568 * invT + (127.747310773997) * invT2;
   dlogPrdT = log10e * (dlnk0dT - dlnkfdT);
   dlogfPrdT = dlogPrdT / (1.0 + Pr);
   // Troe form
@@ -24907,10 +27075,10 @@ aJacobian_precond(
   k_f = 69300000 * exp(0.18 * logT);
   dlnkfdT = 0.18 * invT;
   // pressure-fall-off
-  k_0 = 1.134e+31 * exp(-4.115 * logT - (1126.19889807096) * invT);
+  k_0 = 1.134e+31 * exp(-4.115 * logT - (1126.20531597024) * invT);
   Pr = 1e-12 * alpha / k_f * k_0;
   fPr = Pr / (1.0 + Pr);
-  dlnk0dT = -4.115 * invT + (1126.19889807096) * invT2;
+  dlnk0dT = -4.115 * invT + (1126.20531597024) * invT2;
   dlogPrdT = log10e * (dlnk0dT - dlnkfdT);
   dlogfPrdT = dlogPrdT / (1.0 + Pr);
   // Troe form
@@ -25034,10 +27202,10 @@ aJacobian_precond(
   k_f = 600000000;
   dlnkfdT = 0.0;
   // pressure-fall-off
-  k_0 = 1.04e+26 * exp(-2.76 * logT - (805.146665287552) * invT);
+  k_0 = 1.04e+26 * exp(-2.76 * logT - (805.151253598025) * invT);
   Pr = 1e-12 * alpha / k_f * k_0;
   fPr = Pr / (1.0 + Pr);
-  dlnk0dT = -2.76 * invT + (805.146665287552) * invT2;
+  dlnk0dT = -2.76 * invT + (805.151253598025) * invT2;
   dlogPrdT = log10e * (dlnk0dT - dlnkfdT);
   dlogfPrdT = dlogPrdT / (1.0 + Pr);
   // Troe form
@@ -25285,13 +27453,13 @@ aJacobian_precond(
   alpha = mixture;
   // forward
   phi_f = sc[30];
-  k_f = 4.04972e+19 * exp(-1.153 * logT - (22267.5890701917) * invT);
-  dlnkfdT = -1.153 * invT + (22267.5890701917) * invT2;
+  k_f = 4.04972e+19 * exp(-1.153 * logT - (22267.7159670871) * invT);
+  dlnkfdT = -1.153 * invT + (22267.7159670871) * invT2;
   // pressure-fall-off
-  k_0 = 3.80285e+42 * exp(-7.502 * logT - (23528.4487480321) * invT);
+  k_0 = 3.80285e+42 * exp(-7.502 * logT - (23528.5828302216) * invT);
   Pr = 1e-6 * alpha / k_f * k_0;
   fPr = Pr / (1.0 + Pr);
-  dlnk0dT = -7.502 * invT + (23528.4487480321) * invT2;
+  dlnk0dT = -7.502 * invT + (23528.5828302216) * invT2;
   dlogPrdT = log10e * (dlnk0dT - dlnkfdT);
   dlogfPrdT = dlogPrdT / (1.0 + Pr);
   // Troe form
@@ -25412,13 +27580,13 @@ aJacobian_precond(
   alpha = mixture;
   // forward
   phi_f = sc[37];
-  k_f = 2.084e+18 * exp(-0.615 * logT - (46567.9721835682) * invT);
-  dlnkfdT = -0.615 * invT + (46567.9721835682) * invT2;
+  k_f = 2.084e+18 * exp(-0.615 * logT - (46568.2375616959) * invT);
+  dlnkfdT = -0.615 * invT + (46568.2375616959) * invT2;
   // pressure-fall-off
-  k_0 = 1.5e+43 * exp(-6.995 * logT - (49311.3081588693) * invT);
+  k_0 = 1.5e+43 * exp(-6.995 * logT - (49311.5891705178) * invT);
   Pr = 1e-6 * alpha / k_f * k_0;
   fPr = Pr / (1.0 + Pr);
-  dlnk0dT = -6.995 * invT + (49311.3081588693) * invT2;
+  dlnk0dT = -6.995 * invT + (49311.5891705178) * invT2;
   dlogPrdT = log10e * (dlnk0dT - dlnkfdT);
   dlogfPrdT = dlogPrdT / (1.0 + Pr);
   // Troe form
@@ -25539,13 +27707,13 @@ aJacobian_precond(
   alpha = mixture;
   // forward
   phi_f = sc[37];
-  k_f = 0.007896 * exp(5.038 * logT - (42505.4033971936) * invT);
-  dlnkfdT = 5.038 * invT + (42505.4033971936) * invT2;
+  k_f = 0.007896 * exp(5.038 * logT - (42505.6456238536) * invT);
+  dlnkfdT = 5.038 * invT + (42505.6456238536) * invT2;
   // pressure-fall-off
-  k_0 = 3.39e+42 * exp(-7.244 * logT - (52953.4897426307) * invT);
+  k_0 = 3.39e+42 * exp(-7.244 * logT - (52953.7915100751) * invT);
   Pr = 1e-6 * alpha / k_f * k_0;
   fPr = Pr / (1.0 + Pr);
-  dlnk0dT = -7.244 * invT + (52953.4897426307) * invT2;
+  dlnk0dT = -7.244 * invT + (52953.7915100751) * invT2;
   dlogPrdT = log10e * (dlnk0dT - dlnkfdT);
   dlogfPrdT = dlogPrdT / (1.0 + Pr);
   // Troe form
@@ -25666,13 +27834,13 @@ aJacobian_precond(
   alpha = mixture;
   // forward
   phi_f = sc[2] * sc[32];
-  k_f = 1090000 * exp(0.48 * logT - (-130.836333109227) * invT);
-  dlnkfdT = 0.48 * invT + (-130.836333109227) * invT2;
+  k_f = 1090000 * exp(0.48 * logT - (-130.837078709679) * invT);
+  dlnkfdT = 0.48 * invT + (-130.837078709679) * invT2;
   // pressure-fall-off
-  k_0 = 1.35e+24 * exp(-2.57 * logT - (717.083748771726) * invT);
+  k_0 = 1.35e+24 * exp(-2.57 * logT - (717.087835235741) * invT);
   Pr = 1e-12 * alpha / k_f * k_0;
   fPr = Pr / (1.0 + Pr);
-  dlnk0dT = -2.57 * invT + (717.083748771726) * invT2;
+  dlnk0dT = -2.57 * invT + (717.087835235741) * invT2;
   dlogPrdT = log10e * (dlnk0dT - dlnkfdT);
   dlogfPrdT = dlogPrdT / (1.0 + Pr);
   // Troe form
@@ -25793,13 +27961,13 @@ aJacobian_precond(
   alpha = mixture;
   // forward
   phi_f = sc[1] * sc[26];
-  k_f = 43 * exp(1.5 * logT - (40056.0465980557) * invT);
-  dlnkfdT = 1.5 * invT + (40056.0465980557) * invT2;
+  k_f = 43 * exp(1.5 * logT - (40056.2748665018) * invT);
+  dlnkfdT = 1.5 * invT + (40056.2748665018) * invT2;
   // pressure-fall-off
-  k_0 = 5.07e+27 * exp(-3.42 * logT - (42445.3193272965) * invT);
+  k_0 = 5.07e+27 * exp(-3.42 * logT - (42445.5612115539) * invT);
   Pr = 1e-12 * alpha / k_f * k_0;
   fPr = Pr / (1.0 + Pr);
-  dlnk0dT = -3.42 * invT + (42445.3193272965) * invT2;
+  dlnk0dT = -3.42 * invT + (42445.5612115539) * invT2;
   dlogPrdT = log10e * (dlnk0dT - dlnkfdT);
   dlogfPrdT = dlogPrdT / (1.0 + Pr);
   // Troe form
@@ -25922,13 +28090,13 @@ aJacobian_precond(
           (2.5 - 1) * sc[33] + (3 - 1) * sc[39];
   // forward
   phi_f = sc[44];
-  k_f = 56692000000 * exp(0.811 * logT - (19919.8317158798) * invT);
-  dlnkfdT = 0.811 * invT + (19919.8317158798) * invT2;
+  k_f = 56692000000 * exp(0.811 * logT - (19919.9452335486) * invT);
+  dlnkfdT = 0.811 * invT + (19919.9452335486) * invT2;
   // pressure-fall-off
-  k_0 = 2.6923e+21 * exp(-1.99 * logT - (12077.1999793133) * invT);
+  k_0 = 2.6923e+21 * exp(-1.99 * logT - (12077.2688039704) * invT);
   Pr = 1e-6 * alpha / k_f * k_0;
   fPr = Pr / (1.0 + Pr);
-  dlnk0dT = -1.99 * invT + (12077.1999793133) * invT2;
+  dlnk0dT = -1.99 * invT + (12077.2688039704) * invT2;
   dlogPrdT = log10e * (dlnk0dT - dlnkfdT);
   dlogfPrdT = dlogPrdT / (1.0 + Pr);
   // Troe form
@@ -26051,13 +28219,13 @@ aJacobian_precond(
           (3 - 1) * sc[39];
   // forward
   phi_f = sc[35];
-  k_f = 11300000000 * exp(1.21 * logT - (12119.9230742401) * invT);
-  dlnkfdT = 1.21 * invT + (12119.9230742401) * invT2;
+  k_f = 11300000000 * exp(1.21 * logT - (12119.9921423644) * invT);
+  dlnkfdT = 1.21 * invT + (12119.9921423644) * invT2;
   // pressure-fall-off
-  k_0 = 6.022e+16 * exp(-0.547 * logT - (9069.92686279769) * invT);
+  k_0 = 6.022e+16 * exp(-0.547 * logT - (9069.97854982841) * invT);
   Pr = 1e-6 * alpha / k_f * k_0;
   fPr = Pr / (1.0 + Pr);
-  dlnk0dT = -0.547 * invT + (9069.92686279769) * invT2;
+  dlnk0dT = -0.547 * invT + (9069.97854982841) * invT2;
   dlogPrdT = log10e * (dlnk0dT - dlnkfdT);
   dlogfPrdT = dlogPrdT / (1.0 + Pr);
   // Troe form
@@ -26180,13 +28348,13 @@ aJacobian_precond(
           (3 - 1) * sc[39];
   // forward
   phi_f = sc[2] * sc[38];
-  k_f = 521000000000 * exp(-0.99 * logT - (795.082331971457) * invT);
-  dlnkfdT = -0.99 * invT + (795.082331971457) * invT2;
+  k_f = 521000000000 * exp(-0.99 * logT - (795.08686292805) * invT);
+  dlnkfdT = -0.99 * invT + (795.08686292805) * invT2;
   // pressure-fall-off
-  k_0 = 1.99e+41 * exp(-7.08 * logT - (3364.00341090455) * invT);
+  k_0 = 1.99e+41 * exp(-7.08 * logT - (3364.02258143925) * invT);
   Pr = 1e-12 * alpha / k_f * k_0;
   fPr = Pr / (1.0 + Pr);
-  dlnk0dT = -7.08 * invT + (3364.00341090455) * invT2;
+  dlnk0dT = -7.08 * invT + (3364.02258143925) * invT2;
   dlogPrdT = log10e * (dlnk0dT - dlnkfdT);
   dlogfPrdT = dlogPrdT / (1.0 + Pr);
   // Troe form
@@ -26307,13 +28475,13 @@ aJacobian_precond(
   alpha = mixture + (5 - 1) * sc[5] + (3 - 1) * sc[25] + sc[26];
   // forward
   phi_f = (sc[28] * sc[28]);
-  k_f = 235000000 * exp(-0.337 * logT - (-2.48639354574112) * invT);
-  dlnkfdT = -0.337 * invT + (-2.48639354574112) * invT2;
+  k_f = 235000000 * exp(-0.337 * logT - (-2.4864077150174) * invT);
+  dlnkfdT = -0.337 * invT + (-2.4864077150174) * invT2;
   // pressure-fall-off
-  k_0 = 8.054e+31 * exp(-3.75 * logT - (493.957479153913) * invT);
+  k_0 = 8.054e+31 * exp(-3.75 * logT - (493.960294082388) * invT);
   Pr = 1e-12 * alpha / k_f * k_0;
   fPr = Pr / (1.0 + Pr);
-  dlnk0dT = -3.75 * invT + (493.957479153913) * invT2;
+  dlnk0dT = -3.75 * invT + (493.960294082388) * invT2;
   dlogPrdT = log10e * (dlnk0dT - dlnkfdT);
   dlogfPrdT = dlogPrdT / (1.0 + Pr);
   // Troe form
@@ -26433,13 +28601,13 @@ aJacobian_precond(
           (3 - 1) * sc[39];
   // forward
   phi_f = sc[2] * sc[34];
-  k_f = 956.9 * exp(1.463 * logT - (681.858582165395) * invT);
-  dlnkfdT = 1.463 * invT + (681.858582165395) * invT2;
+  k_f = 956.9 * exp(1.463 * logT - (681.862467890828) * invT);
+  dlnkfdT = 1.463 * invT + (681.862467890828) * invT2;
   // pressure-fall-off
-  k_0 = 1.419e+39 * exp(-6.642 * logT - (2903.05694502743) * invT);
+  k_0 = 1.419e+39 * exp(-6.642 * logT - (2903.07348875438) * invT);
   Pr = 1e-12 * alpha / k_f * k_0;
   fPr = Pr / (1.0 + Pr);
-  dlnk0dT = -6.642 * invT + (2903.05694502743) * invT2;
+  dlnk0dT = -6.642 * invT + (2903.07348875438) * invT2;
   dlogPrdT = log10e * (dlnk0dT - dlnkfdT);
   dlogfPrdT = dlogPrdT / (1.0 + Pr);
   // Troe form
@@ -26562,13 +28730,13 @@ aJacobian_precond(
           sc[27] + (3 - 1) * sc[39];
   // forward
   phi_f = sc[2] * sc[43];
-  k_f = 17100 * exp(1.266 * logT - (1363.21394766499) * invT);
-  dlnkfdT = 1.266 * invT + (1363.21394766499) * invT2;
+  k_f = 17100 * exp(1.266 * logT - (1363.22171624816) * invT);
+  dlnkfdT = 1.266 * invT + (1363.22171624816) * invT2;
   // pressure-fall-off
-  k_0 = 6.346e+31 * exp(-4.664 * logT - (1902.15899674184) * invT);
+  k_0 = 6.346e+31 * exp(-4.664 * logT - (1902.16983662533) * invT);
   Pr = 1e-12 * alpha / k_f * k_0;
   fPr = Pr / (1.0 + Pr);
-  dlnk0dT = -4.664 * invT + (1902.15899674184) * invT2;
+  dlnk0dT = -4.664 * invT + (1902.16983662533) * invT2;
   dlogPrdT = log10e * (dlnk0dT - dlnkfdT);
   dlogfPrdT = dlogPrdT / (1.0 + Pr);
   // Troe form
@@ -26688,13 +28856,13 @@ aJacobian_precond(
   alpha = mixture;
   // forward
   phi_f = sc[48];
-  k_f = 2.72e+22 * exp(-1.74 * logT - (43455.2751755666) * invT);
-  dlnkfdT = -1.74 * invT + (43455.2751755666) * invT2;
+  k_f = 2.72e+22 * exp(-1.74 * logT - (43455.5228152859) * invT);
+  dlnkfdT = -1.74 * invT + (43455.5228152859) * invT2;
   // pressure-fall-off
-  k_0 = 1.144e+59 * exp(-11.3 * logT - (48264.7684589952) * invT);
+  k_0 = 1.144e+59 * exp(-11.3 * logT - (48265.0435067004) * invT);
   Pr = 1e-6 * alpha / k_f * k_0;
   fPr = Pr / (1.0 + Pr);
-  dlnk0dT = -11.3 * invT + (48264.7684589952) * invT2;
+  dlnk0dT = -11.3 * invT + (48265.0435067004) * invT2;
   dlogPrdT = log10e * (dlnk0dT - dlnkfdT);
   dlogfPrdT = dlogPrdT / (1.0 + Pr);
   // Troe form
@@ -26817,13 +28985,13 @@ aJacobian_precond(
           (3 - 1) * sc[39];
   // forward
   phi_f = sc[26] * sc[31];
-  k_f = 810000 * exp(0.5 * logT - (2269.50716277929) * invT);
-  dlnkfdT = 0.5 * invT + (2269.50716277929) * invT2;
+  k_f = 810000 * exp(0.5 * logT - (2269.52009607943) * invT);
+  dlnkfdT = 0.5 * invT + (2269.52009607943) * invT2;
   // pressure-fall-off
-  k_0 = 2.69e+33 * exp(-5.11 * logT - (3570.32224388449) * invT);
+  k_0 = 2.69e+33 * exp(-5.11 * logT - (3570.34259017374) * invT);
   Pr = 1e-12 * alpha / k_f * k_0;
   fPr = Pr / (1.0 + Pr);
-  dlnk0dT = -5.11 * invT + (3570.32224388449) * invT2;
+  dlnk0dT = -5.11 * invT + (3570.34259017374) * invT2;
   dlogPrdT = log10e * (dlnk0dT - dlnkfdT);
   dlogfPrdT = dlogPrdT / (1.0 + Pr);
   // Troe form
@@ -26944,13 +29112,13 @@ aJacobian_precond(
   alpha = mixture;
   // forward
   phi_f = sc[47];
-  k_f = 63000000000 * exp(0.93 * logT - (8603.9985519291) * invT);
-  dlnkfdT = 0.93 * invT + (8603.9985519291) * invT2;
+  k_f = 63000000000 * exp(0.93 * logT - (8604.0475837619) * invT);
+  dlnkfdT = 0.93 * invT + (8604.0475837619) * invT2;
   // pressure-fall-off
-  k_0 = 4.7e+25 * exp(-3 * logT - (8319.17791908363) * invT);
+  k_0 = 4.7e+25 * exp(-3 * logT - (8319.2253278016) * invT);
   Pr = 1e-6 * alpha / k_f * k_0;
   fPr = Pr / (1.0 + Pr);
-  dlnk0dT = -3 * invT + (8319.17791908363) * invT2;
+  dlnk0dT = -3 * invT + (8319.2253278016) * invT2;
   dlogPrdT = log10e * (dlnk0dT - dlnkfdT);
   dlogfPrdT = dlogPrdT / (1.0 + Pr);
   // Troe form
@@ -27073,13 +29241,13 @@ aJacobian_precond(
           (2.9 - 1) * sc[27] + (4.3 - 1) * sc[39];
   // forward
   phi_f = sc[50];
-  k_f = 1.29e+37 * exp(-5.84 * logT - (49003.2389160636) * invT);
-  dlnkfdT = -5.84 * invT + (49003.2389160636) * invT2;
+  k_f = 1.29e+37 * exp(-5.84 * logT - (49003.5181721098) * invT);
+  dlnkfdT = -5.84 * invT + (49003.5181721098) * invT2;
   // pressure-fall-off
-  k_0 = 5.64e+74 * exp(-15.74 * logT - (49674.5299482471) * invT);
+  k_0 = 5.64e+74 * exp(-15.74 * logT - (49674.8130297972) * invT);
   Pr = 1e-6 * alpha / k_f * k_0;
   fPr = Pr / (1.0 + Pr);
-  dlnk0dT = -15.74 * invT + (49674.5299482471) * invT2;
+  dlnk0dT = -15.74 * invT + (49674.8130297972) * invT2;
   dlogPrdT = log10e * (dlnk0dT - dlnkfdT);
   dlogfPrdT = dlogPrdT / (1.0 + Pr);
   // Troe form
@@ -27204,10 +29372,10 @@ aJacobian_precond(
   k_f = 36000000;
   dlnkfdT = 0.0;
   // pressure-fall-off
-  k_0 = 3.01e+48 * exp(-9.32 * logT - (2935.56474163841) * invT);
+  k_0 = 3.01e+48 * exp(-9.32 * logT - (2935.5814706184) * invT);
   Pr = 1e-12 * alpha / k_f * k_0;
   fPr = Pr / (1.0 + Pr);
-  dlnk0dT = -9.32 * invT + (2935.56474163841) * invT2;
+  dlnk0dT = -9.32 * invT + (2935.5814706184) * invT2;
   dlogPrdT = log10e * (dlnk0dT - dlnkfdT);
   dlogfPrdT = dlogPrdT / (1.0 + Pr);
   // Troe form
@@ -27329,8 +29497,8 @@ aJacobian_precond(
     mixture + (0.69 - 1) * sc[6] + (0.59 - 1) * sc[8] + (4.87 - 1) * sc[11];
   // forward
   phi_f = (sc[12] * sc[12]);
-  k_f = 562000000 * exp(-0.414 * logT - (33.0110132767896) * invT);
-  dlnkfdT = -0.414 * invT + (33.0110132767896) * invT2;
+  k_f = 562000000 * exp(-0.414 * logT - (33.011201397519) * invT);
+  dlnkfdT = -0.414 * invT + (33.011201397519) * invT2;
   // pressure-fall-off
   k_0 = 4.13e+28 * exp(-3.41 * logT);
   Pr = 1e-12 * alpha / k_f * k_0;
@@ -27453,13 +29621,13 @@ aJacobian_precond(
   alpha = mixture + (3 - 1) * sc[1] + (3 - 1) * sc[11];
   // forward
   phi_f = sc[23];
-  k_f = 14790000000000 * exp(-0.179 * logT - (44659.4726568373) * invT);
-  dlnkfdT = -0.179 * invT + (44659.4726568373) * invT2;
+  k_f = 14790000000000 * exp(-0.179 * logT - (44659.7271589485) * invT);
+  dlnkfdT = -0.179 * invT + (44659.7271589485) * invT2;
   // pressure-fall-off
-  k_0 = 3.344e+42 * exp(-6.531 * logT - (63511.4786078795) * invT);
+  k_0 = 3.344e+42 * exp(-6.531 * logT - (63511.8405424127) * invT);
   Pr = 1e-6 * alpha / k_f * k_0;
   fPr = Pr / (1.0 + Pr);
-  dlnk0dT = -6.531 * invT + (63511.4786078795) * invT2;
+  dlnk0dT = -6.531 * invT + (63511.8405424127) * invT2;
   dlogPrdT = log10e * (dlnk0dT - dlnkfdT);
   dlogfPrdT = dlogPrdT / (1.0 + Pr);
   // Troe form
@@ -27585,10 +29753,10 @@ aJacobian_precond(
   k_f = 1300000000 * exp(-0.75 * logT);
   dlnkfdT = -0.75 * invT;
   // pressure-fall-off
-  k_0 = 9.44e+24 * exp(-2.87 * logT - (780.48904866312) * invT);
+  k_0 = 9.44e+24 * exp(-2.87 * logT - (780.493496456586) * invT);
   Pr = 1e-12 * alpha / k_f * k_0;
   fPr = Pr / (1.0 + Pr);
-  dlnk0dT = -2.87 * invT + (780.48904866312) * invT2;
+  dlnk0dT = -2.87 * invT + (780.493496456586) * invT2;
   dlogPrdT = log10e * (dlnk0dT - dlnkfdT);
   dlogfPrdT = dlogPrdT / (1.0 + Pr);
   // Troe form
@@ -27709,13 +29877,13 @@ aJacobian_precond(
           (0.7 - 1) * sc[8] + (3.6 - 1) * sc[25] + (1.75 - 1) * sc[26];
   // forward
   phi_f = sc[53];
-  k_f = 2.14e+16 * exp(-(29941.3916153808) * invT);
-  dlnkfdT = (29941.3916153808) * invT2;
+  k_f = 2.14e+16 * exp(-(29941.5622431766) * invT);
+  dlnkfdT = (29941.5622431766) * invT2;
   // pressure-fall-off
-  k_0 = 1.992e+61 * exp(-12.662 * logT - (35673.0294388966) * invT);
+  k_0 = 1.992e+61 * exp(-12.662 * logT - (35673.2327297275) * invT);
   Pr = 1e-6 * alpha / k_f * k_0;
   fPr = Pr / (1.0 + Pr);
-  dlnk0dT = -12.662 * invT + (35673.0294388966) * invT2;
+  dlnk0dT = -12.662 * invT + (35673.2327297275) * invT2;
   dlogPrdT = log10e * (dlnk0dT - dlnkfdT);
   dlogfPrdT = dlogPrdT / (1.0 + Pr);
   // Troe form
@@ -27836,13 +30004,13 @@ aJacobian_precond(
           (0.7 - 1) * sc[8] + (3.6 - 1) * sc[25] + (1.75 - 1) * sc[26];
   // forward
   phi_f = sc[3] * sc[26];
-  k_f = 13620 * exp(-(1199.66853127845) * invT);
-  dlnkfdT = (1199.66853127845) * invT2;
+  k_f = 13620 * exp(-(1199.67536786106) * invT);
+  dlnkfdT = (1199.67536786106) * invT2;
   // pressure-fall-off
-  k_0 = 1.173e+24 * exp(-2.79 * logT - (2108.98104638758) * invT);
+  k_0 = 1.173e+24 * exp(-2.79 * logT - (2108.99306489333) * invT);
   Pr = 1e-12 * alpha / k_f * k_0;
   fPr = Pr / (1.0 + Pr);
-  dlnk0dT = -2.79 * invT + (2108.98104638758) * invT2;
+  dlnk0dT = -2.79 * invT + (2108.99306489333) * invT2;
   dlogPrdT = log10e * (dlnk0dT - dlnkfdT);
   dlogfPrdT = dlogPrdT / (1.0 + Pr);
   // Lindemann form
@@ -27947,13 +30115,13 @@ aJacobian_precond(
           (3 - 1) * sc[18] + (3.5 - 1) * sc[21];
   // forward
   phi_f = sc[21];
-  k_f = 169000000000 * exp(-(29011.9504336395) * invT);
-  dlnkfdT = (29011.9504336395) * invT2;
+  k_f = 169000000000 * exp(-(29012.1157648043) * invT);
+  dlnkfdT = (29012.1157648043) * invT2;
   // pressure-fall-off
-  k_0 = 1.04e+15 * exp(-(30097.3887817803) * invT);
+  k_0 = 1.04e+15 * exp(-(30097.5602985612) * invT);
   Pr = 1e-6 * alpha / k_f * k_0;
   fPr = Pr / (1.0 + Pr);
-  dlnk0dT = (30097.3887817803) * invT2;
+  dlnk0dT = (30097.5602985612) * invT2;
   dlogPrdT = log10e * (dlnk0dT - dlnkfdT);
   dlogfPrdT = dlogPrdT / (1.0 + Pr);
   // Lindemann form
@@ -28059,8 +30227,8 @@ aJacobian_precond(
           (3 - 1) * sc[39];
   // forward
   phi_f = sc[1];
-  k_f = 45770000000000 * exp(-1.4 * logT - (52535.8199100127) * invT);
-  dlnkfdT = -1.4 * invT + (52535.8199100127) * invT2;
+  k_f = 45770000000000 * exp(-1.4 * logT - (52536.1192972712) * invT);
+  dlnkfdT = -1.4 * invT + (52536.1192972712) * invT2;
   // reverse
   phi_r = (sc[2] * sc[2]);
   Kc = refC * (kc_fast ? (inv_ge[1] * ge[2] * ge[2])
@@ -28150,8 +30318,8 @@ aJacobian_precond(
   // a third-body and non-pressure-fall-off reaction
   // forward
   phi_f = (sc[2] * sc[2]) * sc[6];
-  k_f = 88000000000 * exp(-1.835 * logT - (402.573332643776) * invT);
-  dlnkfdT = -1.835 * invT + (402.573332643776) * invT2;
+  k_f = 88000000000 * exp(-1.835 * logT - (402.575626799013) * invT);
+  dlnkfdT = -1.835 * invT + (402.575626799013) * invT2;
   // reverse
   phi_r = sc[1] * sc[6];
   Kc = refCinv * (kc_fast ? (ge[1] * inv_ge[2] * inv_ge[2])
@@ -28186,8 +30354,8 @@ aJacobian_precond(
   // a third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[2] * sc[3] * sc[6];
-  k_f = 73500000000 * exp(-1.835 * logT - (402.573332643776) * invT);
-  dlnkfdT = -1.835 * invT + (402.573332643776) * invT2;
+  k_f = 73500000000 * exp(-1.835 * logT - (402.575626799013) * invT);
+  dlnkfdT = -1.835 * invT + (402.575626799013) * invT2;
   // reverse
   phi_r = sc[4] * sc[6];
   Kc = refCinv * (kc_fast ? (ge[4] * inv_ge[2] * inv_ge[3])
@@ -28232,8 +30400,8 @@ aJacobian_precond(
   // a third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[2] * sc[4] * sc[6];
-  k_f = 25600000000 * exp(-1.835 * logT - (402.573332643776) * invT);
-  dlnkfdT = -1.835 * invT + (402.573332643776) * invT2;
+  k_f = 25600000000 * exp(-1.835 * logT - (402.575626799013) * invT);
+  dlnkfdT = -1.835 * invT + (402.575626799013) * invT2;
   // reverse
   phi_r = sc[5] * sc[6];
   Kc = refCinv * (kc_fast ? (inv_ge[4] * inv_ge[2] * ge[5])
@@ -28470,8 +30638,24 @@ aJacobian_precond(
   // reaction 29: H + O2 + AR <=> HO2 + AR
   // forward
   phi_f = sc[2] * sc[6] * sc[8];
-  k_f = 6885210 * exp(-1.1925 * logT - (30.869172182125) * invT);
-  dlnkfdT = -1.1925 * invT + (30.869172182125) * invT2;
+  {
+    const amrex::Real logp[11] = {
+      6.92091826550842, 9.22350335850246, 11.5260884514965, 13.1355263639306,
+      13.8286735444906, 14.5218207250505, 14.9272858331587, 15.2149679056104,
+      15.4381114569247, 16.1312586374846, 17.2298709261527};
+    const int off[12] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11};
+    const amrex::Real a[11] = {6937020,   6779140,   6885210,   8114740,
+                               9852410,   13745100,  266805000, 388385000,
+                               511621000, 871701000, 290584000};
+    const amrex::Real b[11] = {-1.1912, -1.1893, -1.1925, -1.2141,
+                               -1.2389, -1.2808, -1.6788, -1.7252,
+                               -1.7589, -1.8195, -1.6631};
+    const amrex::Real ea[11] = {
+      5.74062779424722, 11.8283764227019, 30.8693480970882, 74.6873399423533,
+      115.233750634483, 180.641219159585, 307.208480127528, 375.540157361791,
+      431.303926746924, 599.832651735194, 751.553341085072};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[8] * sc[10];
   Kc = refCinv * (kc_fast ? (inv_ge[6] * ge[10] * inv_ge[2])
@@ -28516,8 +30700,8 @@ aJacobian_precond(
   // a third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[2] * sc[33];
-  k_f = 19.4 * exp(2.192 * logT - (5907.91462154715) * invT);
-  dlnkfdT = 2.192 * invT + (5907.91462154715) * invT2;
+  k_f = 19.4 * exp(2.192 * logT - (5907.94828913556) * invT);
+  dlnkfdT = 2.192 * invT + (5907.94828913556) * invT2;
   // rate of progress
   q = k_f * phi_f;
   dqdT = dlnkfdT * k_f * phi_f;
@@ -28547,8 +30731,8 @@ aJacobian_precond(
           sc[27] + (3 - 1) * sc[39];
   // forward
   phi_f = sc[32];
-  k_f = 475000 * exp(0.66 * logT - (7482.83182051618) * invT);
-  dlnkfdT = 0.66 * invT + (7482.83182051618) * invT2;
+  k_f = 475000 * exp(0.66 * logT - (7482.87446312665) * invT);
+  dlnkfdT = 0.66 * invT + (7482.87446312665) * invT2;
   // reverse
   phi_r = sc[2] * sc[26];
   Kc = refC * (kc_fast ? (inv_ge[32] * ge[26] * ge[2])
@@ -28643,8 +30827,8 @@ aJacobian_precond(
   alpha = mixture;
   // forward
   phi_f = sc[11];
-  k_f = 28600000000 * exp(-(47035.6617527671) * invT);
-  dlnkfdT = (47035.6617527671) * invT2;
+  k_f = 28600000000 * exp(-(47035.9297961296) * invT);
+  dlnkfdT = (47035.9297961296) * invT2;
   // reverse
   phi_r = sc[2] * sc[12];
   Kc = refC * (kc_fast ? (inv_ge[11] * ge[12] * ge[2])
@@ -28739,8 +30923,8 @@ aJacobian_precond(
   alpha = mixture;
   // forward
   phi_f = sc[12];
-  k_f = 1200000000 * exp(-(38245.8756078229) * invT);
-  dlnkfdT = (38245.8756078229) * invT2;
+  k_f = 1200000000 * exp(-(38246.0935606) * invT);
+  dlnkfdT = (38246.0935606) * invT2;
   // reverse
   phi_r = sc[2] * sc[15];
   Kc = refC * (kc_fast ? (inv_ge[12] * ge[2] * ge[15])
@@ -28835,8 +31019,8 @@ aJacobian_precond(
   alpha = mixture;
   // forward
   phi_f = sc[15];
-  k_f = 180000000 * exp(-(37620.4779355608) * invT);
-  dlnkfdT = (37620.4779355608) * invT2;
+  k_f = 180000000 * exp(-(37620.6923243677) * invT);
+  dlnkfdT = (37620.6923243677) * invT2;
   // reverse
   phi_r = sc[2] * sc[16];
   Kc = refC * (kc_fast ? (ge[2] * inv_ge[15] * ge[16])
@@ -28931,8 +31115,8 @@ aJacobian_precond(
   alpha = mixture + (16.25 - 1) * sc[5];
   // forward
   phi_f = sc[7];
-  k_f = 1890000000000 * exp(-0.85 * logT - (113198.588972772) * invT);
-  dlnkfdT = -0.85 * invT + (113198.588972772) * invT2;
+  k_f = 1890000000000 * exp(-0.85 * logT - (113199.234060547) * invT);
+  dlnkfdT = -0.85 * invT + (113199.234060547) * invT2;
   // reverse
   phi_r = (sc[16] * sc[16]);
   Kc = refC * (kc_fast ? (inv_ge[7] * ge[16] * ge[16])
@@ -29024,8 +31208,8 @@ aJacobian_precond(
   alpha = mixture;
   // forward
   phi_f = sc[23];
-  k_f = 3.54e+38 * exp(-7.9298 * logT - (34249.5301346682) * invT);
-  dlnkfdT = -7.9298 * invT + (34249.5301346682) * invT2;
+  k_f = 3.54e+38 * exp(-7.9298 * logT - (34249.7253133662) * invT);
+  dlnkfdT = -7.9298 * invT + (34249.7253133662) * invT2;
   // reverse
   phi_r = sc[2] * sc[22];
   Kc = refC * (kc_fast ? (ge[22] * inv_ge[23] * ge[2])
@@ -29120,8 +31304,8 @@ aJacobian_precond(
   alpha = mixture + (7 - 1) * sc[5];
   // forward
   phi_f = sc[22];
-  k_f = 1.41e+37 * exp(-7.6036 * logT - (37623.2456272228) * invT);
-  dlnkfdT = -7.6036 * invT + (37623.2456272228) * invT2;
+  k_f = 1.41e+37 * exp(-7.6036 * logT - (37623.460031802) * invT);
+  dlnkfdT = -7.6036 * invT + (37623.460031802) * invT2;
   // reverse
   phi_r = sc[2] * sc[20];
   Kc = refC * (kc_fast ? (inv_ge[22] * ge[2] * ge[20])
@@ -29216,8 +31400,8 @@ aJacobian_precond(
   alpha = mixture + (16.25 - 1) * sc[5];
   // forward
   phi_f = sc[3] * sc[16];
-  k_f = 760 * exp(-0.1 * logT - (-890.693498474354) * invT);
-  dlnkfdT = -0.1 * invT + (-890.693498474354) * invT2;
+  k_f = 760 * exp(-0.1 * logT - (-890.698574292815) * invT);
+  dlnkfdT = -0.1 * invT + (-890.698574292815) * invT2;
   // reverse
   phi_r = sc[18];
   Kc = refCinv * (kc_fast ? (ge[18] * inv_ge[3] * inv_ge[16])
@@ -29312,8 +31496,8 @@ aJacobian_precond(
   alpha = mixture + (10 - 1) * sc[5];
   // forward
   phi_f = sc[19];
-  k_f = 2.8e+18 * exp(-2.83 * logT - (32666.3098607134) * invT);
-  dlnkfdT = -2.83 * invT + (32666.3098607134) * invT2;
+  k_f = 2.8e+18 * exp(-2.83 * logT - (32666.4960170724) * invT);
+  dlnkfdT = -2.83 * invT + (32666.4960170724) * invT2;
   // reverse
   phi_r = sc[2] * sc[17];
   Kc = refC * (kc_fast ? (ge[17] * inv_ge[19] * ge[2])
@@ -29406,8 +31590,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[1] * sc[3];
-  k_f = 124 * exp(1.686 * logT - (4042.33947640931) * invT);
-  dlnkfdT = 1.686 * invT + (4042.33947640931) * invT2;
+  k_f = 124 * exp(1.686 * logT - (4042.36251259559) * invT);
+  dlnkfdT = 1.686 * invT + (4042.36251259559) * invT2;
   // reverse
   phi_r = sc[2] * sc[4];
   Kc =
@@ -29458,8 +31642,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[1] * sc[3];
-  k_f = 43800000000 * exp(-0.34 * logT - (17916.0229526454) * invT);
-  dlnkfdT = -0.34 * invT + (17916.0229526454) * invT2;
+  k_f = 43800000000 * exp(-0.34 * logT - (17916.1250511566) * invT);
+  dlnkfdT = -0.34 * invT + (17916.1250511566) * invT2;
   // reverse
   phi_r = sc[2] * sc[4];
   Kc =
@@ -29510,8 +31694,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[1] * sc[4];
-  k_f = 220 * exp(1.51 * logT - (1726.03316371019) * invT);
-  dlnkfdT = 1.51 * invT + (1726.03316371019) * invT2;
+  k_f = 220 * exp(1.51 * logT - (1726.04299990077) * invT);
+  dlnkfdT = 1.51 * invT + (1726.04299990077) * invT2;
   // reverse
   phi_r = sc[2] * sc[5];
   Kc =
@@ -29562,8 +31746,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = (sc[2] * sc[2]) * sc[6];
-  k_f = 40000000000 * exp(-1.835 * logT - (402.573332643776) * invT);
-  dlnkfdT = -1.835 * invT + (402.573332643776) * invT2;
+  k_f = 40000000000 * exp(-1.835 * logT - (402.575626799013) * invT);
+  dlnkfdT = -1.835 * invT + (402.575626799013) * invT2;
   // reverse
   phi_r = (sc[4] * sc[4]);
   Kc = refCinv * (kc_fast
@@ -29604,8 +31788,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[2] * sc[6];
-  k_f = 104000000 * exp(-(7692.16995349094) * invT);
-  dlnkfdT = (7692.16995349094) * invT2;
+  k_f = 104000000 * exp(-(7692.21378906213) * invT);
+  dlnkfdT = (7692.21378906213) * invT2;
   // reverse
   phi_r = sc[3] * sc[4];
   Kc =
@@ -29656,8 +31840,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = (sc[4] * sc[4]);
-  k_f = 2.88 * exp(1.79 * logT - (-880.629165158259) * invT);
-  dlnkfdT = 1.79 * invT + (-880.629165158259) * invT2;
+  k_f = 2.88 * exp(1.79 * logT - (-880.63418362284) * invT);
+  dlnkfdT = 1.79 * invT + (-880.63418362284) * invT2;
   // reverse
   phi_r = sc[3] * sc[5];
   Kc =
@@ -29697,8 +31881,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[2] * sc[9];
-  k_f = 24100000 * exp(-(1997.77016324474) * invT);
-  dlnkfdT = (1997.77016324474) * invT2;
+  k_f = 24100000 * exp(-(1997.7815479901) * invT);
+  dlnkfdT = (1997.7815479901) * invT2;
   // reverse
   phi_r = sc[4] * sc[5];
   Kc =
@@ -29749,8 +31933,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[2] * sc[9];
-  k_f = 16500 * exp(1 * logT - (3019.29999482832) * invT);
-  dlnkfdT = 1 * invT + (3019.29999482832) * invT2;
+  k_f = 16500 * exp(1 * logT - (3019.31720099259) * invT);
+  dlnkfdT = 1 * invT + (3019.31720099259) * invT2;
   // reverse
   phi_r = sc[1] * sc[10];
   Kc =
@@ -29801,8 +31985,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[9];
-  k_f = 9.55 * exp(2 * logT - (1997.77016324474) * invT);
-  dlnkfdT = 2 * invT + (1997.77016324474) * invT2;
+  k_f = 9.55 * exp(2 * logT - (1997.7815479901) * invT);
+  dlnkfdT = 2 * invT + (1997.7815479901) * invT2;
   // reverse
   phi_r = sc[4] * sc[10];
   Kc =
@@ -29853,8 +32037,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[4] * sc[9];
-  k_f = 1740000 * exp(-(160.022899725901) * invT);
-  dlnkfdT = (160.022899725901) * invT2;
+  k_f = 1740000 * exp(-(160.023811652608) * invT);
+  dlnkfdT = (160.023811652608) * invT2;
   // reverse
   phi_r = sc[5] * sc[10];
   Kc =
@@ -29905,8 +32089,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[4] * sc[9];
-  k_f = 75900000 * exp(-(3657.88194373451) * invT);
-  dlnkfdT = (3657.88194373451) * invT2;
+  k_f = 75900000 * exp(-(3657.90278900253) * invT);
+  dlnkfdT = (3657.90278900253) * invT2;
   // reverse
   phi_r = sc[5] * sc[10];
   Kc =
@@ -29957,8 +32141,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[2] * sc[10];
-  k_f = 2.8 * exp(2.09 * logT - (-730.167382082648) * invT);
-  dlnkfdT = 2.09 * invT + (-730.167382082648) * invT2;
+  k_f = 2.8 * exp(2.09 * logT - (-730.171543106709) * invT);
+  dlnkfdT = 2.09 * invT + (-730.171543106709) * invT2;
   // reverse
   phi_r = sc[1] * sc[6];
   Kc =
@@ -30009,8 +32193,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[2] * sc[10];
-  k_f = 70790000 * exp(-(148.448916412392) * invT);
-  dlnkfdT = (148.448916412392) * invT2;
+  k_f = 70790000 * exp(-(148.449762382136) * invT);
+  dlnkfdT = (148.449762382136) * invT2;
   // reverse
   phi_r = (sc[4] * sc[4]);
   Kc =
@@ -30102,8 +32286,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[4] * sc[10];
-  k_f = 193000000000000 * exp(-2.49 * logT - (293.999304829749) * invT);
-  dlnkfdT = -2.49 * invT + (293.999304829749) * invT2;
+  k_f = 193000000000000 * exp(-2.49 * logT - (294.000980251319) * invT);
+  dlnkfdT = -2.49 * invT + (294.000980251319) * invT2;
   // reverse
   phi_r = sc[5] * sc[6];
   Kc =
@@ -30154,8 +32338,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[4] * sc[10];
-  k_f = 1210 * exp(1.24 * logT - (-657.996047872935) * invT);
-  dlnkfdT = 1.24 * invT + (-657.996047872935) * invT2;
+  k_f = 1210 * exp(1.24 * logT - (-657.999797612316) * invT);
+  dlnkfdT = 1.24 * invT + (-657.999797612316) * invT2;
   // reverse
   phi_r = sc[5] * sc[6];
   Kc =
@@ -30206,8 +32390,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = (sc[10] * sc[10]);
-  k_f = 1.93e-08 * exp(4.12 * logT - (-2495.95466239141) * invT);
-  dlnkfdT = 4.12 * invT + (-2495.95466239141) * invT2;
+  k_f = 1.93e-08 * exp(4.12 * logT - (-2495.96888615388) * invT);
+  dlnkfdT = 4.12 * invT + (-2495.96888615388) * invT2;
   // reverse
   phi_r = sc[6] * sc[9];
   Kc =
@@ -30247,8 +32431,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = (sc[10] * sc[10]);
-  k_f = 641000000000 * exp(-1.54 * logT - (4297.47032597231) * invT);
-  dlnkfdT = -1.54 * invT + (4297.47032597231) * invT2;
+  k_f = 641000000000 * exp(-1.54 * logT - (4297.49481607946) * invT);
+  dlnkfdT = -1.54 * invT + (4297.49481607946) * invT2;
   // reverse
   phi_r = (sc[4] * sc[4]) * sc[6];
   Kc =
@@ -30289,9 +32473,18 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[4] * sc[26];
-  k_f = 0.750086818110789 *
-        exp(1.74783886292387 * logT - (-366.128076728112) * invT);
-  dlnkfdT = 1.74783886292387 * invT + (-366.128076728112) * invT2;
+  {
+    const amrex::Real logp[5] = {
+      7.19475493113815, 9.49734002413219, 11.7999251171262, 14.1031183901603,
+      16.4057034831544};
+    const int off[6] = {0, 1, 2, 3, 4, 5};
+    const amrex::Real a[5] = {0.21, 0.25, 0.87, 6.8, 23};
+    const amrex::Real b[5] = {1.9, 1.88, 1.73, 1.48, 1.35};
+    const amrex::Real ea[5] = {
+      -535.425583642687, -524.857973439213, -344.705380446655, 24.1545376079408,
+      490.135825627798};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[2] * sc[25];
   Kc =
@@ -30342,8 +32535,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[10] * sc[26];
-  k_f = 0.00835 * exp(2.55 * logT - (8333.26798572616) * invT);
-  dlnkfdT = 2.55 * invT + (8333.26798572616) * invT2;
+  k_f = 0.00835 * exp(2.55 * logT - (8333.31547473956) * invT);
+  dlnkfdT = 2.55 * invT + (8333.31547473956) * invT2;
   // reverse
   phi_r = sc[4] * sc[25];
   Kc =
@@ -30394,8 +32587,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[6] * sc[26];
-  k_f = 1119000 * exp(-(24003.4349588851) * invT);
-  dlnkfdT = (24003.4349588851) * invT2;
+  k_f = 1119000 * exp(-(24003.5717478911) * invT);
+  dlnkfdT = (24003.5717478911) * invT2;
   // reverse
   phi_r = sc[3] * sc[25];
   Kc =
@@ -30446,8 +32639,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[2] * sc[27];
-  k_f = 0.00408 * exp(3.16 * logT - (4406.16512578613) * invT);
-  dlnkfdT = 3.16 * invT + (4406.16512578613) * invT2;
+  k_f = 0.00408 * exp(3.16 * logT - (4406.19023531519) * invT);
+  dlnkfdT = 3.16 * invT + (4406.19023531519) * invT2;
   // reverse
   phi_r = sc[1] * sc[28];
   Kc =
@@ -30498,8 +32691,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[27];
-  k_f = 4.9 * exp(2.2 * logT - (3819.91771012363) * invT);
-  dlnkfdT = 2.2 * invT + (3819.91771012363) * invT2;
+  k_f = 4.9 * exp(2.2 * logT - (3819.93947878913) * invT);
+  dlnkfdT = 2.2 * invT + (3819.93947878913) * invT2;
   // reverse
   phi_r = sc[4] * sc[28];
   Kc =
@@ -30550,8 +32743,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[4] * sc[27];
-  k_f = 5.65476 * exp(1.9369 * logT - (1336.6793328771) * invT);
-  dlnkfdT = 1.9369 * invT + (1336.6793328771) * invT2;
+  k_f = 5.65476 * exp(1.9369 * logT - (1336.68695024677) * invT);
+  dlnkfdT = 1.9369 * invT + (1336.68695024677) * invT2;
   // reverse
   phi_r = sc[5] * sc[28];
   Kc =
@@ -30602,8 +32795,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[10] * sc[27];
-  k_f = 1.12e-05 * exp(3.74 * logT - (10572.0789318914) * invT);
-  dlnkfdT = 3.74 * invT + (10572.0789318914) * invT2;
+  k_f = 1.12e-05 * exp(3.74 * logT - (10572.1391792756) * invT);
+  dlnkfdT = 3.74 * invT + (10572.1391792756) * invT2;
   // reverse
   phi_r = sc[9] * sc[28];
   Kc =
@@ -30654,8 +32847,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[27] * sc[29];
-  k_f = 4.45e-09 * exp(4.691 * logT - (9997.90871620817) * invT);
-  dlnkfdT = 4.691 * invT + (9997.90871620817) * invT2;
+  k_f = 4.45e-09 * exp(4.691 * logT - (9997.96569155348) * invT);
+  dlnkfdT = 4.691 * invT + (9997.96569155348) * invT2;
   // reverse
   phi_r = sc[28] * sc[30];
   Kc =
@@ -30706,8 +32899,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[10] * sc[28];
-  k_f = 0.00194633 * exp(2.83 * logT - (-1876.9981634516) * invT);
-  dlnkfdT = 2.83 * invT + (-1876.9981634516) * invT2;
+  k_f = 0.00194633 * exp(2.83 * logT - (-1877.0088599504) * invT);
+  dlnkfdT = 2.83 * invT + (-1877.0088599504) * invT2;
   // reverse
   phi_r = sc[6] * sc[27];
   Kc =
@@ -30758,8 +32951,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[27] * sc[31];
-  k_f = 2.46 * exp(2 * logT - (4161.60182620503) * invT);
-  dlnkfdT = 2 * invT + (4161.60182620503) * invT2;
+  k_f = 2.46 * exp(2 * logT - (4161.62554203479) * invT);
+  dlnkfdT = 2 * invT + (4161.62554203479) * invT2;
   // reverse
   phi_r = (sc[28] * sc[28]);
   Kc =
@@ -30799,8 +32992,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[6] * sc[31];
-  k_f = 4620 * exp(0.993 * logT - (100.643333160944) * invT);
-  dlnkfdT = 0.993 * invT + (100.643333160944) * invT2;
+  k_f = 4620 * exp(0.993 * logT - (100.643906699753) * invT);
+  dlnkfdT = 0.993 * invT + (100.643906699753) * invT2;
   // rate of progress
   q = k_f * phi_f;
   dqdT = dlnkfdT * k_f * phi_f;
@@ -30831,8 +33024,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[6] * sc[31];
-  k_f = 0.156 * exp(2.42 * logT - (807.15953195077) * invT);
-  dlnkfdT = 2.42 * invT + (807.15953195077) * invT2;
+  k_f = 0.156 * exp(2.42 * logT - (807.16413173202) * invT);
+  dlnkfdT = 2.42 * invT + (807.16413173202) * invT2;
   // reverse
   phi_r = sc[3] * sc[33];
   Kc =
@@ -30915,8 +33108,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[1] * sc[31];
-  k_f = 0.44 * exp(2.39 * logT - (3698.64249366469) * invT);
-  dlnkfdT = 2.39 * invT + (3698.64249366469) * invT2;
+  k_f = 0.44 * exp(2.39 * logT - (3698.66357121593) * invT);
+  dlnkfdT = 2.39 * invT + (3698.66357121593) * invT2;
   // reverse
   phi_r = sc[2] * sc[28];
   Kc =
@@ -30967,8 +33160,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[4] * sc[31];
-  k_f = 28000000 * exp(0.1228 * logT - (-81.0178831945599) * invT);
-  dlnkfdT = 0.1228 * invT + (-81.0178831945599) * invT2;
+  k_f = 28000000 * exp(0.1228 * logT - (-81.0183448933013) * invT);
+  dlnkfdT = 0.1228 * invT + (-81.0183448933013) * invT2;
   // reverse
   phi_r = sc[2] * sc[33];
   Kc =
@@ -31019,8 +33212,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = (sc[31] * sc[31]);
-  k_f = 70000000 * exp(0.0022 * logT - (4.02573332643776) * invT);
-  dlnkfdT = 0.0022 * invT + (4.02573332643776) * invT2;
+  k_f = 70000000 * exp(0.0022 * logT - (4.02575626799013) * invT);
+  dlnkfdT = 0.0022 * invT + (4.02575626799013) * invT2;
   // rate of progress
   q = k_f * phi_f;
   dqdT = dlnkfdT * k_f * phi_f;
@@ -31042,8 +33235,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = (sc[31] * sc[31]);
-  k_f = 18000000 * exp(0.0022 * logT - (4.02573332643776) * invT);
-  dlnkfdT = 0.0022 * invT + (4.02573332643776) * invT2;
+  k_f = 18000000 * exp(0.0022 * logT - (4.02575626799013) * invT);
+  dlnkfdT = 0.0022 * invT + (4.02575626799013) * invT2;
   // reverse
   phi_r = sc[1] * sc[43];
   Kc =
@@ -31083,8 +33276,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[28] * sc[31];
-  k_f = 1200000000 * exp(-0.3432 * logT - (76.9921498681221) * invT);
-  dlnkfdT = -0.3432 * invT + (76.9921498681221) * invT2;
+  k_f = 1200000000 * exp(-0.3432 * logT - (76.9925886253112) * invT);
+  dlnkfdT = -0.3432 * invT + (76.9925886253112) * invT2;
   // reverse
   phi_r = sc[2] * sc[34];
   Kc =
@@ -31135,8 +33328,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[6] * sc[28];
-  k_f = 7546000 * exp(-(14251.0959755897) * invT);
-  dlnkfdT = (14251.0959755897) * invT2;
+  k_f = 7546000 * exp(-(14251.177188685) * invT);
+  dlnkfdT = (14251.177188685) * invT2;
   // reverse
   phi_r = sc[3] * sc[35];
   Kc =
@@ -31187,8 +33380,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[6] * sc[28];
-  k_f = 6.969e-05 * exp(2.858 * logT - (4916.95017024455) * invT);
-  dlnkfdT = 2.858 * invT + (4916.95017024455) * invT2;
+  k_f = 6.969e-05 * exp(2.858 * logT - (4916.97819059778) * invT);
+  dlnkfdT = 2.858 * invT + (4916.97819059778) * invT2;
   // reverse
   phi_r = sc[4] * sc[33];
   Kc =
@@ -31239,8 +33432,18 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[29];
-  k_f = 4.45e+24 * exp(-6.39 * logT - (16772.2114712713) * invT);
-  dlnkfdT = -6.39 * invT + (16772.2114712713) * invT2;
+  {
+    const amrex::Real logp[5] = {
+      6.92091826550842, 9.22350335850246, 11.5260884514965, 13.8286735444906,
+      16.1312586374846};
+    const int off[6] = {0, 1, 2, 3, 4, 5};
+    const amrex::Real a[5] = {6.33e+27, 5.07e+26, 4.45e+24, 8.79e+20, 4.31e+19};
+    const amrex::Real b[5] = {-7.76, -7.27, -6.39, -4.86, -3.86};
+    const amrex::Real ea[5] = {
+      16460.3109407446, 16591.1480194543, 16772.3070515139, 16993.7236462533,
+      18251.7724800002};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[4] * sc[33];
   Kc = refC * (kc_fast ? (ge[4] * inv_ge[29] * ge[33])
@@ -31279,8 +33482,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[29];
-  k_f = 227231 * exp(2.3807 * logT - (20938.6944991346) * invT);
-  dlnkfdT = 2.3807 * invT + (20938.6944991346) * invT2;
+  k_f = 227231 * exp(2.3807 * logT - (20938.8138230236) * invT);
+  dlnkfdT = 2.3807 * invT + (20938.8138230236) * invT2;
   // reverse
   phi_r = sc[36];
   Kc = (kc_fast ? (inv_ge[29] * ge[36]) : exp(g_RT[29] - g_RT[36]));
@@ -31309,8 +33512,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[28];
-  k_f = 55400000 * exp(0.05 * logT - (-68.4374665494419) * invT);
-  dlnkfdT = 0.05 * invT + (-68.4374665494419) * invT2;
+  k_f = 55400000 * exp(0.05 * logT - (-68.4378565558322) * invT);
+  dlnkfdT = 0.05 * invT + (-68.4378565558322) * invT2;
   // reverse
   phi_r = sc[2] * sc[33];
   Kc =
@@ -31361,8 +33564,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[4] * sc[28];
-  k_f = 0.04293 * exp(2.568 * logT - (2011.75958655411) * invT);
-  dlnkfdT = 2.568 * invT + (2011.75958655411) * invT2;
+  k_f = 0.04293 * exp(2.568 * logT - (2011.77105102137) * invT);
+  dlnkfdT = 2.568 * invT + (2011.77105102137) * invT2;
   // reverse
   phi_r = sc[5] * sc[31];
   Kc =
@@ -31413,8 +33616,18 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[4] * sc[28];
-  k_f = 16.5 * exp(0.973 * logT - (-1011.46549826749) * invT);
-  dlnkfdT = 0.973 * invT + (-1011.46549826749) * invT2;
+  {
+    const amrex::Real logp[5] = {
+      6.92091826550842, 9.22350335850246, 11.5260884514965, 13.8286735444906,
+      16.1312586374846};
+    const int off[6] = {0, 1, 2, 3, 4, 5};
+    const amrex::Real a[5] = {0.3502, 0.8854, 16.5, 5374, 9494000000000};
+    const amrex::Real b[5] = {1.441, 1.327, 0.973, 0.287, -2.199};
+    const amrex::Real ea[5] = {
+      -1632.44416667, -1497.07811215883, -1011.47126233252, 140.901469379654,
+      4915.95162274944};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[1] * sc[33];
   Kc =
@@ -31465,8 +33678,18 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[4] * sc[28];
-  k_f = 30459 * exp(0.833 * logT - (1796.48349692285) * invT);
-  dlnkfdT = 0.833 * invT + (1796.48349692285) * invT2;
+  {
+    const amrex::Real logp[5] = {
+      6.92091826550842, 9.22350335850246, 11.5260884514965, 13.8286735444906,
+      16.1312586374846};
+    const int off[6] = {0, 1, 2, 3, 4, 5};
+    const amrex::Real a[5] = {10536.5, 11745.5, 30459, 9912500, 233350000};
+    const amrex::Real b[5] = {0.965, 0.95, 0.833, 0.134, -0.186};
+    const amrex::Real ea[5] = {
+      1615.33470253104, 1635.46348387099, 1796.49373459059, 2838.15816893304,
+      4327.68798808939};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[2] * sc[44];
   Kc =
@@ -31517,8 +33740,18 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[4] * sc[28];
-  k_f = 1230 * exp(1.011 * logT - (6013.4391563664) * invT);
-  dlnkfdT = 1.011 * invT + (6013.4391563664) * invT2;
+  {
+    const amrex::Real logp[5] = {
+      6.92091826550842, 9.22350335850246, 11.5260884514965, 13.8286735444906,
+      16.1312586374846};
+    const int off[6] = {0, 1, 2, 3, 4, 5};
+    const amrex::Real a[5] = {1186, 1188, 1230, 1798, 52420};
+    const amrex::Real b[5] = {1.016, 1.016, 1.011, 0.965, 0.551};
+    const amrex::Real ea[5] = {
+      6008.44122997526, 6008.44122997526, 6013.47342531025, 6068.82757399512,
+      6577.07930282887};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[2] * sc[35];
   Kc =
@@ -31569,8 +33802,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[10] * sc[28];
-  k_f = 1000000 * exp(0.269 * logT - (-345.961457740745) * invT);
-  dlnkfdT = 0.269 * invT + (-345.961457740745) * invT2;
+  k_f = 1000000 * exp(0.269 * logT - (-345.963429280401) * invT);
+  dlnkfdT = 0.269 * invT + (-345.963429280401) * invT2;
   // reverse
   phi_r = sc[4] * sc[35];
   Kc =
@@ -31725,8 +33958,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[10] * sc[29];
-  k_f = 166000 * exp(-(-880.629165158259) * invT);
-  dlnkfdT = (-880.629165158259) * invT2;
+  k_f = 166000 * exp(-(-880.63418362284) * invT);
+  dlnkfdT = (-880.63418362284) * invT2;
   // reverse
   phi_r = sc[6] * sc[30];
   Kc =
@@ -31829,8 +34062,18 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[4] * sc[29];
-  k_f = 222 * exp(1.04 * logT - (1787.92881360417) * invT);
-  dlnkfdT = 1.04 * invT + (1787.92881360417) * invT2;
+  {
+    const amrex::Real logp[5] = {
+      6.92091826550842, 9.22350335850246, 11.5260884514965, 13.8286735444906,
+      16.1312586374846};
+    const int off[6] = {0, 1, 2, 3, 4, 5};
+    const amrex::Real a[5] = {271, 259, 222, 857, 310000};
+    const amrex::Real b[5] = {1.01, 1.02, 1.04, 0.87, 0.17};
+    const amrex::Real ea[5] = {
+      1748.68787890821, 1756.73939144419, 1787.93900252111, 1570.04494451615,
+      497.180899096781};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[6] * sc[37];
   Kc =
@@ -31881,8 +34124,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[28] * sc[29];
-  k_f = 4.39 * exp(1.55 * logT - (-950.827890038018) * invT);
-  dlnkfdT = 1.55 * invT + (-950.827890038018) * invT2;
+  k_f = 4.39 * exp(1.55 * logT - (-950.833308545918) * invT);
+  dlnkfdT = 1.55 * invT + (-950.833308545918) * invT2;
   // reverse
   phi_r = sc[33] * sc[37];
   Kc =
@@ -31933,8 +34176,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[10] * sc[29];
-  k_f = 24700 * exp(-(-790.05016531341) * invT);
-  dlnkfdT = (-790.05016531341) * invT2;
+  k_f = 24700 * exp(-(-790.054667593062) * invT);
+  dlnkfdT = (-790.054667593062) * invT2;
   // rate of progress
   q = k_f * phi_f;
   dqdT = dlnkfdT * k_f * phi_f;
@@ -31969,8 +34212,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[10] * sc[30];
-  k_f = 0.041 * exp(2.5 * logT - (5135.82929120297) * invT);
-  dlnkfdT = 2.5 * invT + (5135.82929120297) * invT2;
+  k_f = 0.041 * exp(2.5 * logT - (5135.8585588884) * invT);
+  dlnkfdT = 2.5 * invT + (5135.8585588884) * invT2;
   // reverse
   phi_r = sc[9] * sc[29];
   Kc =
@@ -32021,8 +34264,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[28] * sc[29];
-  k_f = 543957 * exp(0.353 * logT - (-734.696332074891) * invT);
-  dlnkfdT = 0.353 * invT + (-734.696332074891) * invT2;
+  k_f = 543957 * exp(0.353 * logT - (-734.700518908198) * invT);
+  dlnkfdT = 0.353 * invT + (-734.700518908198) * invT2;
   // reverse
   phi_r = (sc[35] * sc[35]);
   Kc =
@@ -32062,8 +34305,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = (sc[29] * sc[29]);
-  k_f = 311000000 * exp(-1.61 * logT - (-528.88071576076) * invT);
-  dlnkfdT = -1.61 * invT + (-528.88071576076) * invT2;
+  k_f = 311000000 * exp(-1.61 * logT - (-528.883729707203) * invT);
+  dlnkfdT = -1.61 * invT + (-528.883729707203) * invT2;
   // rate of progress
   q = k_f * phi_f;
   dqdT = dlnkfdT * k_f * phi_f;
@@ -32088,8 +34331,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = (sc[29] * sc[29]);
-  k_f = 14000000000 * exp(-1.61 * logT - (935.982998396779) * invT);
-  dlnkfdT = -1.61 * invT + (935.982998396779) * invT2;
+  k_f = 14000000000 * exp(-1.61 * logT - (935.988332307704) * invT);
+  dlnkfdT = -1.61 * invT + (935.988332307704) * invT2;
   // rate of progress
   q = k_f * phi_f;
   dqdT = dlnkfdT * k_f * phi_f;
@@ -32111,8 +34354,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[2] * sc[30];
-  k_f = 0.0629 * exp(3.01 * logT - (3526.03917729367) * invT);
-  dlnkfdT = 3.01 * invT + (3526.03917729367) * invT2;
+  k_f = 0.0629 * exp(3.01 * logT - (3526.05927122585) * invT);
+  dlnkfdT = 3.01 * invT + (3526.05927122585) * invT2;
   // reverse
   phi_r = sc[1] * sc[4] * sc[33];
   Kc =
@@ -32177,8 +34420,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[2] * sc[30];
-  k_f = 5.51e-05 * exp(3.56 * logT - (1315.91158107934) * invT);
-  dlnkfdT = 3.56 * invT + (1315.91158107934) * invT2;
+  k_f = 5.51e-05 * exp(3.56 * logT - (1315.91908009927) * invT);
+  dlnkfdT = 3.56 * invT + (1315.91908009927) * invT2;
   // reverse
   phi_r = sc[1] * sc[29];
   Kc =
@@ -32229,8 +34472,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[2] * sc[30];
-  k_f = 8.413e-06 * exp(3.83 * logT - (1056.75499818991) * invT);
-  dlnkfdT = 3.83 * invT + (1056.75499818991) * invT2;
+  k_f = 8.413e-06 * exp(3.83 * logT - (1056.76102034741) * invT);
+  dlnkfdT = 3.83 * invT + (1056.76102034741) * invT2;
   // reverse
   phi_r = sc[5] * sc[35];
   Kc =
@@ -32281,8 +34524,17 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[36];
-  k_f = 2400000000000 * exp(-0.925 * logT - (788.540515315996) * invT);
-  dlnkfdT = -0.925 * invT + (788.540515315996) * invT2;
+  {
+    const amrex::Real logp[4] = {
+      8.30721262662831, 11.5260884514965, 13.8286735444906, 16.1312586374846};
+    const int off[5] = {0, 1, 2, 3, 4};
+    const amrex::Real a[4] = {
+      96000000000, 2400000000000, 25000000000000, 700000000000000};
+    const amrex::Real b[4] = {-0.925, -0.925, -0.927, -1.064};
+    const amrex::Real ea[4] = {
+      788.545008992566, 788.545008992566, 794.583643394551, 877.614866421848};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[4] * sc[33];
   Kc = refC * (kc_fast ? (ge[4] * inv_ge[36] * ge[33])
@@ -32321,8 +34573,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[4] * sc[35];
-  k_f = 0.00036192 * exp(2.4976 * logT - (950.802729204727) * invT);
-  dlnkfdT = 2.4976 * invT + (950.802729204727) * invT2;
+  k_f = 0.00036192 * exp(2.4976 * logT - (950.808147569243) * invT);
+  dlnkfdT = 2.4976 * invT + (950.808147569243) * invT2;
   // reverse
   phi_r = sc[5] * sc[33];
   Kc =
@@ -32373,8 +34625,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[30];
-  k_f = 16000000 * exp(-(2390.27916257242) * invT);
-  dlnkfdT = (2390.27916257242) * invT2;
+  k_f = 16000000 * exp(-(2390.29278411914) * invT);
+  dlnkfdT = (2390.29278411914) * invT2;
   // reverse
   phi_r = sc[4] * sc[36];
   Kc =
@@ -32425,8 +34677,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[30];
-  k_f = 8700000 * exp(-(2390.27916257242) * invT);
-  dlnkfdT = (2390.27916257242) * invT2;
+  k_f = 8700000 * exp(-(2390.29278411914) * invT);
+  dlnkfdT = (2390.29278411914) * invT2;
   // reverse
   phi_r = sc[4] * sc[29];
   Kc =
@@ -32477,8 +34729,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[4] * sc[30];
-  k_f = 1100000 * exp(-(-219.905682956663) * invT);
-  dlnkfdT = (-219.905682956663) * invT2;
+  k_f = 1100000 * exp(-(-219.906936138961) * invT);
+  dlnkfdT = (-219.906936138961) * invT2;
   // reverse
   phi_r = sc[5] * sc[29];
   Kc =
@@ -32529,8 +34781,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[4] * sc[30];
-  k_f = 720000 * exp(-(-129.829899777618) * invT);
-  dlnkfdT = (-129.829899777618) * invT2;
+  k_f = 720000 * exp(-(-129.830639642682) * invT);
+  dlnkfdT = (-129.830639642682) * invT2;
   // reverse
   phi_r = sc[5] * sc[36];
   Kc =
@@ -32581,8 +34833,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[2] * sc[37];
-  k_f = 0.00135 * exp(3.2 * logT - (1755.21973032686) * invT);
-  dlnkfdT = 3.2 * invT + (1755.21973032686) * invT2;
+  k_f = 0.00135 * exp(3.2 * logT - (1755.2297328437) * invT);
+  dlnkfdT = 3.2 * invT + (1755.2297328437) * invT2;
   // reverse
   phi_r = sc[1] * sc[44];
   Kc =
@@ -32633,8 +34885,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[2] * sc[37];
-  k_f = 0.041 * exp(2.658 * logT - (4640.16087538532) * invT);
-  dlnkfdT = 2.658 * invT + (4640.16087538532) * invT2;
+  k_f = 0.041 * exp(2.658 * logT - (4640.18731839212) * invT);
+  dlnkfdT = 2.658 * invT + (4640.18731839212) * invT2;
   // reverse
   phi_r = sc[1] * sc[35];
   Kc =
@@ -32685,8 +34937,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[37];
-  k_f = 1700000 * exp(-(1149.85008136378) * invT);
-  dlnkfdT = (1149.85008136378) * invT2;
+  k_f = 1700000 * exp(-(1149.85663404468) * invT);
+  dlnkfdT = (1149.85663404468) * invT2;
   // reverse
   phi_r = sc[4] * sc[35];
   Kc =
@@ -32737,8 +34989,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[37];
-  k_f = 0.388 * exp(2.5 * logT - (1549.90733067854) * invT);
-  dlnkfdT = 2.5 * invT + (1549.90733067854) * invT2;
+  k_f = 0.388 * exp(2.5 * logT - (1549.9161631762) * invT);
+  dlnkfdT = 2.5 * invT + (1549.9161631762) * invT2;
   // reverse
   phi_r = sc[4] * sc[44];
   Kc =
@@ -32789,8 +35041,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[4] * sc[37];
-  k_f = 0.00015 * exp(3.03 * logT - (-383.954316009001) * invT);
-  dlnkfdT = 3.03 * invT + (-383.954316009001) * invT2;
+  k_f = 0.00015 * exp(3.03 * logT - (-383.956504059558) * invT);
+  dlnkfdT = 3.03 * invT + (-383.956504059558) * invT2;
   // reverse
   phi_r = sc[5] * sc[35];
   Kc =
@@ -32841,8 +35093,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[4] * sc[37];
-  k_f = 0.0308 * exp(2.65 * logT - (-405.944884304667) * invT);
-  dlnkfdT = 2.65 * invT + (-405.944884304667) * invT2;
+  k_f = 0.0308 * exp(2.65 * logT - (-405.947197673454) * invT);
+  dlnkfdT = 2.65 * invT + (-405.947197673454) * invT2;
   // reverse
   phi_r = sc[5] * sc[44];
   Kc =
@@ -32945,8 +35197,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[6] * sc[37];
-  k_f = 0.358 * exp(2.27 * logT - (21519.8091048059) * invT);
-  dlnkfdT = 2.27 * invT + (21519.8091048059) * invT2;
+  k_f = 0.358 * exp(2.27 * logT - (21519.931740308) * invT);
+  dlnkfdT = 2.27 * invT + (21519.931740308) * invT2;
   // reverse
   phi_r = sc[10] * sc[44];
   Kc =
@@ -32997,8 +35249,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[10] * sc[37];
-  k_f = 1220000 * exp(-(10099.9107343668) * invT);
-  dlnkfdT = (10099.9107343668) * invT2;
+  k_f = 1220000 * exp(-(10099.9682909937) * invT);
+  dlnkfdT = (10099.9682909937) * invT2;
   // reverse
   phi_r = sc[9] * sc[35];
   Kc =
@@ -33049,8 +35301,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[10] * sc[37];
-  k_f = 26100000 * exp(-(9451.5160604774) * invT);
-  dlnkfdT = (9451.5160604774) * invT2;
+  k_f = 26100000 * exp(-(9451.56992208052) * invT);
+  dlnkfdT = (9451.56992208052) * invT2;
   // reverse
   phi_r = sc[9] * sc[44];
   Kc =
@@ -33101,8 +35353,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[28] * sc[37];
-  k_f = 0.00322 * exp(2.425 * logT - (4317.34738427159) * invT);
-  dlnkfdT = 2.425 * invT + (4317.34738427159) * invT2;
+  k_f = 0.00322 * exp(2.425 * logT - (4317.37198765266) * invT);
+  dlnkfdT = 2.425 * invT + (4317.37198765266) * invT2;
   // reverse
   phi_r = sc[27] * sc[35];
   Kc =
@@ -33153,8 +35405,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[32] * sc[37];
-  k_f = 0.00963 * exp(2.9 * logT - (6597.17048869988) * invT);
-  dlnkfdT = 2.9 * invT + (6597.17048869988) * invT2;
+  k_f = 0.00963 * exp(2.9 * logT - (6597.20808416882) * invT);
+  dlnkfdT = 2.9 * invT + (6597.20808416882) * invT2;
   // reverse
   phi_r = sc[33] * sc[44];
   Kc =
@@ -33205,8 +35457,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[35] * sc[37];
-  k_f = 300000 * exp(-(2050.10469648843) * invT);
-  dlnkfdT = (2050.10469648843) * invT2;
+  k_f = 300000 * exp(-(2050.11637947397) * invT);
+  dlnkfdT = (2050.11637947397) * invT2;
   // reverse
   phi_r = sc[37] * sc[44];
   Kc =
@@ -33241,8 +35493,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[29] * sc[37];
-  k_f = 7.94e-10 * exp(4.71 * logT - (6843.74665494419) * invT);
-  dlnkfdT = 4.71 * invT + (6843.74665494419) * invT2;
+  k_f = 7.94e-10 * exp(4.71 * logT - (6843.78565558321) * invT);
+  dlnkfdT = 4.71 * invT + (6843.78565558321) * invT2;
   // reverse
   phi_r = sc[30] * sc[35];
   Kc =
@@ -33293,8 +35545,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[6] * sc[44];
-  k_f = 72000000 * exp(-(1880.01746344643) * invT);
-  dlnkfdT = (1880.01746344643) * invT2;
+  k_f = 72000000 * exp(-(1880.02817715139) * invT);
+  dlnkfdT = (1880.02817715139) * invT2;
   // reverse
   phi_r = sc[10] * sc[33];
   Kc =
@@ -33397,8 +35649,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[2] * sc[44];
-  k_f = 4 * exp(1.86 * logT - (73.9728498732938) * invT);
-  dlnkfdT = 1.86 * invT + (73.9728498732938) * invT2;
+  k_f = 4 * exp(1.86 * logT - (73.9732714243186) * invT);
+  dlnkfdT = 1.86 * invT + (73.9732714243186) * invT2;
   // reverse
   phi_r = sc[1] * sc[33];
   Kc =
@@ -33501,8 +35753,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[29] * sc[44];
-  k_f = 6.18752e-07 * exp(2.69 * logT - (-1725.02673037858) * invT);
-  dlnkfdT = 2.69 * invT + (-1725.02673037858) * invT2;
+  k_f = 6.18752e-07 * exp(2.69 * logT - (-1725.03656083377) * invT);
+  dlnkfdT = 2.69 * invT + (-1725.03656083377) * invT2;
   // reverse
   phi_r = sc[30] * sc[33];
   Kc =
@@ -33750,8 +36002,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[6] * sc[35];
-  k_f = 61770 * exp(0.009 * logT - (1302.82794776842) * invT);
-  dlnkfdT = 0.009 * invT + (1302.82794776842) * invT2;
+  k_f = 61770 * exp(0.009 * logT - (1302.8353722283) * invT);
+  dlnkfdT = 0.009 * invT + (1302.8353722283) * invT2;
   // reverse
   phi_r = sc[10] * sc[33];
   Kc =
@@ -33958,8 +36210,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = (sc[35] * sc[35]);
-  k_f = 0.144 * exp(2.45 * logT - (-1137.26966471867) * invT);
-  dlnkfdT = 2.45 * invT + (-1137.26966471867) * invT2;
+  k_f = 0.144 * exp(2.45 * logT - (-1137.27614570721) * invT);
+  dlnkfdT = 2.45 * invT + (-1137.27614570721) * invT2;
   // reverse
   phi_r = sc[33] * sc[37];
   Kc =
@@ -33999,8 +36251,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[6] * sc[33];
-  k_f = 8070000000 * exp(-(26881.8342872881) * invT);
-  dlnkfdT = (26881.8342872881) * invT2;
+  k_f = 8070000000 * exp(-(26881.9874795041) * invT);
+  dlnkfdT = (26881.9874795041) * invT2;
   // reverse
   phi_r = sc[10] * sc[32];
   Kc =
@@ -34051,8 +36303,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[33];
-  k_f = 6260 * exp(1.15 * logT - (1137.26966471867) * invT);
-  dlnkfdT = 1.15 * invT + (1137.26966471867) * invT2;
+  k_f = 6260 * exp(1.15 * logT - (1137.27614570721) * invT);
+  dlnkfdT = 1.15 * invT + (1137.27614570721) * invT2;
   // reverse
   phi_r = sc[4] * sc[32];
   Kc =
@@ -34103,8 +36355,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[2] * sc[33];
-  k_f = 0.106912 * exp(2.7309 * logT - (949.640298706719) * invT);
-  dlnkfdT = 2.7309 * invT + (949.640298706719) * invT2;
+  k_f = 0.106912 * exp(2.7309 * logT - (949.645710446861) * invT);
+  dlnkfdT = 2.7309 * invT + (949.645710446861) * invT2;
   // reverse
   phi_r = sc[1] * sc[32];
   Kc =
@@ -34155,8 +36407,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[4] * sc[33];
-  k_f = 2185 * exp(1.1782 * logT - (-289.862863836835) * invT);
-  dlnkfdT = 1.1782 * invT + (-289.862863836835) * invT2;
+  k_f = 2185 * exp(1.1782 * logT - (-289.864515685959) * invT);
+  dlnkfdT = 1.1782 * invT + (-289.864515685959) * invT2;
   // reverse
   phi_r = sc[5] * sc[32];
   Kc =
@@ -34207,8 +36459,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[10] * sc[33];
-  k_f = 7.1e-09 * exp(4.517 * logT - (3311.16566099506) * invT);
-  dlnkfdT = 4.517 * invT + (3311.16566099506) * invT2;
+  k_f = 7.1e-09 * exp(4.517 * logT - (3311.18453042188) * invT);
+  dlnkfdT = 4.517 * invT + (3311.18453042188) * invT2;
   // reverse
   phi_r = sc[9] * sc[32];
   Kc =
@@ -34259,8 +36511,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[28] * sc[33];
-  k_f = 2.93e-08 * exp(4.3 * logT - (1424.60638089316) * invT);
-  dlnkfdT = 4.3 * invT + (1424.60638089316) * invT2;
+  k_f = 2.93e-08 * exp(4.3 * logT - (1424.61449933501) * invT);
+  dlnkfdT = 4.3 * invT + (1424.61449933501) * invT2;
   // reverse
   phi_r = sc[27] * sc[32];
   Kc =
@@ -34311,8 +36563,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[33] * sc[35];
-  k_f = 662000 * exp(-(1154.37903135603) * invT);
-  dlnkfdT = (1154.37903135603) * invT2;
+  k_f = 662000 * exp(-(1154.38560984617) * invT);
+  dlnkfdT = (1154.38560984617) * invT2;
   // reverse
   phi_r = sc[32] * sc[37];
   Kc =
@@ -34363,8 +36615,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[29] * sc[33];
-  k_f = 1990000 * exp(-(5867.50632328303) * invT);
-  dlnkfdT = (5867.50632328303) * invT2;
+  k_f = 1990000 * exp(-(5867.53976059561) * invT);
+  dlnkfdT = (5867.53976059561) * invT2;
   // reverse
   phi_r = sc[30] * sc[32];
   Kc =
@@ -34415,8 +36667,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[4] * sc[33];
-  k_f = 256500 * exp(0.693 * logT - (4714.48597692468) * invT);
-  dlnkfdT = 0.693 * invT + (4714.48597692468) * invT2;
+  k_f = 256500 * exp(0.693 * logT - (4714.51284348989) * invT);
+  dlnkfdT = 0.693 * invT + (4714.51284348989) * invT2;
   // rate of progress
   q = k_f * phi_f;
   dqdT = dlnkfdT * k_f * phi_f;
@@ -34451,8 +36703,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[6] * sc[32];
-  k_f = 12000 * exp(0.807 * logT - (-365.838516040031) * invT);
-  dlnkfdT = 0.807 * invT + (-365.838516040031) * invT2;
+  k_f = 12000 * exp(0.807 * logT - (-365.840600853603) * invT);
+  dlnkfdT = 0.807 * invT + (-365.840600853603) * invT2;
   // reverse
   phi_r = sc[10] * sc[26];
   Kc =
@@ -34555,8 +36807,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[2] * sc[32];
-  k_f = 9360000 * exp(0.325 * logT - (-64.4117332230041) * invT);
-  dlnkfdT = 0.325 * invT + (-64.4117332230041) * invT2;
+  k_f = 9360000 * exp(0.325 * logT - (-64.412100287842) * invT);
+  dlnkfdT = 0.325 * invT + (-64.412100287842) * invT2;
   // reverse
   phi_r = sc[1] * sc[26];
   Kc =
@@ -34863,8 +37115,19 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = (sc[28] * sc[28]);
-  k_f = 310000000 * exp(-0.362 * logT - (6729.26486347361) * invT);
-  dlnkfdT = -0.362 * invT + (6729.26486347361) * invT2;
+  {
+    const amrex::Real logp[6] = {6.92091826550842, 9.22350335850246,
+                                 11.5260884514965, 13.1355263639306,
+                                 13.8286735444906, 16.1312586374846};
+    const int off[7] = {0, 1, 2, 3, 4, 5, 6};
+    const amrex::Real a[6] = {4740000, 25700000, 310000000,
+                              384100,  10750,    5.16e-05};
+    const amrex::Real b[6] = {0.105, -0.096, -0.362, 0.5096, 0.885, 3.23};
+    const amrex::Real ea[6] = {5366.48407109089, 5739.77232104027,
+                               6729.30321171225, 6786.41862876436,
+                               6809.81833707205, 5654.22500034548};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[2] * sc[38];
   Kc =
@@ -34904,8 +37167,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[6] * sc[39];
-  k_f = 60300000 * exp(-(26101.8484552908) * invT);
-  dlnkfdT = (26101.8484552908) * invT2;
+  k_f = 60300000 * exp(-(26101.997202581) * invT);
+  dlnkfdT = (26101.997202581) * invT2;
   // reverse
   phi_r = sc[10] * sc[38];
   Kc =
@@ -34956,8 +37219,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[39];
-  k_f = 3.55 * exp(2.4 * logT - (2933.75316164152) * invT);
-  dlnkfdT = 2.4 * invT + (2933.75316164152) * invT2;
+  k_f = 3.55 * exp(2.4 * logT - (2933.7698802978) * invT);
+  dlnkfdT = 2.4 * invT + (2933.7698802978) * invT2;
   // reverse
   phi_r = sc[4] * sc[38];
   Kc =
@@ -35008,8 +37271,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[2] * sc[39];
-  k_f = 0.00735 * exp(3.1 * logT - (2687.1769953972) * invT);
-  dlnkfdT = 3.1 * invT + (2687.1769953972) * invT2;
+  k_f = 0.00735 * exp(3.1 * logT - (2687.19230888341) * invT);
+  dlnkfdT = 3.1 * invT + (2687.19230888341) * invT2;
   // reverse
   phi_r = sc[1] * sc[38];
   Kc =
@@ -35060,8 +37323,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[2] * sc[39];
-  k_f = 326000000 * exp(-(6894.06832152466) * invT);
-  dlnkfdT = (6894.06832152466) * invT2;
+  k_f = 326000000 * exp(-(6894.10760893309) * invT);
+  dlnkfdT = (6894.10760893309) * invT2;
   // reverse
   phi_r = sc[1] * sc[38];
   Kc =
@@ -35112,8 +37375,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[4] * sc[39];
-  k_f = 1.6139 * exp(2.224 * logT - (372.999289194432) * invT);
-  dlnkfdT = 2.224 * invT + (372.999289194432) * invT2;
+  k_f = 1.6139 * exp(2.224 * logT - (373.00141481529) * invT);
+  dlnkfdT = 2.224 * invT + (373.00141481529) * invT2;
   // reverse
   phi_r = sc[5] * sc[38];
   Kc =
@@ -35164,8 +37427,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[10] * sc[39];
-  k_f = 2.216e-05 * exp(3.59 * logT - (7850.17998655363) * invT);
-  dlnkfdT = 3.59 * invT + (7850.17998655363) * invT2;
+  k_f = 2.216e-05 * exp(3.59 * logT - (7850.22472258075) * invT);
+  dlnkfdT = 3.59 * invT + (7850.22472258075) * invT2;
   // reverse
   phi_r = sc[9] * sc[38];
   Kc =
@@ -35216,8 +37479,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[28] * sc[39];
-  k_f = 3.45e-05 * exp(3.44 * logT - (5228.92437437684) * invT);
-  dlnkfdT = 3.44 * invT + (5228.92437437684) * invT2;
+  k_f = 3.45e-05 * exp(3.44 * logT - (5228.95417258568) * invT);
+  dlnkfdT = 3.44 * invT + (5228.95417258568) * invT2;
   // reverse
   phi_r = sc[27] * sc[38];
   Kc =
@@ -35268,8 +37531,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[35] * sc[39];
-  k_f = 241000 * exp(-(3567.80616055546) * invT);
-  dlnkfdT = (3567.80616055546) * invT2;
+  k_f = 241000 * exp(-(3567.82649250625) * invT);
+  dlnkfdT = (3567.82649250625) * invT2;
   // reverse
   phi_r = sc[37] * sc[38];
   Kc =
@@ -35320,8 +37583,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[29] * sc[39];
-  k_f = 4.04e-05 * exp(3.55 * logT - (8504.36165209976) * invT);
-  dlnkfdT = 3.55 * invT + (8504.36165209976) * invT2;
+  k_f = 4.04e-05 * exp(3.55 * logT - (8504.41011612914) * invT);
+  dlnkfdT = 3.55 * invT + (8504.41011612914) * invT2;
   // reverse
   phi_r = sc[30] * sc[38];
   Kc =
@@ -35372,8 +37635,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[39] * sc[45];
-  k_f = 5.88e-05 * exp(3.49 * logT - (8605.00498526071) * invT);
-  dlnkfdT = 3.49 * invT + (8605.00498526071) * invT2;
+  k_f = 5.88e-05 * exp(3.49 * logT - (8605.0540228289) * invT);
+  dlnkfdT = 3.49 * invT + (8605.0540228289) * invT2;
   // reverse
   phi_r = sc[38] * sc[46];
   Kc =
@@ -35476,8 +37739,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = (sc[34] * sc[34]);
-  k_f = 482000000 * exp(-(35995.0881050116) * invT);
-  dlnkfdT = (35995.0881050116) * invT2;
+  k_f = 482000000 * exp(-(35995.2932311667) * invT);
+  dlnkfdT = (35995.2932311667) * invT2;
   // reverse
   phi_r = sc[38] * sc[40];
   Kc =
@@ -35517,8 +37780,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[28] * sc[38];
-  k_f = 0.0118 * exp(2.45 * logT - (-1469.89588081559) * invT);
-  dlnkfdT = 2.45 * invT + (-1469.89588081559) * invT2;
+  k_f = 0.0118 * exp(2.45 * logT - (-1469.90425734989) * invT);
+  dlnkfdT = 2.45 * invT + (-1469.90425734989) * invT2;
   // reverse
   phi_r = sc[27] * sc[34];
   Kc =
@@ -35569,8 +37832,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[38];
-  k_f = 31700000 * exp(0.03 * logT - (-198.26736632706) * invT);
-  dlnkfdT = 0.03 * invT + (-198.26736632706) * invT2;
+  k_f = 31700000 * exp(0.03 * logT - (-198.268496198514) * invT);
+  dlnkfdT = 0.03 * invT + (-198.268496198514) * invT2;
   // reverse
   phi_r = sc[47];
   Kc = refCinv * (kc_fast ? (inv_ge[38] * ge[47] * inv_ge[3])
@@ -35609,8 +37872,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[38];
-  k_f = 3170000 * exp(0.03 * logT - (-198.26736632706) * invT);
-  dlnkfdT = 0.03 * invT + (-198.26736632706) * invT2;
+  k_f = 3170000 * exp(0.03 * logT - (-198.268496198514) * invT);
+  dlnkfdT = 0.03 * invT + (-198.268496198514) * invT2;
   // reverse
   phi_r = sc[4] * sc[34];
   Kc =
@@ -35661,8 +37924,20 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[4] * sc[38];
-  k_f = 7.94060000000001e+16 * exp(-2.9892 * logT - (1943.72469333731) * invT);
-  dlnkfdT = -2.9892 * invT + (1943.72469333731) * invT2;
+  {
+    const amrex::Real logp[6] = {4.61833317251437, 6.92091826550842,
+                                 9.22350335850246, 11.5260884514965,
+                                 13.8286735444906, 16.1312586374846};
+    const int off[7] = {0, 1, 2, 3, 4, 5, 6};
+    const amrex::Real a[6] = {12926000000000, 12184000000000, 41052000000000,
+                              7.9406e+16,     2.7926e+18,     4696100000000};
+    const amrex::Real b[6] = {-1.96,   -1.9533, -2.1007,
+                              -2.9892, -3.3287, -1.5805};
+    const amrex::Real ea[6] = {137.227966785113, 120.168824599505,
+                               314.713496250128, 1943.73577009233,
+                               3899.34752117524, 4025.35369236333};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[5] * sc[34];
   Kc =
@@ -35713,8 +37988,20 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[4] * sc[38];
-  k_f = 6.5278e+15 * exp(-2.3515 * logT - (3030.72301314209) * invT);
-  dlnkfdT = -2.3515 * invT + (3030.72301314209) * invT2;
+  {
+    const amrex::Real logp[6] = {4.61833317251437, 6.92091826550842,
+                                 9.22350335850246, 11.5260884514965,
+                                 13.8286735444906, 16.1312586374846};
+    const int off[7] = {0, 1, 2, 3, 4, 5, 6};
+    const amrex::Real a[6] = {920170000000, 1098100000000, 5736700000000,
+                              6.5278e+15,   1.8799e+19,    6.5044e+16};
+    const amrex::Real b[6] = {-1.2994, -1.3206, -1.5182,
+                              -2.3515, -3.2495, -2.4427};
+    const amrex::Real ea[6] = {1260.36364360101, 1292.97226937173,
+                               1602.65357028687, 3030.74028440302,
+                               5322.15043018965, 6364.01615234549};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[28] * sc[44];
   Kc =
@@ -35869,8 +38156,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[29] * sc[38];
-  k_f = 8000000 * exp(-(-503.21666580472) * invT);
-  dlnkfdT = (-503.21666580472) * invT2;
+  k_f = 8000000 * exp(-(-503.219533498766) * invT);
+  dlnkfdT = (-503.219533498766) * invT2;
   // reverse
   phi_r = sc[35] * sc[47];
   Kc =
@@ -35921,8 +38208,26 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[6] * sc[38];
-  k_f = 3.97999999999999e+36 * exp(-9.86 * logT - (4088.13219299754) * invT);
-  dlnkfdT = -9.86 * invT + (4088.13219299754) * invT2;
+  {
+    const amrex::Real logp[13] = {
+      2.31574807952033, 3.41436036818844, 4.61833317251437, 5.71694546118248,
+      6.92091826550842, 8.01953055417653, 9.22350335850246, 10.3221156471706,
+      11.5260884514965, 12.6247007401646, 13.8286735444906, 14.9272858331587,
+      16.1312586374846};
+    const int off[14] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13};
+    const amrex::Real a[13] = {1.28e+36, 1.95e+37, 1.22e+38, 3.23e+38, 1.31e+39,
+                               1.2e+39,  4.34e+38, 4.87e+37, 3.98e+36, 1.24e+34,
+                               2.16e+31, 1.59e+28, 1.59e+24};
+    const amrex::Real b[13] = {-11.12, -11.3,  -11.36, -11.32, -11.33,
+                               -11.15, -10.83, -10.37, -9.86,  -8.95,
+                               -7.95,  -6.88,  -5.56};
+    const amrex::Real ea[13] = {
+      2585.03874358316, 2760.15914124073, 2943.83427096778, 3118.95466862535,
+      3402.26726598516, 3604.56151845166, 3806.35255138466, 3930.14455662536,
+      4088.15549014397, 3953.7958746998,  3786.72698957821, 3478.75663507697,
+      2973.52422344421};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[45];
   Kc = refCinv * (kc_fast ? (inv_ge[6] * ge[45] * inv_ge[38])
@@ -35961,9 +38266,16 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[10] * sc[34];
-  k_f =
-    370.875393823943 * exp(0.80733711223654 * logT - (6096.81485132986) * invT);
-  dlnkfdT = 0.80733711223654 * invT + (6096.81485132986) * invT2;
+  {
+    const amrex::Real logp[4] = {
+      7.19536311117818, 11.5129221549648, 13.8155072479588, 16.1180923409528};
+    const int off[5] = {0, 1, 2, 3, 4};
+    const amrex::Real a[4] = {2800000, 340.7, 950400000, 2.553e+16};
+    const amrex::Real b[4] = {-0.4475, 0.8178, -1.012, -3.0737};
+    const amrex::Real ea[4] = {
+      6370.25607456088, 6083.92416000008, 8344.38630447653, 11390.3741407446};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[6] * sc[38];
   Kc =
@@ -36014,9 +38326,16 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[10] * sc[34];
-  k_f = 6.37279766479263e+41 *
-        exp(-12.1533508749782 * logT - (10511.7425110769) * invT);
-  dlnkfdT = -12.1533508749782 * invT + (10511.7425110769) * invT2;
+  {
+    const amrex::Real logp[4] = {
+      7.19536311117818, 11.5129221549648, 13.8155072479588, 16.1180923409528};
+    const int off[5] = {0, 1, 2, 3, 4};
+    const amrex::Real a[4] = {2.603e+41, 6.596e+41, 1.602e+39, 1.005e+35};
+    const amrex::Real b[4] = {-12.4497, -12.1594, -11.1015, -9.5433};
+    const amrex::Real ea[4] = {
+      9417.7535694294, 10510.7463961887, 10695.4279649828, 10768.3947973401};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[45];
   Kc = refCinv * (kc_fast ? (inv_ge[10] * ge[45] * inv_ge[34])
@@ -36107,8 +38426,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[45];
-  k_f = 28500 * exp(1 * logT - (-364.328866042617) * invT);
-  dlnkfdT = 1 * invT + (-364.328866042617) * invT2;
+  k_f = 28500 * exp(1 * logT - (-364.330942253106) * invT);
+  dlnkfdT = 1 * invT + (-364.330942253106) * invT2;
   // reverse
   phi_r = sc[6] * sc[47];
   Kc =
@@ -36159,8 +38478,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[10] * sc[45];
-  k_f = 362000 * exp(-(-637.57551557458) * invT);
-  dlnkfdT = (-637.57551557458) * invT2;
+  k_f = 362000 * exp(-(-637.579148942936) * invT);
+  dlnkfdT = (-637.579148942936) * invT2;
   // reverse
   phi_r = sc[6] * sc[46];
   Kc =
@@ -36211,8 +38530,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[26] * sc[45];
-  k_f = 0.16 * exp(2.18 * logT - (9027.70698453667) * invT);
-  dlnkfdT = 2.18 * invT + (9027.70698453667) * invT2;
+  k_f = 0.16 * exp(2.18 * logT - (9027.75843096786) * invT);
+  dlnkfdT = 2.18 * invT + (9027.75843096786) * invT2;
   // reverse
   phi_r = sc[25] * sc[47];
   Kc =
@@ -36263,8 +38582,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[28] * sc[45];
-  k_f = 5100000 * exp(-(-710.038715450459) * invT);
-  dlnkfdT = (-710.038715450459) * invT2;
+  k_f = 5100000 * exp(-(-710.042761766759) * invT);
+  dlnkfdT = (-710.042761766759) * invT2;
   // reverse
   phi_r = sc[35] * sc[47];
   Kc =
@@ -36315,8 +38634,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[27] * sc[45];
-  k_f = 1.24e-05 * exp(3.69 * logT - (10718.5149816405) * invT);
-  dlnkfdT = 3.69 * invT + (10718.5149816405) * invT2;
+  k_f = 1.24e-05 * exp(3.69 * logT - (10718.5760635237) * invT);
+  dlnkfdT = 3.69 * invT + (10718.5760635237) * invT2;
   // reverse
   phi_r = sc[28] * sc[46];
   Kc =
@@ -36367,8 +38686,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[33] * sc[45];
-  k_f = 1584.8 * exp(1.111 * logT - (6289.95671422609) * invT);
-  dlnkfdT = 1.111 * invT + (6289.95671422609) * invT2;
+  k_f = 1584.8 * exp(1.111 * logT - (6289.99255896782) * invT);
+  dlnkfdT = 1.111 * invT + (6289.99255896782) * invT2;
   // reverse
   phi_r = sc[32] * sc[46];
   Kc =
@@ -36419,8 +38738,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[33] * sc[45];
-  k_f = 245400000 * exp(0.027 * logT - (15163.5787556934) * invT);
-  dlnkfdT = 0.027 * invT + (15163.5787556934) * invT2;
+  k_f = 245400000 * exp(0.027 * logT - (15163.6651687784) * invT);
+  dlnkfdT = 0.027 * invT + (15163.6651687784) * invT2;
   // reverse
   phi_r = sc[2] * sc[26] * sc[46];
   Kc = refC * (kc_fast
@@ -36485,8 +38804,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[38] * sc[45];
-  k_f = 5100000 * exp(-(-710.038715450459) * invT);
-  dlnkfdT = (-710.038715450459) * invT2;
+  k_f = 5100000 * exp(-(-710.042761766759) * invT);
+  dlnkfdT = (-710.042761766759) * invT2;
   // reverse
   phi_r = (sc[47] * sc[47]);
   Kc =
@@ -36526,8 +38845,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = (sc[45] * sc[45]);
-  k_f = 14000000000 * exp(-1.61 * logT - (935.982998396779) * invT);
-  dlnkfdT = -1.61 * invT + (935.982998396779) * invT2;
+  k_f = 14000000000 * exp(-1.61 * logT - (935.988332307704) * invT);
+  dlnkfdT = -1.61 * invT + (935.988332307704) * invT2;
   // reverse
   phi_r = sc[6] * (sc[47] * sc[47]);
   Kc = refC * (kc_fast
@@ -36568,8 +38887,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[2] * sc[46];
-  k_f = 43000 * exp(-(935.982998396779) * invT);
-  dlnkfdT = (935.982998396779) * invT2;
+  k_f = 43000 * exp(-(935.988332307704) * invT);
+  dlnkfdT = (935.988332307704) * invT2;
   // reverse
   phi_r = sc[1] * sc[45];
   Kc =
@@ -36620,8 +38939,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[2] * sc[46];
-  k_f = 12000 * exp(-(935.982998396779) * invT);
-  dlnkfdT = (935.982998396779) * invT2;
+  k_f = 12000 * exp(-(935.988332307704) * invT);
+  dlnkfdT = (935.988332307704) * invT2;
   // reverse
   phi_r = sc[5] * sc[47];
   Kc =
@@ -36672,8 +38991,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[46];
-  k_f = 8700000 * exp(-(2390.27916257242) * invT);
-  dlnkfdT = (2390.27916257242) * invT2;
+  k_f = 8700000 * exp(-(2390.29278411914) * invT);
+  dlnkfdT = (2390.29278411914) * invT2;
   // reverse
   phi_r = sc[4] * sc[45];
   Kc =
@@ -36724,8 +39043,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[4] * sc[46];
-  k_f = 1100000 * exp(-(-219.905682956663) * invT);
-  dlnkfdT = (-219.905682956663) * invT2;
+  k_f = 1100000 * exp(-(-219.906936138961) * invT);
+  dlnkfdT = (-219.906936138961) * invT2;
   // reverse
   phi_r = sc[5] * sc[45];
   Kc =
@@ -36776,8 +39095,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[10] * sc[46];
-  k_f = 0.041 * exp(2.5 * logT - (5135.82929120297) * invT);
-  dlnkfdT = 2.5 * invT + (5135.82929120297) * invT2;
+  k_f = 0.041 * exp(2.5 * logT - (5135.8585588884) * invT);
+  dlnkfdT = 2.5 * invT + (5135.8585588884) * invT2;
   // reverse
   phi_r = sc[9] * sc[45];
   Kc =
@@ -36828,8 +39147,16 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[46];
-  k_f = 9.26e+52 * exp(-11.91 * logT - (26860.6991873243) * invT);
-  dlnkfdT = -11.91 * invT + (26860.6991873243) * invT2;
+  {
+    const amrex::Real logp[3] = {
+      9.22350335850246, 11.5260884514965, 16.1312586374846};
+    const int off[4] = {0, 1, 2, 3};
+    const amrex::Real a[3] = {6.05e+58, 9.26e+52, 1.38e+33};
+    const amrex::Real b[3] = {-14.05, -11.91, -5.27};
+    const amrex::Real ea[3] = {
+      27239.7765678217, 26860.8522590971, 24504.7784032559};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[4] * sc[47];
   Kc = refC * (kc_fast ? (ge[4] * ge[47] * inv_ge[46])
@@ -36868,8 +39195,19 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[2] * sc[40];
-  k_f = 8.81999999999999e+23 * exp(-5.236 * logT - (2556.4211769545) * invT);
-  dlnkfdT = -5.236 * invT + (2556.4211769545) * invT2;
+  {
+    const amrex::Real logp[6] = {4.61833317251437, 6.92091826550842,
+                                 9.22350335850246, 11.5260884514965,
+                                 13.8286735444906, 16.1312586374846};
+    const int off[7] = {0, 1, 2, 3, 4, 5, 6};
+    const amrex::Real a[6] = {1.1935e+20, 1.0535e+21, 2.107e+22,
+                              8.82e+23,   3.6239e+16, 12495000000000};
+    const amrex::Real b[6] = {-5.021, -5, -5.085, -5.236, -2.791, -1.592};
+    const amrex::Real ea[6] = {1554.82758582315, 1546.57478547377,
+                               1754.10755328399, 2556.43574529909,
+                               1326.99494203158, 986.858794949095};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[34];
   Kc = refCinv * (kc_fast ? (ge[34] * inv_ge[2] * inv_ge[40])
@@ -36908,8 +39246,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[6] * sc[34];
-  k_f = 71700000 * exp(-(30198.0321149412) * invT);
-  dlnkfdT = (30198.0321149412) * invT2;
+  k_f = 71700000 * exp(-(30198.2042052609) * invT);
+  dlnkfdT = (30198.2042052609) * invT2;
   // reverse
   phi_r = sc[10] * sc[40];
   Kc =
@@ -36960,8 +39298,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[2] * sc[34];
-  k_f = 6.189 * exp(2.31 * logT - (6456.21950060797) * invT);
-  dlnkfdT = 2.31 * invT + (6456.21950060797) * invT2;
+  k_f = 6.189 * exp(2.31 * logT - (6456.25629283581) * invT);
+  dlnkfdT = 2.31 * invT + (6456.25629283581) * invT2;
   // reverse
   phi_r = sc[1] * sc[40];
   Kc =
@@ -37012,8 +39350,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[4] * sc[34];
-  k_f = 1.3488e-07 * exp(4.1965 * logT - (-435.59944242054) * invT);
-  dlnkfdT = 4.1965 * invT + (-435.59944242054) * invT2;
+  k_f = 1.3488e-07 * exp(4.1965 * logT - (-435.601924782537) * invT);
+  dlnkfdT = 4.1965 * invT + (-435.601924782537) * invT2;
   // reverse
   phi_r = sc[5] * sc[40];
   Kc =
@@ -37064,8 +39402,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[10] * sc[34];
-  k_f = 0.001914 * exp(3.059 * logT - (10466.202145406) * invT);
-  dlnkfdT = 3.059 * invT + (10466.202145406) * invT2;
+  k_f = 0.001914 * exp(3.059 * logT - (10466.2617894274) * invT);
+  dlnkfdT = 3.059 * invT + (10466.2617894274) * invT2;
   // reverse
   phi_r = sc[9] * sc[40];
   Kc =
@@ -37116,8 +39454,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[34] * sc[35];
-  k_f = 120000 * exp(-(3396.71249418186) * invT);
-  dlnkfdT = (3396.71249418186) * invT2;
+  k_f = 120000 * exp(-(3396.73185111667) * invT);
+  dlnkfdT = (3396.73185111667) * invT2;
   // reverse
   phi_r = sc[37] * sc[40];
   Kc =
@@ -37168,8 +39506,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[29] * sc[34];
-  k_f = 0.003828 * exp(3.059 * logT - (10466.202145406) * invT);
-  dlnkfdT = 3.059 * invT + (10466.202145406) * invT2;
+  k_f = 0.003828 * exp(3.059 * logT - (10466.2617894274) * invT);
+  dlnkfdT = 3.059 * invT + (10466.2617894274) * invT2;
   // reverse
   phi_r = sc[30] * sc[40];
   Kc =
@@ -37220,8 +39558,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[34] * sc[45];
-  k_f = 0.003828 * exp(3.059 * logT - (10466.202145406) * invT);
-  dlnkfdT = 3.059 * invT + (10466.202145406) * invT2;
+  k_f = 0.003828 * exp(3.059 * logT - (10466.2617894274) * invT);
+  dlnkfdT = 3.059 * invT + (10466.2617894274) * invT2;
   // reverse
   phi_r = sc[40] * sc[46];
   Kc =
@@ -37272,8 +39610,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[28] * sc[34];
-  k_f = 0.000975564 * exp(2.947 * logT - (7622.72605360989) * invT);
-  dlnkfdT = 2.947 * invT + (7622.72605360989) * invT2;
+  k_f = 0.000975564 * exp(2.947 * logT - (7622.7694934393) * invT);
+  dlnkfdT = 2.947 * invT + (7622.7694934393) * invT2;
   // reverse
   phi_r = sc[27] * sc[40];
   Kc =
@@ -37324,8 +39662,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[28] * sc[34];
-  k_f = 8.1297e-11 * exp(4.417 * logT - (4446.32181571734) * invT);
-  dlnkfdT = 4.417 * invT + (4446.32181571734) * invT2;
+  k_f = 8.1297e-11 * exp(4.417 * logT - (4446.34715408839) * invT);
+  dlnkfdT = 4.417 * invT + (4446.34715408839) * invT2;
   // reverse
   phi_r = sc[27] * sc[40];
   Kc =
@@ -37376,8 +39714,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[34] * sc[38];
-  k_f = 0.000487782 * exp(2.947 * logT - (7622.72605360989) * invT);
-  dlnkfdT = 2.947 * invT + (7622.72605360989) * invT2;
+  k_f = 0.000487782 * exp(2.947 * logT - (7622.7694934393) * invT);
+  dlnkfdT = 2.947 * invT + (7622.7694934393) * invT2;
   // reverse
   phi_r = sc[39] * sc[40];
   Kc =
@@ -37428,8 +39766,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[34] * sc[38];
-  k_f = 4.06485e-11 * exp(4.417 * logT - (4446.32181571734) * invT);
-  dlnkfdT = 4.417 * invT + (4446.32181571734) * invT2;
+  k_f = 4.06485e-11 * exp(4.417 * logT - (4446.34715408839) * invT);
+  dlnkfdT = 4.417 * invT + (4446.34715408839) * invT2;
   // reverse
   phi_r = sc[39] * sc[40];
   Kc =
@@ -37480,8 +39818,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[34];
-  k_f = 570800000000 * exp(-1.713 * logT - (1453.16895884424) * invT);
-  dlnkfdT = -1.713 * invT + (1453.16895884424) * invT2;
+  k_f = 570800000000 * exp(-1.713 * logT - (1453.1772400564) * invT);
+  dlnkfdT = -1.713 * invT + (1453.1772400564) * invT2;
   // reverse
   phi_r = sc[28] * sc[32];
   Kc =
@@ -37532,8 +39870,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[34];
-  k_f = 30050 * exp(0.795 * logT - (982.545636483689) * invT);
-  dlnkfdT = 0.795 * invT + (982.545636483689) * invT2;
+  k_f = 30050 * exp(0.795 * logT - (982.551235742345) * invT);
+  dlnkfdT = 0.795 * invT + (982.551235742345) * invT2;
   // reverse
   phi_r = sc[2] * sc[41];
   Kc =
@@ -37584,8 +39922,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[34];
-  k_f = 116.7 * exp(1.567 * logT - (1615.32549723315) * invT);
-  dlnkfdT = 1.567 * invT + (1615.32549723315) * invT2;
+  k_f = 116.7 * exp(1.567 * logT - (1615.33470253104) * invT);
+  dlnkfdT = 1.567 * invT + (1615.33470253104) * invT2;
   // reverse
   phi_r = sc[31] * sc[33];
   Kc =
@@ -37636,8 +39974,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[34];
-  k_f = 21180000000 * exp(-1.617 * logT - (1439.01347403515) * invT);
-  dlnkfdT = -1.617 * invT + (1439.01347403515) * invT2;
+  k_f = 21180000000 * exp(-1.617 * logT - (1439.02167457908) * invT);
+  dlnkfdT = -1.617 * invT + (1439.02167457908) * invT2;
   // reverse
   phi_r = sc[1] * sc[42];
   Kc =
@@ -37688,8 +40026,19 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[4] * sc[34];
-  k_f = 0.178 * exp(1.68 * logT - (1036.87793989062) * invT);
-  dlnkfdT = 1.68 * invT + (1036.87793989062) * invT2;
+  {
+    const amrex::Real logp[6] = {6.92091826550842, 7.83720899738257,
+                                 9.22350335850246, 11.5260884514965,
+                                 13.8286735444906, 16.1312586374846};
+    const int off[7] = {0, 1, 2, 3, 4, 5, 6};
+    const amrex::Real a[6] = {5.35e-06, 3.19e-05, 0.000555,
+                              0.178,    2370,     27600000};
+    const amrex::Real b[6] = {2.92, 2.71, 2.36, 1.68, 0.56, -0.5};
+    const amrex::Real ea[6] = {-871.928485693311, -589.924259120603,
+                               -90.9820916565769, 1036.88384877421,
+                               3022.68877186704,  5764.43007818171};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[28] * sc[33];
   Kc =
@@ -37740,8 +40089,19 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[4] * sc[34];
-  k_f = 2.38e-08 * exp(3.91 * logT - (866.89135018179) * invT);
-  dlnkfdT = 3.91 * invT + (866.89135018179) * invT2;
+  {
+    const amrex::Real logp[6] = {6.92091826550842, 7.83720899738257,
+                                 9.22350335850246, 11.5260884514965,
+                                 13.8286735444906, 16.1312586374846};
+    const int off[7] = {0, 1, 2, 3, 4, 5, 6};
+    const amrex::Real a[6] = {2.37e-13, 8.73e-11, 4.03e-07,
+                              2.38e-08, 825,      6800};
+    const amrex::Real b[6] = {5.3, 4.57, 3.54, 3.91, 1.01, 0.81};
+    const amrex::Real ea[6] = {-1031.90197539257, -310.989671702237,
+                               946.908196184628,  866.896290358324,
+                               5287.47860433158,  6978.29623688744};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[2] * sc[48];
   Kc =
@@ -37792,8 +40152,25 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[6] * sc[40];
-  k_f = 16600 * exp(0.58 * logT - (19.3235199669012) * invT);
-  dlnkfdT = 0.58 * invT + (19.3235199669012) * invT2;
+  {
+    const amrex::Real logp[8] = {
+      6.92091826550842, 9.22350335850246, 10.3740753861013, 11.5260884514965,
+      12.6766604790953, 13.8286735444906, 14.9792455720894, 16.1312586374846};
+    const int off[9] = {0, 2, 4, 6, 8, 10, 12, 14, 16};
+    const amrex::Real a[16] = {644000000000000, 11200, 632000000000000, 11600,
+                               807000000000000, 13600, 581000000000000, 16600,
+                               368000000000000, 7970,  1.44e+17,        6000,
+                               2.57e+19,        1290,  8.34e+19,        64.3};
+    const amrex::Real b[16] = {-2.67, 0.62, -2.67, 0.62, -2.7,  0.6,
+                               -2.65, 0.58, -2.53, 0.67, -3.22, 0.72,
+                               -3.77, 0.92, -3.8,  1.28};
+    const amrex::Real ea[16] = {
+      3392.70609484868, -139.693742499257, 3378.11272837721, -124.647478447644,
+      3383.6481432457,  -81.7731741935494, 3265.39155287349, 19.3236300863526,
+      3223.62433159309, 124.798444307694,  4376.50028283877, 391.55511901539,
+      5802.12122124077, 613.424611334995,  6999.78371096783, 705.010566431771};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[3] * sc[41];
   Kc =
@@ -37844,8 +40221,23 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[6] * sc[40];
-  k_f = 4.6e-05 * exp(2.76 * logT - (-247.985172908566) * invT);
-  dlnkfdT = 2.76 * invT + (-247.985172908566) * invT2;
+  {
+    const amrex::Real logp[8] = {
+      6.92091826550842, 9.22350335850246, 10.3740753861013, 11.5260884514965,
+      12.6766604790953, 13.8286735444906, 14.9792455720894, 16.1312586374846};
+    const int off[9] = {0, 2, 4, 6, 8, 10, 12, 14, 16};
+    const amrex::Real a[16] = {
+      10.8, 4.76e-05, 7.75,   5.16e-05, 12.1, 5.55e-05, 21.5,         4.6e-05,
+      113,  3.75e-06, 131000, 5.48e-06, 1190, 447,      106000000000, 2.02e-05};
+    const amrex::Real b[16] = {1.28, 2.75, 1.33, 2.73, 1.27, 2.73, 1.19,  2.76,
+                               1,    3.07, 0.12, 3.07, 0.82, 0,    -1.45, 2.94};
+    const amrex::Real ea[16] = {
+      1671.6952902829,  -400.764036478417, 1618.35401973203, -386.623567587102,
+      1666.15987541441, -331.370062808937, 1694.34016929034, -247.986586108192,
+      1859.39617627794, -302.434939632758, 2954.90510070475, 43.1259140208442,
+      2826.58411966257, 480.574654491321,  6154.37489468991, 929.44647837222};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[10] * sc[43];
   Kc =
@@ -37896,8 +40288,24 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[6] * sc[40];
-  k_f = 5.26e-07 * exp(3.01 * logT - (894.216015134987) * invT);
-  dlnkfdT = 3.01 * invT + (894.216015134987) * invT2;
+  {
+    const amrex::Real logp[8] = {
+      6.92091826550842, 9.22350335850246, 10.3740753861013, 11.5260884514965,
+      12.6766604790953, 13.8286735444906, 14.9792455720894, 16.1312586374846};
+    const int off[9] = {0, 2, 4, 6, 8, 10, 12, 14, 16};
+    const amrex::Real a[16] = {0.000866, 1.82e-07, 0.000891, 2.07e-07,
+                               0.000943, 2.71e-07, 0.00106,  5.26e-07,
+                               0.00109,  1.37e-06, 0.00139,  4.19e-07,
+                               2.49,     1.19e-10, 16600,    1.3e-09};
+    const amrex::Real b[16] = {2.41, 3.12, 2.41, 3.11, 2.4,  3.08, 2.39, 3.01,
+                               2.38, 2.9,  2.36, 2.93, 1.42, 4.21, 0.36, 3.97};
+    const amrex::Real ea[16] = {
+      3050.01359253602, 669.785199086857, 3058.5683246055,  695.952614828793,
+      3075.67778874446, 752.816422114154, 3109.89671702237, 894.221111027307,
+      3109.39349748887, 1119.66346203475, 3056.5554464715,  1032.60648273947,
+      4267.30164406953, 1028.07750693798, 6043.66659732018, 1717.99148736479};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[4] * sc[42];
   Kc =
@@ -37948,8 +40356,25 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[6] * sc[40];
-  k_f = 6760000000 * exp(-1.31 * logT - (324.927001110108) * invT);
-  dlnkfdT = -1.31 * invT + (324.927001110108) * invT2;
+  {
+    const amrex::Real logp[8] = {
+      6.92091826550842, 9.22350335850246, 10.3740753861013, 11.5260884514965,
+      12.6766604790953, 13.8286735444906, 14.9792455720894, 16.1312586374846};
+    const int off[9] = {0, 2, 4, 6, 8, 10, 12, 14, 16};
+    const amrex::Real a[16] = {
+      2.77e+30,        5040000000, 2.7e+30,  5100000000,  2.17e+30, 5340000000,
+      3.03e+29,        6760000000, 1.59e+30, 10500000000, 5.76e+29, 2840000000,
+      354000000000000, 1.14e+63,   3.03e+27, 46800};
+    const amrex::Real b[16] = {-7.6,  -1.28,  -7.6,  -1.28, -7.57, -1.29,
+                               -7.32, -1.31,  -7.47, -1.36, -7.2,  -1.18,
+                               -2.57, -19.23, -6.28, 0.19};
+    const amrex::Real ea[16] = {
+      6360.6949034244,  259.309025611914, 6345.59831741944, 258.151620684867,
+      6285.21197339959, 261.976089139457, 5948.05488595541, 324.928852780153,
+      6270.11538739462, 536.432022709684, 6758.23833488843, 719.100713369736,
+      2806.95855785612, 7427.52031444178, 8051.51253598025, 417.974144524075};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[32] * sc[33];
   Kc =
@@ -38000,8 +40425,26 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[6] * sc[40];
-  k_f = 15800000000 * exp(-1.31 * logT - (324.927001110108) * invT);
-  dlnkfdT = -1.31 * invT + (324.927001110108) * invT2;
+  {
+    const amrex::Real logp[8] = {
+      6.92091826550842, 9.22350335850246, 10.3740753861013, 11.5260884514965,
+      12.6766604790953, 13.8286735444906, 14.9792455720894, 16.1312586374846};
+    const int off[9] = {0, 2, 4, 6, 8, 10, 12, 14, 16};
+    const amrex::Real a[16] = {
+      6.47e+30,        11800000000, 6.29e+30, 11900000000,
+      5.06e+30,        12600000000, 7.07e+29, 15800000000,
+      3.72e+30,        24400000000, 1.34e+30, 6640000000,
+      826000000000000, 2.66e+63,    7.07e+27, 109000};
+    const amrex::Real b[16] = {-7.6,  -1.28,  -7.6,  -1.28, -7.57, -1.29,
+                               -7.32, -1.31,  -7.47, -1.36, -7.2,  -1.18,
+                               -2.57, -19.23, -6.28, 0.19};
+    const amrex::Real ea[16] = {
+      6360.6949034244,  259.309025611914, 6345.59831741944, 258.151620684867,
+      6285.21197339959, 261.976089139457, 5948.05488595541, 324.928852780153,
+      6270.11538739462, 536.432022709684, 6758.23833488843, 719.100713369736,
+      2806.95855785612, 7427.52031444178, 8051.51253598025, 417.974144524075};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // rate of progress
   q = k_f * phi_f;
   dqdT = dlnkfdT * k_f * phi_f;
@@ -38036,8 +40479,25 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[6] * sc[40];
-  k_f = 5.76999999999999e+15 * exp(-3.54 * logT - (2401.34992922012) * invT);
-  dlnkfdT = -3.54 * invT + (2401.34992922012) * invT2;
+  {
+    const amrex::Real logp[8] = {
+      6.92091826550842, 9.22350335850246, 10.3740753861013, 11.5260884514965,
+      12.6766604790953, 13.8286735444906, 14.9792455720894, 16.1312586374846};
+    const int off[9] = {0, 2, 4, 6, 8, 10, 12, 14, 16};
+    const amrex::Real a[16] = {
+      8190000000000, 1290,     406000000, 599000,     434000000, 291000,
+      103000,        5.77e+15, 1890000,   4990000000, 1.93e+18,  93300000000,
+      1100000000000, 1.02e+66, 5.79e+26,  1100};
+    const amrex::Real b[16] = {-2.66, 0.18,   -1.32, -2.93, -1.33, -2.93,
+                               -0.33, -3.54,  -3,    -1.62, -5.63, -1.96,
+                               -2.22, -20.69, -6.45, 0.31};
+    const amrex::Real ea[16] = {
+      1610.80572672955, -864.027939017381, 445.751862773207,  -4812.7916183822,
+      453.199511868988, -5092.58167900751, -376.307567150377, 2401.36361385611,
+      -4526.4597038214, 930.452917439218,  0.905795160297778, 1672.7017293499,
+      2605.67074445661, 7981.06180129043,  8459.12035811425,  515.296802302736};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[26] * sc[35];
   Kc =
@@ -38088,8 +40548,25 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[6] * sc[40];
-  k_f = 53200000.0000001 * exp(-1.14 * logT - (224.786884614968) * invT);
-  dlnkfdT = -1.14 * invT + (224.786884614968) * invT2;
+  {
+    const amrex::Real logp[8] = {
+      6.92091826550842, 9.22350335850246, 10.3740753861013, 11.5260884514965,
+      12.6766604790953, 13.8286735444906, 14.9792455720894, 16.1312586374846};
+    const int off[9] = {0, 2, 4, 6, 8, 10, 12, 14, 16};
+    const amrex::Real a[16] = {2.37e+29,      62700000,  1.73e+29, 62400000,
+                               4.47e+28,      61200000,  7.25e+25, 53200000,
+                               3.63e+29,      145000000, 2.09e+29, 50200000,
+                               3840000000000, 1.4e+64,   1.21e+26, 921};
+    const amrex::Real b[16] = {-7.76, -1.16,  -7.72, -1.16, -7.55, -1.16,
+                               -6.7,  -1.14,  -7.75, -1.26, -7.53, -1.11,
+                               -2.44, -20.11, -6.32, 0.25};
+    const amrex::Real ea[16] = {
+      6355.66270808941, 204.458096460549, 6300.30855940455, 201.992320746405,
+      6109.08513667502, 199.77815479901,  5253.61192972712, 224.788165613899,
+      6456.30661478916, 497.029933236731, 7070.23444565766, 709.036322699761,
+      2721.41123716133, 7764.67740188596, 8147.12424734502, 430.403667001494};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[25] * sc[28];
   Kc =
@@ -38317,8 +40794,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[40];
-  k_f = 10300000 * exp(0.2 * logT - (-214.873516298615) * invT);
-  dlnkfdT = 0.2 * invT + (-214.873516298615) * invT2;
+  k_f = 10300000 * exp(0.2 * logT - (-214.874740803973) * invT);
+  dlnkfdT = 0.2 * invT + (-214.874740803973) * invT2;
   // reverse
   phi_r = sc[41];
   Kc = refCinv * (kc_fast ? (ge[41] * inv_ge[3] * inv_ge[40])
@@ -38357,8 +40834,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[40];
-  k_f = 1030000 * exp(0.2 * logT - (-214.873516298615) * invT);
-  dlnkfdT = 0.2 * invT + (-214.873516298615) * invT2;
+  k_f = 1030000 * exp(0.2 * logT - (-214.874740803973) * invT);
+  dlnkfdT = 0.2 * invT + (-214.874740803973) * invT2;
   // reverse
   phi_r = sc[4] * sc[43];
   Kc =
@@ -38461,8 +40938,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[6] * sc[43];
-  k_f = 6100000 * exp(-(26796.2874541013) * invT);
-  dlnkfdT = (26796.2874541013) * invT2;
+  k_f = 6100000 * exp(-(26796.4401588093) * invT);
+  dlnkfdT = (26796.4401588093) * invT2;
   // reverse
   phi_r = (sc[32] * sc[32]);
   Kc =
@@ -38502,8 +40979,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[6] * sc[43];
-  k_f = 17 * exp(1.67 * logT - (35708.2546055029) * invT);
-  dlnkfdT = 1.67 * invT + (35708.2546055029) * invT2;
+  k_f = 17 * exp(1.67 * logT - (35708.4580970724) * invT);
+  dlnkfdT = 1.67 * invT + (35708.4580970724) * invT2;
   // reverse
   phi_r = (sc[32] * sc[32]);
   Kc =
@@ -38543,8 +41020,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[29] * sc[43];
-  k_f = 4.458e-09 * exp(4.301 * logT - (4550.5983732054) * invT);
-  dlnkfdT = 4.301 * invT + (4550.5983732054) * invT2;
+  k_f = 4.458e-09 * exp(4.301 * logT - (4550.62430582001) * invT);
+  dlnkfdT = 4.301 * invT + (4550.62430582001) * invT2;
   // reverse
   phi_r = sc[33] * sc[41];
   Kc =
@@ -38595,8 +41072,18 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[4] * sc[43];
-  k_f = 7.528 * exp(1.55 * logT - (1059.77429818474) * invT);
-  dlnkfdT = 1.55 * invT + (1059.77429818474) * invT2;
+  {
+    const amrex::Real logp[6] = {6.92091826550842, 7.83720899738257,
+                                 9.22350335850246, 11.5260884514965,
+                                 13.8286735444906, 16.1312586374846};
+    const int off[7] = {0, 1, 2, 3, 4, 5, 6};
+    const amrex::Real a[6] = {0.001578, 0.01518, 0.3017, 7.528, 5.101, 0.01457};
+    const amrex::Real b[6] = {2.56, 2.28, 1.92, 1.55, 1.65, 2.45};
+    const amrex::Real ea[6] = {-424.968896039708, -146.99042573499,
+                               300.975602985612,  1059.7803375484,
+                               1710.9464138958,   2252.91385147397};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[2] * sc[42];
   Kc =
@@ -38647,8 +41134,18 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[4] * sc[43];
-  k_f = 1277 * exp(0.73 * logT - (1297.79578111037) * invT);
-  dlnkfdT = 0.73 * invT + (1297.79578111037) * invT2;
+  {
+    const amrex::Real logp[6] = {6.92091826550842, 7.83720899738257,
+                                 9.22350335850246, 11.5260884514965,
+                                 13.8286735444906, 16.1312586374846};
+    const int off[7] = {0, 1, 2, 3, 4, 5, 6};
+    const amrex::Real a[6] = {0.4757, 4.372, 76.48, 1277, 431.2, 0.825};
+    const amrex::Real b[6] = {1.68, 1.4, 1.05, 0.73, 0.92, 1.77};
+    const amrex::Real ea[6] = {-165.961802147893, 113.97922433747,
+                               561.089779851124,  1297.80317689332,
+                               1880.02817715139,  2363.6221488437};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[26] * sc[28];
   Kc =
@@ -38699,8 +41196,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[43];
-  k_f = 105 * exp(1.35 * logT - (850.436165209976) * invT);
-  dlnkfdT = 1.35 * invT + (850.436165209976) * invT2;
+  k_f = 105 * exp(1.35 * logT - (850.441011612914) * invT);
+  dlnkfdT = 1.35 * invT + (850.441011612914) * invT2;
   // reverse
   phi_r = sc[26] * sc[31];
   Kc =
@@ -38751,8 +41248,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[43];
-  k_f = 443000 * exp(0.5 * logT - (1423.34833922865) * invT);
-  dlnkfdT = 0.5 * invT + (1423.34833922865) * invT2;
+  k_f = 443000 * exp(0.5 * logT - (1423.35645050126) * invT);
+  dlnkfdT = 0.5 * invT + (1423.35645050126) * invT2;
   // reverse
   phi_r = sc[2] * sc[49];
   Kc =
@@ -38803,8 +41300,25 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[10] * sc[43];
-  k_f = 2.48e-10 * exp(4.19 * logT - (4127.88630959612) * invT);
-  dlnkfdT = 4.19 * invT + (4127.88630959612) * invT2;
+  {
+    const amrex::Real logp[8] = {
+      6.92091826550842, 9.22350335850246, 10.3740753861013, 11.5260884514965,
+      12.6766604790953, 13.8286735444906, 14.9792455720894, 16.1312586374846};
+    const int off[9] = {0, 2, 4, 6, 8, 10, 12, 14, 16};
+    const amrex::Real a[16] = {
+      5.5,           2.94e-10, 116,           6.14e-09, 12,        5.44e-10,
+      30.2,          2.48e-10, 1.98e+68,      0.0657,   750000000, 2.92e-07,
+      8630000000000, 1.95e-06, 5780000000000, 1.1e-07};
+    const amrex::Real b[16] = {1.19,  4.16, 0.77,   3.81, 1.09,  4.09,
+                               0.98,  4.19, -16.33, 1.85, -1.17, 3.38,
+                               -2.27, 3.17, -2.09,  3.52};
+    const amrex::Real ea[16] = {
+      6481.4675914641,  3892.90631114645, 6843.78565558321, 4224.02476418864,
+      6567.01491215889, 4047.89792746407, 6697.85199086857, 4127.90983329038,
+      54951.5730580652, 6219.79343404475, 9234.07843970235, 5329.09485975193,
+      11186.5702296776, 5907.79732327551, 12253.3956406949, 6028.57001131521};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[3] * sc[41];
   Kc =
@@ -38855,8 +41369,24 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[10] * sc[43];
-  k_f = 3.28e-21 * exp(6.7 * logT - (5077.45615796962) * invT);
-  dlnkfdT = 6.7 * invT + (5077.45615796962) * invT2;
+  {
+    const amrex::Real logp[8] = {
+      6.92091826550842, 9.22350335850246, 10.3740753861013, 11.5260884514965,
+      12.6766604790953, 13.8286735444906, 14.9792455720894, 16.1312586374846};
+    const int off[9] = {0, 2, 4, 6, 8, 10, 12, 14, 16};
+    const amrex::Real a[16] = {6.25e-13, 1.31e-20, 6.7e-13,  1.29e-20,
+                               4.18e-13, 3.99e-20, 5.28e-13, 3.28e-21,
+                               1.04e-12, 8.71e-27, 4.68e-11, 8.36e-28,
+                               8.99e-07, 6.87e-20, 0.00358,  6.63e-18};
+    const amrex::Real b[16] = {4.75, 6.58, 4.74, 6.59, 4.81, 6.36, 4.78, 6.7,
+                               4.69, 8.3,  4.22, 8.76, 2.97, 6.67, 1.97, 6.15};
+    const amrex::Real ea[16] = {
+      7814.99935523583, 5168.06460903232, 7825.06374590581, 5198.25778104225,
+      7754.61301121598, 5168.06460903232, 7779.77398789092, 5077.48509300255,
+      7870.3535039207,  4079.60075807449, 8444.02377210929, 4430.34477292313,
+      9928.52139593065, 6607.27247483879, 11579.0814658066, 7412.42372843682};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[4] * sc[42];
   Kc =
@@ -38907,8 +41437,25 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[10] * sc[43];
-  k_f = 80.7000000000001 * exp(0.6 * logT - (5459.90082398121) * invT);
-  dlnkfdT = 0.6 * invT + (5459.90082398121) * invT2;
+  {
+    const amrex::Real logp[8] = {
+      6.92091826550842, 9.22350335850246, 10.3740753861013, 11.5260884514965,
+      12.6766604790953, 13.8286735444906, 14.9792455720894, 16.1312586374846};
+    const int off[9] = {0, 2, 4, 6, 8, 10, 12, 14, 16};
+    const amrex::Real a[16] = {39000000,   8.43e-06, 4.26e-06,    15600000,
+                               2.59e-12,   6900,     3.33e+96,    80.7,
+                               5220000000, 3.54e-06, 7.32e+29,    9.84,
+                               1.78e+22,   0.0179,   24700000000, 4.32e-12};
+    const amrex::Real b[16] = {-1.17,  2.56, 2.64,  -1.05, 4.34,  0,
+                               -24.18, 0.6,  -1.75, 2.69,  -7.77, 0.91,
+                               -5.3,   1.7,  -1.7,  4.31};
+    const amrex::Real ea[16] = {
+      6919.26858560803, 3714.76659628789, 3649.85127646655, 6803.52809290331,
+      2277.06838908192, 5897.73293260554, 69746.2273429289, 5459.93193846161,
+      7638.87251851127, 4038.3367563276,  13571.8308184617, 5892.70073727055,
+      12645.906876824,  5661.21975186112, 10079.4872559803, 3436.48619426307};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[32] * sc[33];
   Kc =
@@ -38959,8 +41506,25 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[10] * sc[43];
-  k_f = 188 * exp(0.6 * logT - (5459.90082398121) * invT);
-  dlnkfdT = 0.6 * invT + (5459.90082398121) * invT2;
+  {
+    const amrex::Real logp[8] = {
+      6.92091826550842, 9.22350335850246, 10.3740753861013, 11.5260884514965,
+      12.6766604790953, 13.8286735444906, 14.9792455720894, 16.1312586374846};
+    const int off[9] = {0, 2, 4, 6, 8, 10, 12, 14, 16};
+    const amrex::Real a[16] = {91000000,    1.97e-05, 9.94e-06,    36300000,
+                               6.05e-12,    16100,    7.77e+96,    188,
+                               12200000000, 8.26e-06, 1.71e+30,    23,
+                               4.14e+22,    0.0419,   57700000000, 1.01e-11};
+    const amrex::Real b[16] = {-1.17,  2.56, 2.64,  -1.05, 4.34,  0,
+                               -24.18, 0.6,  -1.75, 2.69,  -7.77, 0.91,
+                               -5.3,   1.7,  -1.7,  4.31};
+    const amrex::Real ea[16] = {
+      6919.26858560803, 3714.76659628789, 3649.85127646655, 6803.52809290331,
+      2277.06838908192, 5897.73293260554, 69746.2273429289, 5459.93193846161,
+      7638.87251851127, 4038.3367563276,  13571.8308184617, 5892.70073727055,
+      12645.906876824,  5661.21975186112, 10079.4872559803, 3436.48619426307};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // rate of progress
   q = k_f * phi_f;
   dqdT = dlnkfdT * k_f * phi_f;
@@ -38995,8 +41559,25 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[10] * sc[43];
-  k_f = 0.538 * exp(0.86 * logT - (5384.4183241105) * invT);
-  dlnkfdT = 0.86 * invT + (5384.4183241105) * invT2;
+  {
+    const amrex::Real logp[8] = {
+      6.92091826550842, 9.22350335850246, 10.3740753861013, 11.5260884514965,
+      12.6766604790953, 13.8286735444906, 14.9792455720894, 16.1312586374846};
+    const int off[9] = {0, 2, 4, 6, 8, 10, 11, 13, 15};
+    const amrex::Real a[15] = {354000,   0.0289,        278,      9.67e-13,
+                               80.6,     1.84e-14,      8.94e+63, 0.538,
+                               5660000,  5.37e-10,      3.3e+17,  2.43e+16,
+                               8.11e-06, 1170000000000, 6.86e-10};
+    const amrex::Real b[15] = {0,     1.23,   0.01, 4.15,  0.18,
+                               4.62,  -15.85, 0.86, -1.25, 3.42,
+                               -4.45, -3.96,  2.3,  -2.57, 3.42};
+    const amrex::Real ea[15] = {
+      24914.3991035239, 4983.38304023828, 5998.37683930529, 2603.15464678912,
+      5862.50756526062, 2273.04263281393, 51580.0021836235, 5384.44900843679,
+      7331.90860307702, 3632.23859279409, 10673.2863055088, 11397.922433747,
+      5313.99827374697, 11251.9887690324, 4694.53502800999};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[26] * sc[35];
   Kc =
@@ -39047,8 +41628,24 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[10] * sc[43];
-  k_f = 1.38 * exp(0.68 * logT - (5439.77215734902) * invT);
-  dlnkfdT = 0.68 * invT + (5439.77215734902) * invT2;
+  {
+    const amrex::Real logp[8] = {
+      6.92091826550842, 9.22350335850246, 10.3740753861013, 11.5260884514965,
+      12.6766604790953, 13.8286735444906, 14.9792455720894, 16.1312586374846};
+    const int off[9] = {0, 2, 4, 6, 8, 10, 12, 14, 16};
+    const amrex::Real a[16] = {1.15e-13,  201,      1.1e-13,    201,
+                               1.75e+136, 0.155,    3.96e+78,   1.38,
+                               50200000,  9.29e-09, 8.56e+22,   0.0186,
+                               1.28e+21,  0.000289, 1710000000, 3.9e-13};
+    const amrex::Real b[16] = {4.31, 0, 4.32,  0,    -35.04, 0.95, -19.8, 0.68,
+                               -1.6, 3, -6.15, 1.26, -5.42,  1.79, -1.8,  4.21};
+    const amrex::Real ea[16] = {
+      2321.85492756331, 5932.95829995045, 2325.8806838313,  5927.92610461546,
+      94957.5259712171, 5132.83924168741, 60285.7001131521, 5439.80315712166,
+      7538.22861181151, 3854.15840706705, 12092.3653899753, 5651.15536119114,
+      12771.7117601987, 5656.18755652613, 10250.5818973699, 3680.54766800997};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[25] * sc[28];
   Kc =
@@ -39099,8 +41696,16 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[48];
-  k_f = 1.867e+45 * exp(-9.43 * logT - (44995.118172929) * invT);
-  dlnkfdT = -9.43 * invT + (44995.118172929) * invT2;
+  {
+    const amrex::Real logp[4] = {
+      8.53035617794252, 9.22350335850246, 11.5260884514965, 13.8286735444906};
+    const int off[5] = {0, 1, 2, 3, 4};
+    const amrex::Real a[4] = {5.124e+45, 1.438e+45, 1.867e+45, 1.639e+45};
+    const amrex::Real b[4] = {-9.85, -9.65, -9.43, -9.1};
+    const amrex::Real ea[4] = {
+      44795.5964329931, 44245.577482879, 44995.3745877921, 46695.250171951};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[26] * sc[27];
   Kc = refC * (kc_fast ? (ge[27] * inv_ge[48] * ge[26])
@@ -39139,8 +41744,16 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[48];
-  k_f = 8.54399999999994e+44 * exp(-9.77 * logT - (45744.911004978) * invT);
-  dlnkfdT = -9.77 * invT + (45744.911004978) * invT2;
+  {
+    const amrex::Real logp[4] = {
+      8.53035617794252, 9.22350335850246, 11.5260884514965, 13.8286735444906};
+    const int off[5] = {0, 1, 2, 3, 4};
+    const amrex::Real a[4] = {3.979e+44, 7.38e+44, 8.544e+44, 2.219e+45};
+    const amrex::Real b[4] = {-10.07, -10.05, -9.77, -9.55};
+    const amrex::Real ea[4] = {
+      43995.4773747301, 44495.6775910279, 45745.1716927053, 47744.9661188294};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[1] * sc[42];
   Kc = refC * (kc_fast ? (ge[1] * ge[42] * inv_ge[48])
@@ -39179,8 +41792,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[2] * sc[48];
-  k_f = 0.105 * exp(2.5 * logT - (4046.36520973575) * invT);
-  dlnkfdT = 2.5 * invT + (4046.36520973575) * invT2;
+  k_f = 0.105 * exp(2.5 * logT - (4046.38826886358) * invT);
+  dlnkfdT = 2.5 * invT + (4046.38826886358) * invT2;
   // reverse
   phi_r = sc[1] * sc[41];
   Kc =
@@ -39231,8 +41844,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[4] * sc[48];
-  k_f = 85000000 * exp(-(2673.59014542048) * invT);
-  dlnkfdT = (2673.59014542048) * invT2;
+  k_f = 85000000 * exp(-(2673.60538147894) * invT);
+  dlnkfdT = (2673.60538147894) * invT2;
   // reverse
   phi_r = sc[5] * sc[41];
   Kc =
@@ -39283,8 +41896,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[10] * sc[48];
-  k_f = 11000000 * exp(-(11698.7810466281) * invT);
-  dlnkfdT = (11698.7810466281) * invT2;
+  k_f = 11000000 * exp(-(11698.8477147793) * invT);
+  dlnkfdT = (11698.8477147793) * invT2;
   // reverse
   phi_r = sc[9] * sc[41];
   Kc =
@@ -39335,8 +41948,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[28] * sc[48];
-  k_f = 1.437e-06 * exp(3.7 * logT - (4456.9900090324) * invT);
-  dlnkfdT = 3.7 * invT + (4456.9900090324) * invT2;
+  k_f = 1.437e-06 * exp(3.7 * logT - (4457.01540819857) * invT);
+  dlnkfdT = 3.7 * invT + (4457.01540819857) * invT2;
   // reverse
   phi_r = sc[27] * sc[41];
   Kc =
@@ -39387,8 +42000,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[29] * sc[48];
-  k_f = 8.23e-09 * exp(4.2759 * logT - (8462.59466883797) * invT);
-  dlnkfdT = 4.2759 * invT + (8462.59466883797) * invT2;
+  k_f = 8.23e-09 * exp(4.2759 * logT - (8462.64289484874) * invT);
+  dlnkfdT = 4.2759 * invT + (8462.64289484874) * invT2;
   // reverse
   phi_r = sc[30] * sc[41];
   Kc =
@@ -39439,8 +42052,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[29] * sc[48];
-  k_f = 7.08e-15 * exp(5.6571 * logT - (5887.13177324942) * invT);
-  dlnkfdT = 5.6571 * invT + (5887.13177324942) * invT2;
+  k_f = 7.08e-15 * exp(5.6571 * logT - (5887.16532240206) * invT);
+  dlnkfdT = 5.6571 * invT + (5887.16532240206) * invT2;
   // reverse
   phi_r = sc[30] * sc[41];
   Kc =
@@ -39563,8 +42176,19 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[41];
-  k_f = 1.32e+34 * exp(-6.57 * logT - (24886.0769907066) * invT);
-  dlnkfdT = -6.57 * invT + (24886.0769907066) * invT2;
+  {
+    const amrex::Real logp[6] = {6.92091826550842, 7.83720899738257,
+                                 9.22350335850246, 11.5260884514965,
+                                 13.8286735444906, 16.1312586374846};
+    const int off[7] = {0, 1, 2, 3, 4, 5, 6};
+    const amrex::Real a[6] = {2.39e+25, 2.48e+27, 2.37e+30,
+                              1.32e+34, 3.46e+36, 1.18e+36};
+    const amrex::Real b[6] = {-4.8, -5.23, -5.86, -6.57, -6.92, -6.48};
+    const amrex::Real ea[6] = {21851.8050226504, 22294.6382121293,
+                               23205.4655677621, 24886.218809648,
+                               26660.0676652311, 27763.1248826604};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[2] * sc[42];
   Kc = refC * (kc_fast ? (inv_ge[41] * ge[42] * ge[2])
@@ -39603,8 +42227,19 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[41];
-  k_f = 6.51000000000001e+34 * exp(-6.87 * logT - (23747.2976759905) * invT);
-  dlnkfdT = -6.87 * invT + (23747.2976759905) * invT2;
+  {
+    const amrex::Real logp[6] = {6.92091826550842, 7.83720899738257,
+                                 9.22350335850246, 11.5260884514965,
+                                 13.8286735444906, 16.1312586374846};
+    const int off[7] = {0, 1, 2, 3, 4, 5, 6};
+    const amrex::Real a[6] = {1.16e+30, 1.54e+31, 6.37e+32,
+                              6.51e+34, 2.15e+35, 2.23e+33};
+    const amrex::Real b[6] = {-6.07, -6.27, -6.57, -6.87, -6.67, -5.97};
+    const amrex::Real ea[6] = {20799.069758571,  21375.7593439606,
+                               22283.5673823923, 23747.4330053403,
+                               24933.5214457968, 25386.4190259457};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[26] * sc[28];
   Kc = refC * (kc_fast ? (inv_ge[41] * ge[26] * ge[28])
@@ -39643,8 +42278,19 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[2] * sc[41];
-  k_f = 1.9282e+16 * exp(-2.3 * logT - (3871.09484503597) * invT);
-  dlnkfdT = -2.3 * invT + (3871.09484503597) * invT2;
+  {
+    const amrex::Real logp[6] = {4.61833317251437, 6.92091826550842,
+                                 9.22350335850246, 11.5260884514965,
+                                 13.8286735444906, 16.1312586374846};
+    const int off[7] = {0, 1, 2, 3, 4, 5, 6};
+    const amrex::Real a[6] = {148650000000, 193310000000, 2535800000000,
+                              1.9282e+16,   2.7876e+19,   746730000000000};
+    const amrex::Real b[6] = {-0.903, -0.935, -1.243, -2.3, -3.1, -1.693};
+    const amrex::Real ea[6] = {1521.48425953352, 1569.94430060945,
+                               2043.97710116529, 3871.11690534596,
+                               6267.29735800703, 6757.88608121498};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[28] * sc[32];
   Kc =
@@ -39851,8 +42497,16 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[6] * sc[41];
-  k_f = 0.251 * exp(2.33 * logT - (11976.5566461523) * invT);
-  dlnkfdT = 2.33 * invT + (11976.5566461523) * invT2;
+  {
+    const amrex::Real logp[4] = {
+      6.92091826550842, 9.22350335850246, 11.5260884514965, 13.8286735444906};
+    const int off[5] = {0, 1, 2, 3, 4};
+    const amrex::Real a[4] = {0.188, 0.188, 0.251, 70.5};
+    const amrex::Real b[4] = {2.37, 2.37, 2.33, 1.63};
+    const amrex::Real ea[4] = {
+      11941.3995299257, 13773.1186318612, 11976.6248972706, 12726.4220021838};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[10] * sc[42];
   Kc =
@@ -39903,8 +42557,17 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[6] * sc[41];
-  k_f = 16500000000000.1 * exp(-2.22 * logT - (5203.2603244208) * invT);
-  dlnkfdT = -2.22 * invT + (5203.2603244208) * invT2;
+  {
+    const amrex::Real logp[4] = {
+      6.92091826550842, 9.22350335850246, 11.5260884514965, 13.8286735444906};
+    const int off[5] = {0, 1, 2, 3, 4};
+    const amrex::Real a[4] = {
+      268000000000, 152000000000000, 16500000000000, 89530000};
+    const amrex::Real b[4] = {-1.84, -2.58, -2.22, -0.6};
+    const amrex::Real ea[4] = {
+      3286.02355374694, 4518.91141081892, 5203.28997637724, 5092.58167900751};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // rate of progress
   q = k_f * phi_f;
   dqdT = dlnkfdT * k_f * phi_f;
@@ -39939,8 +42602,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[2] * sc[42];
-  k_f = 1401000000 * exp(-0.171 * logT - (4419.85261909601) * invT);
-  dlnkfdT = -0.171 * invT + (4419.85261909601) * invT2;
+  k_f = 1401000000 * exp(-0.171 * logT - (4419.87780662636) * invT);
+  dlnkfdT = -0.171 * invT + (4419.87780662636) * invT2;
   // reverse
   phi_r = sc[1] * sc[49];
   Kc =
@@ -39991,8 +42654,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[4] * sc[42];
-  k_f = 0.0393 * exp(2.45 * logT - (2276.55219610055) * invT);
-  dlnkfdT = 2.45 * invT + (2276.55219610055) * invT2;
+  k_f = 0.0393 * exp(2.45 * logT - (2276.56516954842) * invT);
+  dlnkfdT = 2.45 * invT + (2276.56516954842) * invT2;
   // rate of progress
   q = k_f * phi_f;
   dqdT = dlnkfdT * k_f * phi_f;
@@ -40023,8 +42686,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[4] * sc[42];
-  k_f = 0.00026 * exp(2.7 * logT - (643.614115564236) * invT);
-  dlnkfdT = 2.7 * invT + (643.614115564236) * invT2;
+  k_f = 0.00026 * exp(2.7 * logT - (643.617783344921) * invT);
+  dlnkfdT = 2.7 * invT + (643.617783344921) * invT2;
   // rate of progress
   q = k_f * phi_f;
   dqdT = dlnkfdT * k_f * phi_f;
@@ -40055,8 +42718,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[4] * sc[42];
-  k_f = 35 * exp(1.41 * logT - (-628.517615590095) * invT);
-  dlnkfdT = 1.41 * invT + (-628.517615590095) * invT2;
+  k_f = 35 * exp(1.41 * logT - (-628.521197339959) * invT);
+  dlnkfdT = 1.41 * invT + (-628.521197339959) * invT2;
   // reverse
   phi_r = sc[26] * sc[44];
   Kc =
@@ -40107,8 +42770,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[4] * sc[42];
-  k_f = 4.09 * exp(1.76 * logT - (1050.71639820025) * invT);
-  dlnkfdT = 1.76 * invT + (1050.71639820025) * invT2;
+  k_f = 4.09 * exp(1.76 * logT - (1050.72238594542) * invT);
+  dlnkfdT = 1.76 * invT + (1050.72238594542) * invT2;
   // reverse
   phi_r = sc[26] * sc[44];
   Kc =
@@ -40159,8 +42822,25 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[4] * sc[42];
-  k_f = 306 * exp(0.91 * logT - (188.605606343609) * invT);
-  dlnkfdT = 0.91 * invT + (188.605606343609) * invT2;
+  {
+    const amrex::Real logp[8] = {
+      2.31574807952033, 4.61833317251437, 6.92091826550842, 11.5260884514965,
+      13.8286735444906, 14.5218207250505, 15.4381114569247, 16.1312586374846};
+    const int off[9] = {0, 2, 4, 6, 8, 10, 12, 14, 16};
+    const amrex::Real a[16] = {1170000,  3.61e-21, 1170000,  2.81e-13,
+                               1540000,  1.34e-14, 2.7e+19,  306,
+                               4.64e+17, 0.392,    4.58e+16, 0.0422,
+                               1.7e+16,  0.00099,  9.59e+15, 2.67e-05};
+    const amrex::Real b[16] = {-0.11, -15.54, -0.11, -0.8, -0.15, -0.62,
+                               -3.95, 0.91,   -3.26, 1.68, -2.93, 1.93,
+                               -2.76, 2.38,   -2.66, 2.83};
+    const amrex::Real ea[16] = {
+      18.4681568794047, -45581.6253443182, 18.3171910193551, -13375.5752003972,
+      67.1294857687353, -14029.7605939456, 5026.15670058567, 188.606681155337,
+      6491.53198213408, 217.189550658067,  6848.8178509182,  175.37200742432,
+      7674.09788585618, 98.8323163791576,  8388.66962342443, 1.5096586004963};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // rate of progress
   q = k_f * phi_f;
   dqdT = dlnkfdT * k_f * phi_f;
@@ -40191,8 +42871,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[2] * sc[42];
-  k_f = 780 * exp(1.45 * logT - (1398.94233093712) * invT);
-  dlnkfdT = 1.45 * invT + (1398.94233093712) * invT2;
+  k_f = 780 * exp(1.45 * logT - (1398.95030312657) * invT);
+  dlnkfdT = 1.45 * invT + (1398.95030312657) * invT2;
   // reverse
   phi_r = sc[26] * sc[28];
   Kc =
@@ -40243,8 +42923,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[6] * sc[42];
-  k_f = 100000000 * exp(-(18619.0166347746) * invT);
-  dlnkfdT = (18619.0166347746) * invT2;
+  k_f = 100000000 * exp(-(18619.1227394543) * invT);
+  dlnkfdT = (18619.1227394543) * invT2;
   // rate of progress
   q = k_f * phi_f;
   dqdT = dlnkfdT * k_f * phi_f;
@@ -40275,8 +42955,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[6] * sc[42];
-  k_f = 300000000 * exp(-(20128.6666321888) * invT);
-  dlnkfdT = (20128.6666321888) * invT2;
+  k_f = 300000000 * exp(-(20128.7813399506) * invT);
+  dlnkfdT = (20128.7813399506) * invT2;
   // rate of progress
   q = k_f * phi_f;
   dqdT = dlnkfdT * k_f * phi_f;
@@ -40311,8 +42991,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[6] * sc[42];
-  k_f = 13.6 * exp(2 * logT - (27438.5932063345) * invT);
-  dlnkfdT = 2 * invT + (27438.5932063345) * invT2;
+  k_f = 13.6 * exp(2 * logT - (27438.7495713671) * invT);
+  dlnkfdT = 2 * invT + (27438.7495713671) * invT2;
   // rate of progress
   q = k_f * phi_f;
   dqdT = dlnkfdT * k_f * phi_f;
@@ -40343,8 +43023,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[42];
-  k_f = 1800000 * exp(-(679.342498836372) * invT);
-  dlnkfdT = (679.342498836372) * invT2;
+  k_f = 1800000 * exp(-(679.346370223334) * invT);
+  dlnkfdT = (679.346370223334) * invT2;
   // reverse
   phi_r = sc[25] * sc[31];
   Kc =
@@ -40395,8 +43075,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[28] * sc[42];
-  k_f = 0.04769 * exp(2.312 * logT - (4764.45539183909) * invT);
-  dlnkfdT = 2.312 * invT + (4764.45539183909) * invT2;
+  k_f = 0.04769 * exp(2.312 * logT - (4764.48254316631) * invT);
+  dlnkfdT = 2.312 * invT + (4764.48254316631) * invT2;
   // reverse
   phi_r = sc[26] * sc[38];
   Kc =
@@ -40447,8 +43127,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[6] * sc[49];
-  k_f = 286500 * exp(-0.02 * logT - (513.280999120814) * invT);
-  dlnkfdT = -0.02 * invT + (513.280999120814) * invT2;
+  k_f = 286500 * exp(-0.02 * logT - (513.283924168741) * invT);
+  dlnkfdT = -0.02 * invT + (513.283924168741) * invT2;
   // rate of progress
   q = k_f * phi_f;
   dqdT = dlnkfdT * k_f * phi_f;
@@ -40479,8 +43159,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[6] * sc[49];
-  k_f = 7170000 * exp(-0.142 * logT - (578.699165675428) * invT);
-  dlnkfdT = -0.142 * invT + (578.699165675428) * invT2;
+  k_f = 7170000 * exp(-0.142 * logT - (578.702463523581) * invT);
+  dlnkfdT = -0.142 * invT + (578.702463523581) * invT2;
   // rate of progress
   q = k_f * phi_f;
   dqdT = dlnkfdT * k_f * phi_f;
@@ -40515,8 +43195,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[6] * sc[49];
-  k_f = 0.000327 * exp(2.692 * logT - (1781.89021361451) * invT);
-  dlnkfdT = 2.692 * invT + (1781.89021361451) * invT2;
+  k_f = 0.000327 * exp(2.692 * logT - (1781.90036811913) * invT);
+  dlnkfdT = 2.692 * invT + (1781.90036811913) * invT2;
   // rate of progress
   q = k_f * phi_f;
   dqdT = dlnkfdT * k_f * phi_f;
@@ -40551,8 +43231,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[4] * sc[49];
-  k_f = 1.265 * exp(1.99 * logT - (5676.28399027724) * invT);
-  dlnkfdT = 1.99 * invT + (5676.28399027724) * invT2;
+  k_f = 1.265 * exp(1.99 * logT - (5676.31633786608) * invT);
+  dlnkfdT = 1.99 * invT + (5676.31633786608) * invT2;
   // reverse
   phi_r = sc[3] * sc[42];
   Kc =
@@ -40603,8 +43283,14 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[4] * sc[49];
-  k_f = 1.187e+15 * exp(-2.459 * logT - (1271.93044448801) * invT);
-  dlnkfdT = -2.459 * invT + (1271.93044448801) * invT2;
+  {
+    const amrex::Real logp[2] = {11.5260884514965, 16.1312586374846};
+    const int off[3] = {0, 1, 2};
+    const amrex::Real a[2] = {1.187e+15, 110};
+    const amrex::Real b[2] = {-2.459, 0.11};
+    const amrex::Real ea[2] = {1271.93769287148, 26.1674157419358};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[26] * sc[33];
   Kc =
@@ -40655,8 +43341,18 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[4] * sc[49];
-  k_f = 263.8 * exp(1.41 * logT - (427.230949268207) * invT);
-  dlnkfdT = 1.41 * invT + (427.230949268207) * invT2;
+  {
+    const amrex::Real logp[5] = {
+      6.92091826550842, 9.22350335850246, 11.5260884514965, 13.8286735444906,
+      16.1312586374846};
+    const int off[6] = {0, 1, 2, 3, 4, 5};
+    const amrex::Real a[5] = {263.2, 263.2, 263.8, 296.3, 819};
+    const amrex::Real b[5] = {1.41, 1.41, 1.41, 1.4, 1.28};
+    const amrex::Real ea[5] = {
+      425.220505806457, 425.220505806457, 427.233383940452, 461.452312218368,
+      770.42910578661};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // rate of progress
   q = k_f * phi_f;
   dqdT = dlnkfdT * k_f * phi_f;
@@ -40687,8 +43383,18 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[4] * sc[49];
-  k_f = 208200000000001 * exp(-2.415 * logT - (1057.25821485572) * invT);
-  dlnkfdT = -2.415 * invT + (1057.25821485572) * invT2;
+  {
+    const amrex::Real logp[4] = {
+      6.92091826550842, 9.22350335850246, 11.5260884514965, 13.8286735444906};
+    const int off[5] = {0, 1, 3, 5, 6};
+    const amrex::Real a[6] = {10180000000000, 7912000000000,   657200000,
+                              1.47e+21,       208200000000000, 2.126e+18};
+    const amrex::Real b[6] = {-2.08, -2.018, -1.035, -4.654, -2.415, -3.6};
+    const amrex::Real ea[6] = {22.1416594739457, 10.2656784833748,
+                               1629.57581532905, 1095.10634880001,
+                               1057.26423988091, 1004.97973035039};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[25] * sc[31];
   Kc =
@@ -40823,8 +43529,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[2] * sc[49];
-  k_f = 0.0105 * exp(2.77 * logT - (736.205982072305) * invT);
-  dlnkfdT = 2.77 * invT + (736.205982072305) * invT2;
+  k_f = 0.0105 * exp(2.77 * logT - (736.210177508694) * invT);
+  dlnkfdT = 2.77 * invT + (736.210177508694) * invT2;
   // reverse
   phi_r = sc[26] * sc[31];
   Kc =
@@ -40898,8 +43604,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[2] * sc[48];
-  k_f = 46.1 * exp(1.71 * logT - (3567.80616055546) * invT);
-  dlnkfdT = 1.71 * invT + (3567.80616055546) * invT2;
+  k_f = 46.1 * exp(1.71 * logT - (3567.82649250625) * invT);
+  dlnkfdT = 1.71 * invT + (3567.82649250625) * invT2;
   // reverse
   phi_r = sc[47];
   Kc = refCinv * (kc_fast ? (ge[47] * inv_ge[48] * inv_ge[2])
@@ -40938,8 +43644,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[6] * sc[47];
-  k_f = 42800 * exp(-(552.028682387778) * invT);
-  dlnkfdT = (552.028682387778) * invT2;
+  k_f = 42800 * exp(-(552.031828248146) * invT);
+  dlnkfdT = (552.031828248146) * invT2;
   // reverse
   phi_r = sc[10] * sc[48];
   Kc =
@@ -41082,8 +43788,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[50] * sc[55];
-  k_f = 8.44e-09 * exp(4.2 * logT - (4390.06219248037) * invT);
-  dlnkfdT = 4.2 * invT + (4390.06219248037) * invT2;
+  k_f = 8.44e-09 * exp(4.2 * logT - (4390.08721024323) * invT);
+  dlnkfdT = 4.2 * invT + (4390.08721024323) * invT2;
   // reverse
   phi_r = sc[50] * sc[51];
   Kc =
@@ -41118,8 +43824,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[6] * sc[50];
-  k_f = 39700000 * exp(-(25613.7282894602) * invT);
-  dlnkfdT = (25613.7282894602) * invT2;
+  k_f = 39700000 * exp(-(25613.8742550872) * invT);
+  dlnkfdT = (25613.8742550872) * invT2;
   // reverse
   phi_r = sc[10] * sc[51];
   Kc =
@@ -41170,8 +43876,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[2] * sc[50];
-  k_f = 7.7 * exp(2.25 * logT - (3737.89339359746) * invT);
-  dlnkfdT = 2.25 * invT + (3737.89339359746) * invT2;
+  k_f = 7.7 * exp(2.25 * logT - (3737.91469482883) * invT);
+  dlnkfdT = 2.25 * invT + (3737.91469482883) * invT2;
   // reverse
   phi_r = sc[1] * sc[51];
   Kc =
@@ -41222,8 +43928,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[2] * sc[50];
-  k_f = 6.1 * exp(2.22 * logT - (2495.95466239141) * invT);
-  dlnkfdT = 2.22 * invT + (2495.95466239141) * invT2;
+  k_f = 6.1 * exp(2.22 * logT - (2495.96888615388) * invT);
+  dlnkfdT = 2.22 * invT + (2495.96888615388) * invT2;
   // reverse
   phi_r = sc[1] * sc[55];
   Kc =
@@ -41274,8 +43980,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[50];
-  k_f = 3.71 * exp(2.4 * logT - (2770.20774525498) * invT);
-  dlnkfdT = 2.4 * invT + (2770.20774525498) * invT2;
+  k_f = 3.71 * exp(2.4 * logT - (2770.22353191071) * invT);
+  dlnkfdT = 2.4 * invT + (2770.22353191071) * invT2;
   // reverse
   phi_r = sc[4] * sc[51];
   Kc =
@@ -41326,8 +44032,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[4] * sc[50];
-  k_f = 6.86508 * exp(2 * logT - (340.833176699529) * invT);
-  dlnkfdT = 2 * invT + (340.833176699529) * invT2;
+  k_f = 6.86508 * exp(2 * logT - (340.835119014515) * invT);
+  dlnkfdT = 2 * invT + (340.835119014515) * invT2;
   // reverse
   phi_r = sc[5] * sc[51];
   Kc =
@@ -41378,8 +44084,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[4] * sc[50];
-  k_f = 5.3 * exp(1.93 * logT - (-121.275216458937) * invT);
-  dlnkfdT = 1.93 * invT + (-121.275216458937) * invT2;
+  k_f = 5.3 * exp(1.93 * logT - (-121.275907573203) * invT);
+  dlnkfdT = 1.93 * invT + (-121.275907573203) * invT2;
   // reverse
   phi_r = sc[5] * sc[55];
   Kc =
@@ -41430,8 +44136,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[10] * sc[50];
-  k_f = 2.704e-07 * exp(4.125 * logT - (7636.81612025243) * invT);
-  dlnkfdT = 4.125 * invT + (7636.81612025243) * invT2;
+  k_f = 2.704e-07 * exp(4.125 * logT - (7636.85964037727) * invT);
+  dlnkfdT = 4.125 * invT + (7636.85964037727) * invT2;
   // reverse
   phi_r = sc[9] * sc[51];
   Kc =
@@ -41482,8 +44188,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[10] * sc[50];
-  k_f = 6.324e-06 * exp(3.67 * logT - (6751.15478843612) * invT);
-  dlnkfdT = 3.67 * invT + (6751.15478843612) * invT2;
+  k_f = 6.324e-06 * exp(3.67 * logT - (6751.19326141944) * invT);
+  dlnkfdT = 3.67 * invT + (6751.19326141944) * invT2;
   // reverse
   phi_r = sc[9] * sc[55];
   Kc =
@@ -41534,8 +44240,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[28] * sc[50];
-  k_f = 1.51e-06 * exp(3.46 * logT - (2757.62732860986) * invT);
-  dlnkfdT = 3.46 * invT + (2757.62732860986) * invT2;
+  k_f = 1.51e-06 * exp(3.46 * logT - (2757.64304357324) * invT);
+  dlnkfdT = 3.46 * invT + (2757.64304357324) * invT2;
   // reverse
   phi_r = sc[27] * sc[55];
   Kc =
@@ -41586,8 +44292,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[28] * sc[50];
-  k_f = 3.45e-05 * exp(3.44 * logT - (5233.45332436908) * invT);
-  dlnkfdT = 3.44 * invT + (5233.45332436908) * invT2;
+  k_f = 3.45e-05 * exp(3.44 * logT - (5233.48314838716) * invT);
+  dlnkfdT = 3.44 * invT + (5233.48314838716) * invT2;
   // reverse
   phi_r = sc[27] * sc[51];
   Kc =
@@ -41638,8 +44344,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[40] * sc[50];
-  k_f = 0.00084 * exp(3.05 * logT - (3019.29999482832) * invT);
-  dlnkfdT = 3.05 * invT + (3019.29999482832) * invT2;
+  k_f = 0.00084 * exp(3.05 * logT - (3019.31720099259) * invT);
+  dlnkfdT = 3.05 * invT + (3019.31720099259) * invT2;
   // reverse
   phi_r = sc[34] * sc[51];
   Kc =
@@ -41690,8 +44396,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[38] * sc[50];
-  k_f = 3.132e-07 * exp(3.76 * logT - (4823.73431507088) * invT);
-  dlnkfdT = 3.76 * invT + (4823.73431507088) * invT2;
+  k_f = 3.132e-07 * exp(3.76 * logT - (4823.76180421247) * invT);
+  dlnkfdT = 3.76 * invT + (4823.76180421247) * invT2;
   // reverse
   phi_r = sc[39] * sc[51];
   Kc =
@@ -41742,8 +44448,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[29] * sc[50];
-  k_f = 6.71e-06 * exp(3.72 * logT - (8504.36165209976) * invT);
-  dlnkfdT = 3.72 * invT + (8504.36165209976) * invT2;
+  k_f = 6.71e-06 * exp(3.72 * logT - (8504.41011612914) * invT);
+  dlnkfdT = 3.72 * invT + (8504.41011612914) * invT2;
   // reverse
   phi_r = sc[30] * sc[51];
   Kc =
@@ -41794,8 +44500,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[45] * sc[50];
-  k_f = 7.14e-06 * exp(3.65 * logT - (8605.00498526071) * invT);
-  dlnkfdT = 3.65 * invT + (8605.00498526071) * invT2;
+  k_f = 7.14e-06 * exp(3.65 * logT - (8605.0540228289) * invT);
+  dlnkfdT = 3.65 * invT + (8605.0540228289) * invT2;
   // reverse
   phi_r = sc[46] * sc[51];
   Kc =
@@ -41846,8 +44552,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[6] * sc[50];
-  k_f = 39700000 * exp(-(24003.4349588851) * invT);
-  dlnkfdT = (24003.4349588851) * invT2;
+  k_f = 39700000 * exp(-(24003.5717478911) * invT);
+  dlnkfdT = (24003.5717478911) * invT2;
   // reverse
   phi_r = sc[10] * sc[55];
   Kc =
@@ -41898,8 +44604,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[50];
-  k_f = 0.549 * exp(2.5 * logT - (1580.10033062682) * invT);
-  dlnkfdT = 2.5 * invT + (1580.10033062682) * invT2;
+  k_f = 0.549 * exp(2.5 * logT - (1580.10933518612) * invT);
+  dlnkfdT = 2.5 * invT + (1580.10933518612) * invT2;
   // reverse
   phi_r = sc[4] * sc[55];
   Kc =
@@ -41950,8 +44656,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[40] * sc[50];
-  k_f = 0.00102 * exp(2.92 * logT - (2113.50999637982) * invT);
-  dlnkfdT = 2.92 * invT + (2113.50999637982) * invT2;
+  k_f = 0.00102 * exp(2.92 * logT - (2113.52204069482) * invT);
+  dlnkfdT = 2.92 * invT + (2113.52204069482) * invT2;
   // reverse
   phi_r = sc[34] * sc[55];
   Kc =
@@ -42002,8 +44708,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[38] * sc[50];
-  k_f = 1.566e-07 * exp(3.71 * logT - (3298.78653101626) * invT);
-  dlnkfdT = 3.71 * invT + (3298.78653101626) * invT2;
+  k_f = 1.566e-07 * exp(3.71 * logT - (3298.80532989781) * invT);
+  dlnkfdT = 3.71 * invT + (3298.80532989781) * invT2;
   // reverse
   phi_r = sc[39] * sc[55];
   Kc =
@@ -42054,8 +44760,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[29] * sc[50];
-  k_f = 4.02e-05 * exp(3.41 * logT - (7095.35498784655) * invT);
-  dlnkfdT = 3.41 * invT + (7095.35498784655) * invT2;
+  k_f = 4.02e-05 * exp(3.41 * logT - (7095.3954223326) * invT);
+  dlnkfdT = 3.41 * invT + (7095.3954223326) * invT2;
   // reverse
   phi_r = sc[30] * sc[55];
   Kc =
@@ -42314,8 +45020,19 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[6] * sc[51];
-  k_f = 11800000000000 * exp(-2.35 * logT - (3673.24514854153) * invT);
-  dlnkfdT = -2.35 * invT + (3673.24514854153) * invT2;
+  {
+    const amrex::Real logp[5] = {
+      6.92091826550842, 9.22350335850246, 11.5260884514965, 13.8286735444906,
+      16.1312586374846};
+    const int off[6] = {0, 1, 2, 3, 4, 5};
+    const amrex::Real a[5] = {
+      50500, 7470000000, 11800000000000, 2.63e-06, 0.000737};
+    const amrex::Real b[5] = {0.0206, -1.45, -2.35, 3.46, 2.71};
+    const amrex::Real ea[5] = {
+      252.568399960698, 2069.69161932707, 3673.26608136025, 1248.57320993113,
+      2765.93106928996};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[10] * sc[56];
   Kc =
@@ -42366,8 +45083,19 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[6] * sc[55];
-  k_f = 4049999999999.99 * exp(-2.07 * logT - (2501.72655754819) * invT);
-  dlnkfdT = -2.07 * invT + (2501.72655754819) * invT2;
+  {
+    const amrex::Real logp[5] = {
+      6.92091826550842, 9.22350335850246, 11.5260884514965, 13.8286735444906,
+      16.1312586374846};
+    const int off[6] = {0, 1, 2, 3, 4, 5};
+    const amrex::Real a[5] = {
+      5910, 160000000, 4050000000000, 491000000000, 98.4};
+    const amrex::Real b[5] = {0.428, -0.845, -2.07, -1.66, 1.34};
+    const amrex::Real ea[5] = {
+      -723.91652430532, 716.468875209538, 2501.74081420311, 3504.44096006674,
+      2706.87825703388};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[10] * sc[56];
   Kc =
@@ -42418,8 +45146,22 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[6] * sc[51];
-  k_f = 207000000 * exp(-0.4 * logT - (7627.80854193452) * invT);
-  dlnkfdT = -0.4 * invT + (7627.80854193452) * invT2;
+  {
+    const amrex::Real logp[5] = {
+      6.92091826550842, 9.22350335850246, 11.5260884514965, 13.8286735444906,
+      16.1312586374846};
+    const int off[6] = {0, 2, 4, 6, 8, 10};
+    const amrex::Real a[10] = {3.09e+140, 619,       1.26e+41, 112000000,
+                               1.3e+17,   207000000, 3.94e-24, 1.02e+15,
+                               6.58e-21,  1050000000};
+    const amrex::Real b[10] = {-45.9, 0.878, -12.4, -0.531, -4.03,
+                               -0.4,  8.88,  -2.26, 7.8,    -0.486};
+    const amrex::Real ea[10] = {
+      15741.8140908151, 5629.31563343729, 4127.97525182973, 6993.4934667991,
+      2560.71814352916, 7627.85201072764, -3119.8101418323, 9336.7352245361,
+      -1726.5512516296, 7989.46556749986};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[57];
   Kc = refCinv * (kc_fast ? (inv_ge[6] * ge[57] * inv_ge[51])
@@ -42458,8 +45200,19 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[6] * sc[51];
-  k_f = 20900100 * exp(-0.499 * logT - (-472.230093174462) * invT);
-  dlnkfdT = -0.499 * invT + (-472.230093174462) * invT2;
+  {
+    const amrex::Real logp[5] = {
+      6.92091826550842, 9.22350335850246, 11.5260884514965, 13.8286735444906,
+      16.1312586374846};
+    const int off[6] = {0, 1, 2, 3, 4, 5};
+    const amrex::Real a[5] = {
+      920, 145001000, 20900100, 115001000000000, 20700100000};
+    const amrex::Real b[5] = {0.405, -0.984, -0.499, -2.42, -1.3};
+    const amrex::Real ea[5] = {
+      -2213.48660102435, -860.907977909688, -472.232784284512, 1233.52191368418,
+      404.296134384045};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[54];
   Kc = refCinv * (kc_fast ? (inv_ge[6] * ge[54] * inv_ge[51])
@@ -42498,8 +45251,16 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[54];
-  k_f = 1500 * exp(2.32 * logT - (9963.68998293345) * invT);
-  dlnkfdT = 2.32 * invT + (9963.68998293345) * invT2;
+  {
+    const amrex::Real logp[3] = {
+      11.5260884514965, 13.8286735444906, 16.1312586374846};
+    const int off[4] = {0, 1, 2, 3};
+    const amrex::Real a[3] = {1500, 14400, 7.87};
+    const amrex::Real b[3] = {2.32, 2.06, 3.12};
+    const amrex::Real ea[3] = {
+      9963.74676327556, 9913.42480992569, 9712.13699652618};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[57];
   Kc = (kc_fast ? (inv_ge[54] * ge[57]) : exp(g_RT[54] - g_RT[57]));
@@ -42528,8 +45289,18 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[57];
-  k_f = 1.96999999999999e+26 * exp(-5.97 * logT - (9431.6893238447) * invT);
-  dlnkfdT = -5.97 * invT + (9431.6893238447) * invT2;
+  {
+    const amrex::Real logp[5] = {
+      6.92091826550842, 9.22350335850246, 11.5260884514965, 13.8286735444906,
+      16.1312586374846};
+    const int off[6] = {0, 1, 2, 3, 4, 5};
+    const amrex::Real a[5] = {3.55e-90, 32100, 1.97e+26, 16000000000, 3.45e+17};
+    const amrex::Real b[5] = {27.5, -0.342, -5.97, -0.444, -2.82};
+    const amrex::Real ea[5] = {
+      -17641.3671858662, 2183.58529634385, 9431.74307246067, 8822.34421739366,
+      10859.0246353232};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[10] * sc[56];
   Kc = refC * (kc_fast ? (ge[10] * inv_ge[57] * ge[56])
@@ -42568,8 +45339,19 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[6] * sc[57];
-  k_f = 7.46999999999997e+30 * exp(-7.85 * logT - (3383.80498670397) * invT);
-  dlnkfdT = -7.85 * invT + (3383.80498670397) * invT2;
+  {
+    const amrex::Real logp[5] = {
+      6.92091826550842, 9.22350335850246, 11.5260884514965, 13.8286735444906,
+      16.1312586374846};
+    const int off[6] = {0, 1, 2, 3, 4, 5};
+    const amrex::Real a[5] = {
+      2.95e+36, 4.3e+36, 7.47e+30, 2.18e+21, 1460000000000};
+    const amrex::Real b[5] = {-10.2, -9.88, -7.85, -4.75, -1.85};
+    const amrex::Real ea[5] = {
+      2950.05406440182, 3787.66297791052, 3383.82427008243, 2026.04738918673,
+      506.158335574399};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[58];
   Kc = refCinv * (kc_fast ? (inv_ge[6] * ge[58] * inv_ge[57])
@@ -42608,8 +45390,18 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[6] * sc[57];
-  k_f = 3.70000000000001e+21 * exp(-5.03 * logT - (4355.05340904034) * invT);
-  dlnkfdT = -5.03 * invT + (4355.05340904034) * invT2;
+  {
+    const amrex::Real logp[5] = {
+      6.92091826550842, 9.22350335850246, 11.5260884514965, 13.8286735444906,
+      16.1312586374846};
+    const int off[6] = {0, 1, 2, 3, 4, 5};
+    const amrex::Real a[5] = {6.2e+24, 2.42e+26, 3.7e+21, 3580000000, 6.32e-06};
+    const amrex::Real b[5] = {-6.23, -6.58, -5.03, -1.36, 3.02};
+    const amrex::Real ea[5] = {
+      2637.65034581046, 4098.58219887807, 4355.07822729772, 3012.13625824957,
+      817.766967302839};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // rate of progress
   q = k_f * phi_f;
   dqdT = dlnkfdT * k_f * phi_f;
@@ -42640,8 +45432,16 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[58];
-  k_f = 1.5e+19 * exp(-2.88 * logT - (10466.9066487382) * invT);
-  dlnkfdT = -2.88 * invT + (10466.9066487382) * invT2;
+  {
+    const amrex::Real logp[3] = {
+      11.5260884514965, 13.8286735444906, 16.1312586374846};
+    const int off[4] = {0, 1, 2, 3};
+    const amrex::Real a[3] = {1.5e+19, 803000000000, 301000};
+    const amrex::Real b[3] = {-2.88, -0.538, 1.48};
+    const amrex::Real ea[3] = {
+      10466.9662967743, 9259.23941637729, 8152.15644268001};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[4] * sc[60];
   Kc = refC * (kc_fast ? (ge[4] * inv_ge[58] * ge[60])
@@ -42680,8 +45480,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[54];
-  k_f = 187200000 * exp(1.25 * logT - (14895.2133078197) * invT);
-  dlnkfdT = 1.25 * invT + (14895.2133078197) * invT2;
+  k_f = 187200000 * exp(1.25 * logT - (14895.2981915635) * invT);
+  dlnkfdT = 1.25 * invT + (14895.2981915635) * invT2;
   // reverse
   phi_r = sc[10] * sc[56];
   Kc = refC * (kc_fast ? (ge[10] * inv_ge[54] * ge[56])
@@ -42720,8 +45520,18 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[60];
-  k_f = 1.07000000000001e+54 * exp(-12.1 * logT - (28111.0919585159) * invT);
-  dlnkfdT = -12.1 * invT + (28111.0919585159) * invT2;
+  {
+    const amrex::Real logp[5] = {
+      6.92091826550842, 9.22350335850246, 11.5260884514965, 13.8286735444906,
+      16.1312586374846};
+    const int off[6] = {0, 1, 2, 3, 4, 5};
+    const amrex::Real a[5] = {3.41e+64, 1.97e+61, 1.07e+54, 5.29e+43, 4.06e+33};
+    const amrex::Real b[5] = {-15.9, -14.6, -12.1, -8.74, -5.54};
+    const amrex::Real ea[5] = {
+      28714.4110887865, 28840.2662941145, 28111.2521559349, 26604.4619067795,
+      25173.7584510892};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[4] * sc[59];
   Kc = refC * (kc_fast ? (ge[4] * ge[59] * inv_ge[60])
@@ -42760,8 +45570,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[59];
-  k_f = 49400000000 * exp(0.857 * logT - (2923.28625499278) * invT);
-  dlnkfdT = 0.857 * invT + (2923.28625499278) * invT2;
+  k_f = 49400000000 * exp(0.857 * logT - (2923.30291400103) * invT);
+  dlnkfdT = 0.857 * invT + (2923.30291400103) * invT2;
   // reverse
   phi_r = sc[33] * sc[41];
   Kc = refC * (kc_fast ? (ge[41] * inv_ge[59] * ge[33])
@@ -42800,8 +45610,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[4] * sc[60];
-  k_f = 0.639 * exp(2 * logT - (-1682.6709836178) * invT);
-  dlnkfdT = 2 * invT + (-1682.6709836178) * invT2;
+  k_f = 0.639 * exp(2 * logT - (-1682.68057269918) * invT);
+  dlnkfdT = 2 * invT + (-1682.68057269918) * invT2;
   // rate of progress
   q = k_f * phi_f;
   dqdT = dlnkfdT * k_f * phi_f;
@@ -42832,8 +45642,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[4] * sc[60];
-  k_f = 0.1598 * exp(2 * logT - (-1682.6709836178) * invT);
-  dlnkfdT = 2 * invT + (-1682.6709836178) * invT2;
+  k_f = 0.1598 * exp(2 * logT - (-1682.68057269918) * invT);
+  dlnkfdT = 2 * invT + (-1682.68057269918) * invT2;
   // rate of progress
   q = k_f * phi_f;
   dqdT = dlnkfdT * k_f * phi_f;
@@ -43072,8 +45882,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[34] * sc[55];
-  k_f = 26500 * exp(-(3320.22356097954) * invT);
-  dlnkfdT = (3320.22356097954) * invT2;
+  k_f = 26500 * exp(-(3320.24248202486) * invT);
+  dlnkfdT = (3320.24248202486) * invT2;
   // reverse
   phi_r = sc[38] * sc[56];
   Kc =
@@ -43164,8 +45974,22 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[56];
-  k_f = 6.69999999999996e+54 * exp(-11.8 * logT - (57286.1852352093) * invT);
-  dlnkfdT = -11.8 * invT + (57286.1852352093) * invT2;
+  {
+    const amrex::Real logp[5] = {
+      6.92091826550842, 9.22350335850246, 11.5260884514965, 13.8286735444906,
+      16.1312586374846};
+    const int off[6] = {0, 2, 4, 6, 8, 10};
+    const amrex::Real a[10] = {1.88e+78, 1.69e+59, 8.73e+76, 2e+60,
+                               5.8e+75,  6.7e+54,  8.12e+71, 1.06e+47,
+                               2.15e+64, 7.29e+38};
+    const amrex::Real b[10] = {-18.7, -13.6, -17.9, -13.7, -17.2,
+                               -11.8, -15.8, -9.27, -13.4, -6.7};
+    const amrex::Real ea[10] = {
+      65418.5393548396, 57009.7409500752, 66424.9784218371, 57814.8922036732,
+      67431.4174888346, 57286.5116934995, 68437.8565558321, 56114.0101804474,
+      67934.6370223334, 54720.0920726558};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[28] * sc[40];
   Kc = refC * (kc_fast ? (ge[28] * inv_ge[56] * ge[40])
@@ -43204,8 +46028,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[56];
-  k_f = 924 * exp(1.2 * logT - (-119.916531461265) * invT);
-  dlnkfdT = 1.2 * invT + (-119.916531461265) * invT2;
+  k_f = 924 * exp(1.2 * logT - (-119.917214832756) * invT);
+  dlnkfdT = 1.2 * invT + (-119.917214832756) * invT2;
   // reverse
   phi_r = sc[28] * sc[41];
   Kc =
@@ -43256,8 +46080,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[56];
-  k_f = 6230 * exp(0.79 * logT - (-73.9728498732938) * invT);
-  dlnkfdT = 0.79 * invT + (-73.9728498732938) * invT2;
+  k_f = 6230 * exp(0.79 * logT - (-73.9732714243186) * invT);
+  dlnkfdT = 0.79 * invT + (-73.9732714243186) * invT2;
   // reverse
   phi_r = sc[32] * sc[38];
   Kc =
@@ -43308,8 +46132,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[56];
-  k_f = 0.146 * exp(2.365 * logT - (-418.726587616107) * invT);
-  dlnkfdT = 2.365 * invT + (-418.726587616107) * invT2;
+  k_f = 0.146 * exp(2.365 * logT - (-418.728973824323) * invT);
+  dlnkfdT = 2.365 * invT + (-418.728973824323) * invT2;
   // reverse
   phi_r = sc[33] * sc[34];
   Kc =
@@ -43360,8 +46184,19 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[2] * sc[56];
-  k_f = 1.25000000000001e+29 * exp(-7.36 * logT - (4522.91139225282) * invT);
-  dlnkfdT = -7.36 * invT + (4522.91139225282) * invT2;
+  {
+    const amrex::Real logp[6] = {6.92091826550842, 9.22350335850246,
+                                 11.5260884514965, 13.8286735444906,
+                                 16.1312586374846, 18.4338437304786};
+    const int off[7] = {0, 1, 2, 3, 4, 5, 6};
+    const amrex::Real a[6] = {5.63e+32, 3.08e+33,        1.25e+29,
+                              1.38e+21, 150000000000000, 1530000000};
+    const amrex::Real b[6] = {-9.36, -9.12, -7.36, -4.6, -2.27, -0.63};
+    const amrex::Real ea[6] = {4007.64036478417, 4612.00702451619,
+                               4522.93716708691, 3744.45654876432,
+                               2927.22802636232, 2278.07482814891};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[51];
   Kc = refCinv * (kc_fast ? (inv_ge[56] * ge[51] * inv_ge[2])
@@ -43400,8 +46235,22 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[2] * sc[56];
-  k_f = 1e-16;
-  dlnkfdT = 0.0;
+  {
+    const amrex::Real logp[5] = {
+      4.88069743698186, 8.30721262662831, 11.5260884514965, 13.8286735444906,
+      16.1312586374846};
+    const int off[6] = {0, 2, 4, 6, 8, 10};
+    const amrex::Real a[10] = {1540,  1e-16,    78800, 1e-16,    2670000,
+                               1e-16, 9.25e+16, 0.124, 1.32e+17, 0.00251};
+    const amrex::Real b[10] = {1.35, 0,    0.87, 0,     0.47,
+                               0,    -2.6, 2.52, -2.42, 2.91};
+    const amrex::Real ea[10] = {1279.18405415386, 0,
+                                1811.38903278216, 0,
+                                2733.03560838515, 0,
+                                6490.52554306708, 1851.39498569531,
+                                8303.12230272964, 2003.26664090524};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[28] * sc[34];
   Kc =
@@ -43452,8 +46301,19 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[2] * sc[56];
-  k_f = 1.34e+22 * exp(-4.72 * logT - (3338.33936094851) * invT);
-  dlnkfdT = -4.72 * invT + (3338.33936094851) * invT2;
+  {
+    const amrex::Real logp[6] = {6.92091826550842, 9.22350335850246,
+                                 11.5260884514965, 13.8286735444906,
+                                 16.1312586374846, 18.4338437304786};
+    const int off[7] = {0, 1, 2, 3, 4, 5, 6};
+    const amrex::Real a[6] = {9.14e+32, 1.56e+27,     1.34e+22,
+                              1.15e+15, 196000000000, 2400000};
+    const amrex::Real b[6] = {-8.49, -6.46, -4.72, -2.41, -1.17, 0.38};
+    const amrex::Real ea[6] = {4355.36506243182, 3845.60367499757,
+                               3338.35838523081, 2405.8925896576,
+                               1919.78252029779, 1162.43712238215};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[55];
   Kc = refCinv * (kc_fast ? (inv_ge[56] * ge[55] * inv_ge[2])
@@ -43492,8 +46352,19 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[51];
-  k_f = 4.17999999999999e+31 * exp(-5.91 * logT - (18151.0251355762) * invT);
-  dlnkfdT = -5.91 * invT + (18151.0251355762) * invT2;
+  {
+    const amrex::Real logp[6] = {6.92091826550842, 9.22350335850246,
+                                 11.5260884514965, 13.8286735444906,
+                                 16.1312586374846, 18.4338437304786};
+    const int off[7] = {0, 1, 2, 3, 4, 5, 6};
+    const amrex::Real a[6] = {1.16e+41, 3.97e+37, 4.18e+31,
+                              3.25e+24, 2.18e+19, 7.8e+15};
+    const amrex::Real b[6] = {-9.4, -8.02, -5.91, -3.52, -1.8, -0.67};
+    const amrex::Real ea[6] = {18729.8310368241, 18664.4124974692,
+                               18151.1285733005, 17335.9129290325,
+                               16701.856316824,  16248.9587366751};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[28] * sc[34];
   Kc = refC * (kc_fast ? (ge[34] * inv_ge[51] * ge[28])
@@ -43532,8 +46403,19 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[33] * sc[40];
-  k_f = 14200 * exp(0.209 * logT - (1979.75500660893) * invT);
-  dlnkfdT = 0.209 * invT + (1979.75500660893) * invT2;
+  {
+    const amrex::Real logp[7] = {
+      4.61833317251437, 6.92091826550842, 9.22350335850246, 11.5260884514965,
+      13.8286735444906, 16.1312586374846, 18.4338437304786};
+    const int off[8] = {0, 1, 2, 3, 4, 5, 6, 7};
+    const amrex::Real a[7] = {11.1,     24.7,      247,     14200,
+                              34500000, 331000000, 1.65e-05};
+    const amrex::Real b[7] = {1.09, 0.993, 0.704, 0.209, -0.726, -0.866, 3.17};
+    const amrex::Real ea[7] = {
+      909.418340938969, 1003.87264737669, 1306.4585528695, 1979.76628869084,
+      3494.50740647548, 5518.15443848742, 4730.1629709817};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[32] * sc[34];
   Kc =
@@ -43584,8 +46466,22 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[4] * sc[56];
-  k_f = 3.16e-10 * exp(4.05 * logT - (-575.679865680599) * invT);
-  dlnkfdT = 4.05 * invT + (-575.679865680599) * invT2;
+  {
+    const amrex::Real logp[9] = {
+      4.88069743698186, 6.92091826550842, 7.18328252997591,
+      7.83720899738257, 9.22350335850246, 9.49734002413219,
+      11.5260884514965, 13.8286735444906, 16.1312586374846};
+    const int off[10] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9};
+    const amrex::Real a[9] = {0.693,    0.00594,  0.0011,   0.000107, 7.83e-07,
+                              3.07e-07, 3.16e-10, 7.59e-12, 5.45e-11};
+    const amrex::Real b[9] = {1.49, 2.01, 2.22, 2.5, 3.1,
+                              3.22, 4.05, 4.49, 4.22};
+    const amrex::Real ea[9] = {
+      -269.725669955338, -281.802938759309, -342.189282779161,
+      -381.943625925563, -462.458751285366, -476.045678689832,
+      -575.683146322588, -342.189282779161, 574.173487722092};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[28] * sc[48];
   Kc =
@@ -43636,8 +46532,16 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[32] * sc[43];
-  k_f = 4.01000000000004e+55 * exp(-14.55 * logT - (24544.896091291) * invT);
-  dlnkfdT = -14.55 * invT + (24544.896091291) * invT2;
+  {
+    const amrex::Real logp[4] = {
+      8.01953055417653, 9.22350335850246, 11.5260884514965, 13.8286735444906};
+    const int off[5] = {0, 1, 2, 3, 4};
+    const amrex::Real a[4] = {0.00014, 9.3e-55, 4.01e+55, 5.88e-40};
+    const amrex::Real b[4] = {2.43, 16.21, -14.55, 12.44};
+    const amrex::Real ea[4] = {
+      6938.39092788098, -15210.8168390672, 24545.0359659358, -4764.98576269981};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[26] * sc[40];
   Kc =
@@ -43688,8 +46592,19 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[34] * sc[38];
-  k_f = 217000000 * exp(-0.54 * logT - (11589.0798134827) * invT);
-  dlnkfdT = -0.54 * invT + (11589.0798134827) * invT2;
+  {
+    const amrex::Real logp[6] = {6.92091826550842, 9.22350335850246,
+                                 11.5260884514965, 13.8286735444906,
+                                 16.1312586374846, 18.4338437304786};
+    const int off[7] = {0, 1, 2, 3, 4, 5, 6};
+    const amrex::Real a[6] = {0.00272, 5340,     217000000,
+                              1430000, 4.57e-07, 6.33e-27};
+    const amrex::Real b[6] = {2.47, 0.7, -0.54, 0.25, 4.07, 9.94};
+    const amrex::Real ea[6] = {7075.26664099265, 9284.40039305223,
+                               11589.1458564766, 12872.3556668984,
+                               12213.138078015,  9928.52139593065};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[28] * sc[56];
   Kc =
@@ -43740,8 +46655,22 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[34] * sc[40];
-  k_f = 126 * exp(0.78 * logT - (10980.187647859) * invT);
-  dlnkfdT = 0.78 * invT + (10980.187647859) * invT2;
+  {
+    const amrex::Real logp[5] = {
+      6.92091826550842, 9.22350335850246, 11.5260884514965, 13.8286735444906,
+      16.1312586374846};
+    const int off[6] = {0, 2, 4, 6, 8, 10};
+    const amrex::Real a[10] = {9960000,  45,      15500000000, 5.52e+22,
+                               1.94e+28, 126,     9.39e+27,    1.8e-05,
+                               0.00756,  3.38e-09};
+    const amrex::Real b[10] = {-1.1, 0.85,  -1.8, -4.75, -7.03,
+                               0.78, -6.52, 2.8,  2.51,  0.44};
+    const amrex::Real ea[10] = {
+      8353.44425607951, 10114.7126233252, 10512.2560547892, 22846.166820844,
+      16671.6631448141, 10980.2502209431, 20033.1696285859, 11654.5643958314,
+      15861.4796958811, 7135.6529850125};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[38] * sc[43];
   Kc =
@@ -43792,8 +46721,19 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[34] * sc[51];
-  k_f = 3.00999999999998e+34 * exp(-8.18 * logT - (16255.2569904901) * invT);
-  dlnkfdT = -8.18 * invT + (16255.2569904901) * invT2;
+  {
+    const amrex::Real logp[6] = {6.92091826550842, 9.22350335850246,
+                                 11.5260884514965, 13.8286735444906,
+                                 16.1312586374846, 18.4338437304786};
+    const int off[7] = {0, 1, 2, 3, 4, 5, 6};
+    const amrex::Real a[6] = {6.88e+21, 4.6e+31, 3.01e+34,
+                              1.29e+20, 0.00134, 1.34e-35};
+    const amrex::Real b[6] = {-4.89, -7.61, -8.18, -3.65, 3.21, 12.49};
+    const amrex::Real ea[6] = {8964.55405756041, 12994.4367257252,
+                               16255.3496247506, 15992.8199941243,
+                               13171.7712893302, 7383.63957112069};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[38] * sc[56];
   Kc =
@@ -43844,8 +46784,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[2] * sc[11];
-  k_f = 2.89 * exp(2.23 * logT - (5233.45332436908) * invT);
-  dlnkfdT = 2.23 * invT + (5233.45332436908) * invT2;
+  k_f = 2.89 * exp(2.23 * logT - (5233.48314838716) * invT);
+  dlnkfdT = 2.23 * invT + (5233.48314838716) * invT2;
   // reverse
   phi_r = sc[1] * sc[12];
   Kc =
@@ -43896,8 +46836,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[11];
-  k_f = 9.33e-05 * exp(3.29 * logT - (1846.80516350332) * invT);
-  dlnkfdT = 3.29 * invT + (1846.80516350332) * invT2;
+  k_f = 9.33e-05 * exp(3.29 * logT - (1846.81568794047) * invT);
+  dlnkfdT = 3.29 * invT + (1846.81568794047) * invT2;
   // reverse
   phi_r = sc[4] * sc[12];
   Kc =
@@ -43948,8 +46888,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[4] * sc[11];
-  k_f = 0.109 * exp(2.37 * logT - (-91.0822165106543) * invT);
-  dlnkfdT = 2.37 * invT + (-91.0822165106543) * invT2;
+  k_f = 0.109 * exp(2.37 * logT - (-91.0827355632766) * invT);
+  dlnkfdT = 2.37 * invT + (-91.0827355632766) * invT2;
   // reverse
   phi_r = sc[5] * sc[12];
   Kc =
@@ -44000,8 +46940,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[10] * sc[11];
-  k_f = 1.173e-06 * exp(3.839 * logT - (8685.51965178946) * invT);
-  dlnkfdT = 3.839 * invT + (8685.51965178946) * invT2;
+  k_f = 1.173e-06 * exp(3.839 * logT - (8685.5691481887) * invT);
+  dlnkfdT = 3.839 * invT + (8685.5691481887) * invT2;
   // reverse
   phi_r = sc[9] * sc[12];
   Kc =
@@ -44052,8 +46992,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[11] * sc[13];
-  k_f = 4.23562e-16 * exp(6.48 * logT - (13590.6744233875) * invT);
-  dlnkfdT = 6.48 * invT + (13590.6744233875) * invT2;
+  k_f = 4.23562e-16 * exp(6.48 * logT - (13590.7518729213) * invT);
+  dlnkfdT = 6.48 * invT + (13590.7518729213) * invT2;
   // reverse
   phi_r = sc[12] * sc[14];
   Kc =
@@ -44104,8 +47044,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[11] * sc[13];
-  k_f = 2.68376e-07 * exp(4.02 * logT - (11700.0390882926) * invT);
-  dlnkfdT = 4.02 * invT + (11700.0390882926) * invT2;
+  k_f = 2.68376e-07 * exp(4.02 * logT - (11700.1057636131) * invT);
+  dlnkfdT = 4.02 * invT + (11700.1057636131) * invT2;
   // reverse
   phi_r = sc[12] * sc[14];
   Kc =
@@ -44156,8 +47096,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[2] * sc[12];
-  k_f = 0.109 * exp(2.59 * logT - (910.822165106543) * invT);
-  dlnkfdT = 2.59 * invT + (910.822165106543) * invT2;
+  k_f = 0.109 * exp(2.59 * logT - (910.827355632766) * invT);
+  dlnkfdT = 2.59 * invT + (910.827355632766) * invT2;
   // reverse
   phi_r = sc[1] * sc[15];
   Kc =
@@ -44208,8 +47148,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[12];
-  k_f = 0.00309 * exp(2.84 * logT - (-1398.94233093712) * invT);
-  dlnkfdT = 2.84 * invT + (-1398.94233093712) * invT2;
+  k_f = 0.00309 * exp(2.84 * logT - (-1398.95030312657) * invT);
+  dlnkfdT = 2.84 * invT + (-1398.95030312657) * invT2;
   // reverse
   phi_r = sc[4] * sc[15];
   Kc =
@@ -44260,8 +47200,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[4] * sc[12];
-  k_f = 3.3 * exp(1.949 * logT - (-109.198016479624) * invT);
-  dlnkfdT = 1.949 * invT + (-109.198016479624) * invT2;
+  k_f = 3.3 * exp(1.949 * logT - (-109.198638769232) * invT);
+  dlnkfdT = 1.949 * invT + (-109.198638769232) * invT2;
   // reverse
   phi_r = sc[5] * sc[15];
   Kc =
@@ -44312,8 +47252,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = (sc[12] * sc[12]);
-  k_f = 5.636e-06 * exp(3.53 * logT - (278.077529523688) * invT);
-  dlnkfdT = 3.53 * invT + (278.077529523688) * invT2;
+  k_f = 5.636e-06 * exp(3.53 * logT - (278.079114211418) * invT);
+  dlnkfdT = 3.53 * invT + (278.079114211418) * invT2;
   // reverse
   phi_r = sc[11] * sc[15];
   Kc =
@@ -44353,8 +47293,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = (sc[15] * sc[15]);
-  k_f = 5.66e-07 * exp(3.88 * logT - (172.100099705214) * invT);
-  dlnkfdT = 3.88 * invT + (172.100099705214) * invT2;
+  k_f = 5.66e-07 * exp(3.88 * logT - (172.101080456578) * invT);
+  dlnkfdT = 3.88 * invT + (172.101080456578) * invT2;
   // reverse
   phi_r = sc[12] * sc[16];
   Kc =
@@ -44394,8 +47334,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[12];
-  k_f = 27800000 * exp(-0.065 * logT - (-94.6047331712873) * invT);
-  dlnkfdT = -0.065 * invT + (-94.6047331712873) * invT2;
+  k_f = 27800000 * exp(-0.065 * logT - (-94.605272297768) * invT);
+  dlnkfdT = -0.065 * invT + (-94.605272297768) * invT2;
   // reverse
   phi_r = sc[2] * sc[17];
   Kc =
@@ -44446,8 +47386,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[12];
-  k_f = 2380000 * exp(0.112 * logT - (-174.616183034238) * invT);
-  dlnkfdT = 0.112 * invT + (-174.616183034238) * invT2;
+  k_f = 2380000 * exp(0.112 * logT - (-174.617178124072) * invT);
+  dlnkfdT = 0.112 * invT + (-174.617178124072) * invT2;
   // reverse
   phi_r = sc[1] * sc[18];
   Kc =
@@ -44498,8 +47438,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[4] * sc[12];
-  k_f = 63812000 * exp(-(9272.92446578331) * invT);
-  dlnkfdT = (9272.92446578331) * invT2;
+  k_f = 63812000 * exp(-(9272.97730964181) * invT);
+  dlnkfdT = (9272.97730964181) * invT2;
   // reverse
   phi_r = sc[2] * sc[19];
   Kc =
@@ -44550,8 +47490,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[6] * sc[12];
-  k_f = 2.9e-08 * exp(3.764 * logT - (9150.99506765883) * invT);
-  dlnkfdT = 3.764 * invT + (9150.99506765883) * invT2;
+  k_f = 2.9e-08 * exp(3.764 * logT - (9151.04721667506) * invT);
+  dlnkfdT = 3.764 * invT + (9151.04721667506) * invT2;
   // reverse
   phi_r = sc[4] * sc[17];
   Kc =
@@ -44602,8 +47542,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[6] * sc[12];
-  k_f = 30000000 * exp(-(14995.8566409806) * invT);
-  dlnkfdT = (14995.8566409806) * invT2;
+  k_f = 30000000 * exp(-(14995.9420982632) * invT);
+  dlnkfdT = (14995.9420982632) * invT2;
   // reverse
   phi_r = sc[3] * sc[19];
   Kc =
@@ -44654,8 +47594,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[10] * sc[12];
-  k_f = 6040000000000 * exp(-1.91 * logT - (153.984299736244) * invT);
-  dlnkfdT = -1.91 * invT + (153.984299736244) * invT2;
+  k_f = 6040000000000 * exp(-1.91 * logT - (153.985177250622) * invT);
+  dlnkfdT = -1.91 * invT + (153.985177250622) * invT2;
   // reverse
   phi_r = sc[6] * sc[11];
   Kc =
@@ -44706,8 +47646,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[10] * sc[12];
-  k_f = 59.1 * exp(1.59 * logT - (-690.91648214988) * invT);
-  dlnkfdT = 1.59 * invT + (-690.91648214988) * invT2;
+  k_f = 59.1 * exp(1.59 * logT - (-690.920419493805) * invT);
+  dlnkfdT = 1.59 * invT + (-690.920419493805) * invT2;
   // reverse
   phi_r = sc[6] * sc[11];
   Kc =
@@ -44758,8 +47698,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[10] * sc[12];
-  k_f = 2550000 * exp(0.166 * logT - (-472.017232524827) * invT);
-  dlnkfdT = 0.166 * invT + (-472.017232524827) * invT2;
+  k_f = 2550000 * exp(0.166 * logT - (-472.019922421842) * invT);
+  dlnkfdT = 0.166 * invT + (-472.019922421842) * invT2;
   // reverse
   phi_r = sc[4] * sc[19];
   Kc =
@@ -44810,8 +47750,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[10] * sc[12];
-  k_f = 2190 * exp(0.791 * logT - (-718.59339876914) * invT);
-  dlnkfdT = 0.791 * invT + (-718.59339876914) * invT2;
+  k_f = 2190 * exp(0.791 * logT - (-718.597493836238) * invT);
+  dlnkfdT = 0.791 * invT + (-718.597493836238) * invT2;
   // reverse
   phi_r = sc[5] * sc[17];
   Kc =
@@ -44862,8 +47802,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[12] * sc[18];
-  k_f = 43000 * exp(0.294 * logT - (-435.785632586887) * invT);
-  dlnkfdT = 0.294 * invT + (-435.785632586887) * invT2;
+  k_f = 43000 * exp(0.294 * logT - (-435.788116009931) * invT);
+  dlnkfdT = 0.294 * invT + (-435.788116009931) * invT2;
   // reverse
   phi_r = sc[4] * sc[20];
   Kc =
@@ -44914,8 +47854,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[12] * sc[18];
-  k_f = 26000000000000 * exp(-2.369 * logT - (437.798499250106) * invT);
-  dlnkfdT = -2.369 * invT + (437.798499250106) * invT2;
+  k_f = 26000000000000 * exp(-2.369 * logT - (437.800994143926) * invT);
+  dlnkfdT = -2.369 * invT + (437.800994143926) * invT2;
   // reverse
   phi_r = sc[5] * sc[7];
   Kc =
@@ -44966,8 +47906,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[12] * sc[13];
-  k_f = 818000 * exp(0.032 * logT - (-759.857165365127) * invT);
-  dlnkfdT = 0.032 * invT + (-759.857165365127) * invT2;
+  k_f = 818000 * exp(0.032 * logT - (-759.861495583136) * invT);
+  dlnkfdT = 0.032 * invT + (-759.861495583136) * invT2;
   // reverse
   phi_r = sc[18] * sc[19];
   Kc =
@@ -45018,8 +47958,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[12] * sc[13];
-  k_f = 2600000000000 * exp(-2.19 * logT - (228.963582941147) * invT);
-  dlnkfdT = -2.19 * invT + (228.963582941147) * invT2;
+  k_f = 2600000000000 * exp(-2.19 * logT - (228.964887741938) * invT);
+  dlnkfdT = -2.19 * invT + (228.964887741938) * invT2;
   // reverse
   phi_r = sc[5] * sc[21];
   Kc =
@@ -45206,8 +48146,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = (sc[12] * sc[12]);
-  k_f = 174 * exp(1.02 * logT - (5929.40197317701) * invT);
-  dlnkfdT = 1.02 * invT + (5929.40197317701) * invT2;
+  k_f = 174 * exp(1.02 * logT - (5929.43576321596) * invT);
+  dlnkfdT = 1.02 * invT + (5929.43576321596) * invT2;
   // reverse
   phi_r = sc[1] * sc[22];
   Kc =
@@ -45247,8 +48187,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[11] * sc[12];
-  k_f = 15000000 * exp(-(29639.461615898) * invT);
-  dlnkfdT = (29639.461615898) * invT2;
+  k_f = 15000000 * exp(-(29639.6305230773) * invT);
+  dlnkfdT = (29639.6305230773) * invT2;
   // reverse
   phi_r = sc[1] * sc[23];
   Kc =
@@ -45299,8 +48239,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[2] * sc[15];
-  k_f = 165000 * exp(0.71 * logT - (468.494715864194) * invT);
-  dlnkfdT = 0.71 * invT + (468.494715864194) * invT2;
+  k_f = 165000 * exp(0.71 * logT - (468.497385687351) * invT);
+  dlnkfdT = 0.71 * invT + (468.497385687351) * invT2;
   // reverse
   phi_r = sc[1] * sc[16];
   Kc =
@@ -45351,8 +48291,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[15];
-  k_f = 20700 * exp(0.622 * logT - (-180.15156635809) * invT);
-  dlnkfdT = 0.622 * invT + (-180.15156635809) * invT2;
+  k_f = 20700 * exp(0.622 * logT - (-180.152592992558) * invT);
+  dlnkfdT = 0.622 * invT + (-180.152592992558) * invT2;
   // reverse
   phi_r = sc[4] * sc[16];
   Kc =
@@ -45403,8 +48343,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[4] * sc[15];
-  k_f = 26.1 * exp(1.66 * logT - (-475.53974918546) * invT);
-  dlnkfdT = 1.66 * invT + (-475.53974918546) * invT2;
+  k_f = 26.1 * exp(1.66 * logT - (-475.542459156334) * invT);
+  dlnkfdT = 1.66 * invT + (-475.542459156334) * invT2;
   // reverse
   phi_r = sc[5] * sc[16];
   Kc =
@@ -45455,8 +48395,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[12] * sc[15];
-  k_f = 0.00957 * exp(2.46 * logT - (53.844183241105) * invT);
-  dlnkfdT = 2.46 * invT + (53.844183241105) * invT2;
+  k_f = 0.00957 * exp(2.46 * logT - (53.8444900843679) * invT);
+  dlnkfdT = 2.46 * invT + (53.8444900843679) * invT2;
   // reverse
   phi_r = sc[11] * sc[16];
   Kc =
@@ -45507,8 +48447,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[15];
-  k_f = 141000000 * exp(-0.216 * logT - (23.3358677300286) * invT);
-  dlnkfdT = -0.216 * invT + (23.3358677300286) * invT2;
+  k_f = 141000000 * exp(-0.216 * logT - (23.3360007147517) * invT);
+  dlnkfdT = -0.216 * invT + (23.3360007147517) * invT2;
   // reverse
   phi_r = sc[2] * sc[18];
   Kc =
@@ -45559,8 +48499,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[4] * sc[15];
-  k_f = 151000000 * exp(-0.314 * logT - (-154.990733067854) * invT);
-  dlnkfdT = -0.314 * invT + (-154.990733067854) * invT2;
+  k_f = 151000000 * exp(-0.314 * logT - (-154.99161631762) * invT);
+  dlnkfdT = -0.314 * invT + (-154.99161631762) * invT2;
   // reverse
   phi_r = sc[2] * sc[17];
   Kc =
@@ -45611,8 +48551,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[4] * sc[15];
-  k_f = 34300000 * exp(-0.303 * logT - (-169.080799710386) * invT);
-  dlnkfdT = -0.303 * invT + (-169.080799710386) * invT2;
+  k_f = 34300000 * exp(-0.303 * logT - (-169.081763255585) * invT);
+  dlnkfdT = -0.303 * invT + (-169.081763255585) * invT2;
   // reverse
   phi_r = sc[1] * sc[18];
   Kc =
@@ -45663,8 +48603,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[6] * sc[15];
-  k_f = 3320 * exp(1.034 * logT - (5746.7343234899) * invT);
-  dlnkfdT = 1.034 * invT + (5746.7343234899) * invT2;
+  k_f = 3320 * exp(1.034 * logT - (5746.76707255591) * invT);
+  dlnkfdT = 1.034 * invT + (5746.76707255591) * invT2;
   // reverse
   phi_r = sc[3] * sc[17];
   Kc =
@@ -45715,8 +48655,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[6] * sc[15];
-  k_f = 450 * exp(0.79 * logT - (601.34391563664) * invT);
-  dlnkfdT = 0.79 * invT + (601.34391563664) * invT2;
+  k_f = 450 * exp(0.79 * logT - (601.347342531025) * invT);
+  dlnkfdT = 0.79 * invT + (601.347342531025) * invT2;
   // reverse
   phi_r = sc[4] * sc[18];
   Kc =
@@ -45767,8 +48707,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = (sc[15] * sc[15]);
-  k_f = 6260000 * exp(-0.036 * logT - (-80.9675615279794) * invT);
-  dlnkfdT = -0.036 * invT + (-80.9675615279794) * invT2;
+  k_f = 6260000 * exp(-0.036 * logT - (-80.9680229399514) * invT);
+  dlnkfdT = -0.036 * invT + (-80.9680229399514) * invT2;
   // rate of progress
   q = k_f * phi_f;
   dqdT = dlnkfdT * k_f * phi_f;
@@ -45790,8 +48730,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = (sc[15] * sc[15]);
-  k_f = 56340000 * exp(-0.036 * logT - (-80.9675615279794) * invT);
-  dlnkfdT = -0.036 * invT + (-80.9675615279794) * invT2;
+  k_f = 56340000 * exp(-0.036 * logT - (-80.9680229399514) * invT);
+  dlnkfdT = -0.036 * invT + (-80.9680229399514) * invT2;
   // rate of progress
   q = k_f * phi_f;
   dqdT = dlnkfdT * k_f * phi_f;
@@ -45813,8 +48753,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[15] * sc[16];
-  k_f = 642000 * exp(0.51 * logT - (9.61143831687015) * invT);
-  dlnkfdT = 0.51 * invT + (9.61143831687015) * invT2;
+  k_f = 642000 * exp(0.51 * logT - (9.61149308982643) * invT);
+  dlnkfdT = 0.51 * invT + (9.61149308982643) * invT2;
   // reverse
   phi_r = sc[2] * sc[7];
   Kc =
@@ -45865,8 +48805,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[15] * sc[18];
-  k_f = 2250000000 * exp(-0.78 * logT - (10.0643333160944) * invT);
-  dlnkfdT = -0.78 * invT + (10.0643333160944) * invT2;
+  k_f = 2250000000 * exp(-0.78 * logT - (10.0643906699753) * invT);
+  dlnkfdT = -0.78 * invT + (10.0643906699753) * invT2;
   // reverse
   phi_r = sc[2] * sc[21];
   Kc =
@@ -45917,8 +48857,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[15] * sc[18];
-  k_f = 680000000 * exp(-0.78 * logT - (10.0643333160944) * invT);
-  dlnkfdT = -0.78 * invT + (10.0643333160944) * invT2;
+  k_f = 680000000 * exp(-0.78 * logT - (10.0643906699753) * invT);
+  dlnkfdT = -0.78 * invT + (10.0643906699753) * invT2;
   // reverse
   phi_r = sc[4] * sc[7];
   Kc =
@@ -46073,8 +49013,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[4] * sc[16];
-  k_f = 185000000 * exp(-0.3094 * logT - (2.00645065072987) * invT);
-  dlnkfdT = -0.3094 * invT + (2.00645065072987) * invT2;
+  k_f = 185000000 * exp(-0.3094 * logT - (2.00646208494295) * invT);
+  dlnkfdT = -0.3094 * invT + (2.00646208494295) * invT2;
   // reverse
   phi_r = sc[2] * sc[18];
   Kc =
@@ -46125,8 +49065,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[6] * sc[16];
-  k_f = 5840 * exp(1.01 * logT - (3119.94332798926) * invT);
-  dlnkfdT = 1.01 * invT + (3119.94332798926) * invT2;
+  k_f = 5840 * exp(1.01 * logT - (3119.96110769235) * invT);
+  dlnkfdT = 1.01 * invT + (3119.96110769235) * invT2;
   // reverse
   phi_r = sc[3] * sc[18];
   Kc =
@@ -46177,8 +49117,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[16] * sc[18];
-  k_f = 70300000 * exp(-0.0505 * logT - (122.471865690221) * invT);
-  dlnkfdT = -0.0505 * invT + (122.471865690221) * invT2;
+  k_f = 70300000 * exp(-0.0505 * logT - (122.472563623863) * invT);
+  dlnkfdT = -0.0505 * invT + (122.472563623863) * invT2;
   // reverse
   phi_r = sc[3] * sc[7];
   Kc =
@@ -46229,8 +49169,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[16] * sc[18];
-  k_f = -65500000000 * exp(-1.0436 * logT - (750.301080881495) * invT);
-  dlnkfdT = -1.0436 * invT + (750.301080881495) * invT2;
+  k_f = -65500000000 * exp(-1.0436 * logT - (750.305356641995) * invT);
+  dlnkfdT = -1.0436 * invT + (750.305356641995) * invT2;
   // reverse
   phi_r = sc[3] * sc[7];
   Kc =
@@ -46281,8 +49221,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[2] * sc[24];
-  k_f = 0.276 * exp(2.56 * logT - (613.924332281758) * invT);
-  dlnkfdT = 2.56 * invT + (613.924332281758) * invT2;
+  k_f = 0.276 * exp(2.56 * logT - (613.927830868494) * invT);
+  dlnkfdT = 2.56 * invT + (613.927830868494) * invT2;
   // reverse
   phi_r = sc[1] * sc[23];
   Kc =
@@ -46333,8 +49273,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[24];
-  k_f = 450000 * exp(-(-639.085165571994) * invT);
-  dlnkfdT = (-639.085165571994) * invT2;
+  k_f = 450000 * exp(-(-639.088807543433) * invT);
+  dlnkfdT = (-639.088807543433) * invT2;
   // reverse
   phi_r = sc[4] * sc[23];
   Kc =
@@ -46385,8 +49325,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[4] * sc[24];
-  k_f = 151 * exp(1.6491 * logT - (-756.817736703666) * invT);
-  dlnkfdT = 1.6491 * invT + (-756.817736703666) * invT2;
+  k_f = 151 * exp(1.6491 * logT - (-756.822049600804) * invT);
+  dlnkfdT = 1.6491 * invT + (-756.822049600804) * invT2;
   // reverse
   phi_r = sc[5] * sc[23];
   Kc =
@@ -46437,8 +49377,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[6] * sc[24];
-  k_f = 5050000 * exp(-(16153.2549723315) * invT);
-  dlnkfdT = (16153.2549723315) * invT2;
+  k_f = 5050000 * exp(-(16153.3470253104) * invT);
+  dlnkfdT = (16153.3470253104) * invT2;
   // reverse
   phi_r = sc[10] * sc[23];
   Kc =
@@ -46489,8 +49429,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[12] * sc[24];
-  k_f = 3.8e-05 * exp(3.44 * logT - (-288.846366171909) * invT);
-  dlnkfdT = 3.44 * invT + (-288.846366171909) * invT2;
+  k_f = 3.8e-05 * exp(3.44 * logT - (-288.848012228292) * invT);
+  dlnkfdT = 3.44 * invT + (-288.848012228292) * invT2;
   // reverse
   phi_r = sc[11] * sc[23];
   Kc =
@@ -46541,8 +49481,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[15] * sc[24];
-  k_f = 6.09e-05 * exp(3.61 * logT - (2922.60188032728) * invT);
-  dlnkfdT = 3.61 * invT + (2922.60188032728) * invT2;
+  k_f = 6.09e-05 * exp(3.61 * logT - (2922.61853543547) * invT);
+  dlnkfdT = 3.61 * invT + (2922.61853543547) * invT2;
   // reverse
   phi_r = sc[12] * sc[23];
   Kc =
@@ -46593,8 +49533,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[16] * sc[24];
-  k_f = 10000 * exp(1 * logT - (1006.43333160944) * invT);
-  dlnkfdT = 1 * invT + (1006.43333160944) * invT2;
+  k_f = 10000 * exp(1 * logT - (1006.43906699753) * invT);
+  dlnkfdT = 1 * invT + (1006.43906699753) * invT2;
   // reverse
   phi_r = sc[15] * sc[23];
   Kc =
@@ -46645,8 +49585,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[18] * sc[24];
-  k_f = 6e-05 * exp(3.16 * logT - (15521.7180567466) * invT);
-  dlnkfdT = 3.16 * invT + (15521.7180567466) * invT2;
+  k_f = 6e-05 * exp(3.16 * logT - (15521.8065107694) * invT);
+  dlnkfdT = 3.16 * invT + (15521.8065107694) * invT2;
   // reverse
   phi_r = sc[17] * sc[23];
   Kc =
@@ -46697,8 +49637,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[13] * sc[24];
-  k_f = 8.2e-05 * exp(3.13 * logT - (4458.49965902982) * invT);
-  dlnkfdT = 3.13 * invT + (4458.49965902982) * invT2;
+  k_f = 8.2e-05 * exp(3.13 * logT - (4458.52506679906) * invT);
+  dlnkfdT = 3.13 * invT + (4458.52506679906) * invT2;
   // reverse
   phi_r = sc[14] * sc[23];
   Kc =
@@ -46749,8 +49689,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[24];
-  k_f = 290000 * exp(-(-639.085165571994) * invT);
-  dlnkfdT = (-639.085165571994) * invT2;
+  k_f = 290000 * exp(-(-639.088807543433) * invT);
+  dlnkfdT = (-639.088807543433) * invT2;
   // reverse
   phi_r = sc[5] * sc[22];
   Kc =
@@ -46801,8 +49741,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[2] * sc[24];
-  k_f = 2400 * exp(-(1559.97166399463) * invT);
-  dlnkfdT = (1559.97166399463) * invT2;
+  k_f = 2400 * exp(-(1559.98055384617) * invT);
+  dlnkfdT = (1559.98055384617) * invT2;
   // reverse
   phi_r = sc[11] * sc[12];
   Kc =
@@ -46853,8 +49793,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[2] * sc[23];
-  k_f = 0.007476 * exp(2.796 * logT - (2355.05399596609) * invT);
-  dlnkfdT = 2.796 * invT + (2355.05399596609) * invT2;
+  k_f = 0.007476 * exp(2.796 * logT - (2355.06741677422) * invT);
+  dlnkfdT = 2.796 * invT + (2355.06741677422) * invT2;
   // reverse
   phi_r = sc[1] * sc[22];
   Kc =
@@ -46905,8 +49845,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[23];
-  k_f = 170 * exp(1.5 * logT - (-325.077966109849) * invT);
-  dlnkfdT = 1.5 * invT + (-325.077966109849) * invT2;
+  k_f = 170 * exp(1.5 * logT - (-325.079818640203) * invT);
+  dlnkfdT = 1.5 * invT + (-325.079818640203) * invT2;
   // reverse
   phi_r = sc[4] * sc[22];
   Kc =
@@ -46957,8 +49897,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[4] * sc[23];
-  k_f = 1.2 * exp(2 * logT - (-599.834265639226) * invT);
-  dlnkfdT = 2 * invT + (-599.834265639226) * invT2;
+  k_f = 1.2 * exp(2 * logT - (-599.837683930529) * invT);
+  dlnkfdT = 2 * invT + (-599.837683930529) * invT2;
   // reverse
   phi_r = sc[5] * sc[22];
   Kc =
@@ -47009,8 +49949,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[10] * sc[23];
-  k_f = 0.028 * exp(2.69 * logT - (-805.146665287552) * invT);
-  dlnkfdT = 2.69 * invT + (-805.146665287552) * invT2;
+  k_f = 0.028 * exp(2.69 * logT - (-805.151253598025) * invT);
+  dlnkfdT = 2.69 * invT + (-805.151253598025) * invT2;
   // reverse
   phi_r = sc[9] * sc[22];
   Kc =
@@ -47113,8 +50053,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[12] * sc[23];
-  k_f = 6.08e-07 * exp(3.574 * logT - (598.827832307616) * invT);
-  dlnkfdT = 3.574 * invT + (598.827832307616) * invT2;
+  k_f = 6.08e-07 * exp(3.574 * logT - (598.831244863531) * invT);
+  dlnkfdT = 3.574 * invT + (598.831244863531) * invT2;
   // reverse
   phi_r = sc[11] * sc[22];
   Kc =
@@ -47305,8 +50245,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[4] * sc[23];
-  k_f = 1000000 * exp(-(7548.2499870708) * invT);
-  dlnkfdT = (7548.2499870708) * invT2;
+  k_f = 1000000 * exp(-(7548.29300248149) * invT);
+  dlnkfdT = (7548.29300248149) * invT2;
   // reverse
   phi_r = sc[11] * sc[17];
   Kc =
@@ -47357,8 +50297,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[2] * sc[22];
-  k_f = 434 * exp(1.76 * logT - (1378.81366430493) * invT);
-  dlnkfdT = 1.76 * invT + (1378.81366430493) * invT2;
+  k_f = 434 * exp(1.76 * logT - (1378.82152178662) * invT);
+  dlnkfdT = 1.76 * invT + (1378.82152178662) * invT2;
   // reverse
   phi_r = sc[1] * sc[20];
   Kc =
@@ -47409,8 +50349,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[22];
-  k_f = 111 * exp(1.62 * logT - (404.996824106291) * invT);
-  dlnkfdT = 1.62 * invT + (404.996824106291) * invT2;
+  k_f = 111 * exp(1.62 * logT - (404.999132072343) * invT);
+  dlnkfdT = 1.62 * invT + (404.999132072343) * invT2;
   // reverse
   phi_r = sc[4] * sc[20];
   Kc =
@@ -47461,8 +50401,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[4] * sc[22];
-  k_f = 0.00674 * exp(2.8 * logT - (-255.130849562993) * invT);
-  dlnkfdT = 2.8 * invT + (-255.130849562993) * invT2;
+  k_f = 0.00674 * exp(2.8 * logT - (-255.132303483874) * invT);
+  dlnkfdT = 2.8 * invT + (-255.132303483874) * invT2;
   // reverse
   phi_r = sc[5] * sc[20];
   Kc =
@@ -47513,8 +50453,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[15] * sc[22];
-  k_f = 2.4 * exp(2 * logT - (-599.834265639226) * invT);
-  dlnkfdT = 2 * invT + (-599.834265639226) * invT2;
+  k_f = 2.4 * exp(2 * logT - (-599.837683930529) * invT);
+  dlnkfdT = 2 * invT + (-599.837683930529) * invT2;
   // reverse
   phi_r = sc[12] * sc[20];
   Kc =
@@ -47565,8 +50505,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[12] * sc[22];
-  k_f = 0.271 * exp(2.226 * logT - (-518.313165778861) * invT);
-  dlnkfdT = 2.226 * invT + (-518.313165778861) * invT2;
+  k_f = 0.271 * exp(2.226 * logT - (-518.316119503729) * invT);
+  dlnkfdT = 2.226 * invT + (-518.316119503729) * invT2;
   // reverse
   phi_r = sc[11] * sc[20];
   Kc =
@@ -47617,8 +50557,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[18] * sc[22];
-  k_f = 4000000 * exp(-(5999.34908972387) * invT);
-  dlnkfdT = (5999.34908972387) * invT2;
+  k_f = 4000000 * exp(-(5999.38327837229) * invT);
+  dlnkfdT = (5999.38327837229) * invT2;
   // reverse
   phi_r = sc[12] * sc[21];
   Kc =
@@ -47709,8 +50649,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[20];
-  k_f = 12000000 * exp(0.145 * logT - (-109.198016479624) * invT);
-  dlnkfdT = 0.145 * invT + (-109.198016479624) * invT2;
+  k_f = 12000000 * exp(0.145 * logT - (-109.198638769232) * invT);
+  dlnkfdT = 0.145 * invT + (-109.198638769232) * invT2;
   // reverse
   phi_r = sc[4] * sc[7];
   Kc =
@@ -47761,8 +50701,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[6] * sc[20];
-  k_f = 560000000 * exp(-0.385 * logT - (-6.54181665546136) * invT);
-  dlnkfdT = -0.385 * invT + (-6.54181665546136) * invT2;
+  k_f = 560000000 * exp(-0.385 * logT - (-6.54185393548396) * invT);
+  dlnkfdT = -0.385 * invT + (-6.54185393548396) * invT2;
   // reverse
   phi_r = sc[7] * sc[10];
   Kc =
@@ -47813,8 +50753,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[10] * sc[20];
-  k_f = 0.014 * exp(2.69 * logT - (-804.915185621281) * invT);
-  dlnkfdT = 2.69 * invT + (-804.915185621281) * invT2;
+  k_f = 0.014 * exp(2.69 * logT - (-804.919772612616) * invT);
+  dlnkfdT = 2.69 * invT + (-804.919772612616) * invT2;
   // reverse
   phi_r = sc[7] * sc[9];
   Kc =
@@ -48125,8 +51065,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[20];
-  k_f = 780000 * exp(0.381 * logT - (-205.81561631413) * invT);
-  dlnkfdT = 0.381 * invT + (-205.81561631413) * invT2;
+  k_f = 780000 * exp(0.381 * logT - (-205.816789200995) * invT);
+  dlnkfdT = 0.381 * invT + (-205.816789200995) * invT2;
   // reverse
   phi_r = sc[15] * sc[18];
   Kc =
@@ -48177,8 +51117,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[20];
-  k_f = 190000000 * exp(-0.274 * logT - (-11.0707666477038) * invT);
-  dlnkfdT = -0.274 * invT + (-11.0707666477038) * invT2;
+  k_f = 190000000 * exp(-0.274 * logT - (-11.0708297369728) * invT);
+  dlnkfdT = -0.274 * invT + (-11.0708297369728) * invT2;
   // reverse
   phi_r = sc[2] * sc[21];
   Kc =
@@ -48229,8 +51169,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[10] * sc[18];
-  k_f = 2100000 * exp(-(-250.098682904946) * invT);
-  dlnkfdT = (-250.098682904946) * invT2;
+  k_f = 2100000 * exp(-(-250.100108148887) * invT);
+  dlnkfdT = (-250.100108148887) * invT2;
   // reverse
   phi_r = sc[4] * sc[13];
   Kc =
@@ -48281,8 +51221,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[2] * sc[13];
-  k_f = 230000 * exp(0.84 * logT - (-532.403232421393) * invT);
-  dlnkfdT = 0.84 * invT + (-532.403232421393) * invT2;
+  k_f = 230000 * exp(0.84 * logT - (-532.406266441694) * invT);
+  dlnkfdT = 0.84 * invT + (-532.406266441694) * invT2;
   // reverse
   phi_r = sc[4] * sc[18];
   Kc =
@@ -48333,8 +51273,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[13];
-  k_f = 5180000000 * exp(-1.035 * logT - (27.1693722901289) * invT);
-  dlnkfdT = -1.035 * invT + (27.1693722901289) * invT2;
+  k_f = 5180000000 * exp(-1.035 * logT - (27.1695271209453) * invT);
+  dlnkfdT = -1.035 * invT + (27.1695271209453) * invT2;
   // reverse
   phi_r = sc[6] * sc[18];
   Kc =
@@ -48385,8 +51325,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[13];
-  k_f = 84800000000 * exp(-0.861 * logT - (6121.17784451519) * invT);
-  dlnkfdT = -0.861 * invT + (6121.17784451519) * invT2;
+  k_f = 84800000000 * exp(-0.861 * logT - (6121.21272743234) * invT);
+  dlnkfdT = -0.861 * invT + (6121.21272743234) * invT2;
   // reverse
   phi_r = sc[6] * sc[18];
   Kc =
@@ -48437,8 +51377,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = (sc[13] * sc[13]);
-  k_f = 4500000 * exp(-(13888.2767595445) * invT);
-  dlnkfdT = (13888.2767595445) * invT2;
+  k_f = 4500000 * exp(-(13888.3559050324) * invT);
+  dlnkfdT = (13888.3559050324) * invT2;
   // reverse
   phi_r = sc[6] * (sc[18] * sc[18]);
   Kc = refC * (kc_fast
@@ -48479,8 +51419,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[1] * sc[13];
-  k_f = 1.155e-06 * exp(3.886 * logT - (13073.5689776066) * invT);
-  dlnkfdT = 3.886 * invT + (13073.5689776066) * invT2;
+  k_f = 1.155e-06 * exp(3.886 * logT - (13073.6434802979) * invT);
+  dlnkfdT = 3.886 * invT + (13073.6434802979) * invT2;
   // reverse
   phi_r = sc[2] * sc[14];
   Kc =
@@ -48531,8 +51471,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[10] * sc[13];
-  k_f = 1.9e-06 * exp(3.32 * logT - (1531.79153070957) * invT);
-  dlnkfdT = 3.32 * invT + (1531.79153070957) * invT2;
+  k_f = 1.9e-06 * exp(3.32 * logT - (1531.80025997024) * invT);
+  dlnkfdT = 3.32 * invT + (1531.80025997024) * invT2;
   // reverse
   phi_r = sc[6] * sc[14];
   Kc =
@@ -48583,8 +51523,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[2] * sc[21];
-  k_f = 67000 * exp(-(2712.33782868744) * invT);
-  dlnkfdT = (2712.33782868744) * invT2;
+  k_f = 67000 * exp(-(2712.35328555835) * invT);
+  dlnkfdT = (2712.35328555835) * invT2;
   // reverse
   phi_r = sc[4] * sc[7];
   Kc =
@@ -48635,8 +51575,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[2] * sc[21];
-  k_f = 440000000 * exp(-(9510.7949837092) * invT);
-  dlnkfdT = (9510.7949837092) * invT2;
+  k_f = 440000000 * exp(-(9510.84918312667) * invT);
+  dlnkfdT = (9510.84918312667) * invT2;
   // reverse
   phi_r = sc[4] * sc[7];
   Kc =
@@ -48687,8 +51627,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[21];
-  k_f = 17480000000 * exp(-0.557 * logT - (14115.2274758224) * invT);
-  dlnkfdT = -0.557 * invT + (14115.2274758224) * invT2;
+  k_f = 17480000000 * exp(-0.557 * logT - (14115.3079146404) * invT);
+  dlnkfdT = -0.557 * invT + (14115.3079146404) * invT2;
   // reverse
   phi_r = (sc[18] * sc[18]);
   Kc =
@@ -48728,8 +51668,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[21];
-  k_f = 3690000 * exp(-(8019.26078626401) * invT);
-  dlnkfdT = (8019.26078626401) * invT2;
+  k_f = 3690000 * exp(-(8019.30648583633) * invT);
+  dlnkfdT = (8019.30648583633) * invT2;
   // reverse
   phi_r = sc[6] * sc[7];
   Kc =
@@ -48780,8 +51720,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[4] * sc[21];
-  k_f = 1.3e-08 * exp(4.72 * logT - (18397.6013018206) * invT);
-  dlnkfdT = 4.72 * invT + (18397.6013018206) * invT2;
+  k_f = 1.3e-08 * exp(4.72 * logT - (18397.7061447149) * invT);
+  dlnkfdT = 4.72 * invT + (18397.7061447149) * invT2;
   // reverse
   phi_r = sc[7] * sc[10];
   Kc =
@@ -48832,8 +51772,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[4] * sc[21];
-  k_f = 1.2e-10 * exp(4.33 * logT - (12620.6739783824) * invT);
-  dlnkfdT = 4.33 * invT + (12620.6739783824) * invT2;
+  k_f = 1.2e-10 * exp(4.33 * logT - (12620.745900149) * invT);
+  dlnkfdT = 4.33 * invT + (12620.745900149) * invT2;
   // reverse
   phi_r = sc[17] * sc[18];
   Kc =
@@ -48884,8 +51824,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[18] * sc[21];
-  k_f = 0.53 * exp(2.23 * logT - (23289.3705101082) * invT);
-  dlnkfdT = 2.23 * invT + (23289.3705101082) * invT2;
+  k_f = 0.53 * exp(2.23 * logT - (23289.5032298564) * invT);
+  dlnkfdT = 2.23 * invT + (23289.5032298564) * invT2;
   // reverse
   phi_r = sc[7] * sc[13];
   Kc =
@@ -48936,8 +51876,19 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[17];
-  k_f = 1.82590000000001e+20 * exp(-3.008 * logT - (24094.01395873) * invT);
-  dlnkfdT = -3.008 * invT + (24094.01395873) * invT2;
+  {
+    const amrex::Real logp[5] = {
+      9.22350335850246, 11.5260884514965, 13.8286735444906, 16.1312586374846,
+      18.4338437304786};
+    const int off[6] = {0, 1, 2, 3, 4, 5};
+    const amrex::Real a[5] = {
+      2.0121e+19, 1.8259e+20, 1.2762e+21, 5.6445e+21, 9.7111e+21};
+    const amrex::Real b[5] = {-3.021, -3.008, -2.959, -2.855, -2.642};
+    const amrex::Real ea[5] = {
+      24049.867944973, 24094.1512639209, 24204.8595612906, 24385.5153738167,
+      24627.5639694296};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[2] * sc[18];
   Kc = refC * (kc_fast ? (ge[18] * inv_ge[17] * ge[2])
@@ -48976,8 +51927,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[2] * sc[17];
-  k_f = 16600 * exp(1.18 * logT - (-224.434632948905) * invT);
-  dlnkfdT = 1.18 * invT + (-224.434632948905) * invT2;
+  k_f = 16600 * exp(1.18 * logT - (-224.43591194045) * invT);
+  dlnkfdT = 1.18 * invT + (-224.43591194045) * invT2;
   // reverse
   phi_r = sc[1] * sc[18];
   Kc =
@@ -49028,8 +51979,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[11] * sc[18];
-  k_f = 0.0014583 * exp(3.12 * logT - (27421.9367346963) * invT);
-  dlnkfdT = 3.12 * invT + (27421.9367346963) * invT2;
+  k_f = 0.0014583 * exp(3.12 * logT - (27422.0930048083) * invT);
+  dlnkfdT = 3.12 * invT + (27422.0930048083) * invT2;
   // reverse
   phi_r = sc[12] * sc[17];
   Kc =
@@ -49132,8 +52083,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[4] * sc[17];
-  k_f = 1200 * exp(1.189 * logT - (168.074366378776) * invT);
-  dlnkfdT = 1.189 * invT + (168.074366378776) * invT2;
+  k_f = 1200 * exp(1.189 * logT - (168.075324188588) * invT);
+  dlnkfdT = 1.189 * invT + (168.075324188588) * invT2;
   // reverse
   phi_r = sc[5] * sc[18];
   Kc =
@@ -49184,8 +52135,19 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[4] * sc[17];
-  k_f = 63000 * exp(0.39 * logT - (1903.16543007345) * invT);
-  dlnkfdT = 0.39 * invT + (1903.16543007345) * invT2;
+  {
+    const amrex::Real logp[8] = {
+      6.92091826550842, 9.22350335850246, 10.3740753861013, 11.5260884514965,
+      12.6766604790953, 13.8286735444906, 14.9792455720894, 16.1312586374846};
+    const int off[9] = {0, 1, 2, 3, 4, 5, 6, 7, 8};
+    const amrex::Real a[8] = {58200, 58500,  59200,  63000,
+                              95300, 260000, 383000, 41800};
+    const amrex::Real b[8] = {0.4, 0.4, 0.4, 0.39, 0.34, 0.23, 0.2, 0.51};
+    const amrex::Real ea[8] = {
+      1893.11188502236, 1893.61510455586, 1894.11832408935, 1903.17627569233,
+      1978.15598618365, 2220.70780133005, 2565.91640131021, 2783.81045931517};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[5] * sc[18];
   Kc =
@@ -49236,8 +52198,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[6] * sc[17];
-  k_f = 20000000 * exp(-(7045.03332126608) * invT);
-  dlnkfdT = (7045.03332126608) * invT2;
+  k_f = 20000000 * exp(-(7045.07346898272) * invT);
+  dlnkfdT = (7045.07346898272) * invT2;
   // reverse
   phi_r = sc[10] * sc[18];
   Kc =
@@ -49288,8 +52250,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[13] * sc[17];
-  k_f = 0.044 * exp(2.6 * logT - (2032.99532985107) * invT);
-  dlnkfdT = 2.6 * invT + (2032.99532985107) * invT2;
+  k_f = 0.044 * exp(2.6 * logT - (2033.00691533501) * invT);
+  dlnkfdT = 2.6 * invT + (2033.00691533501) * invT2;
   // reverse
   phi_r = sc[14] * sc[18];
   Kc =
@@ -49340,8 +52302,19 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[4] * sc[17];
-  k_f = 0.00148 * exp(2.72 * logT - (2291.64869607469) * invT);
-  dlnkfdT = 2.72 * invT + (2291.64869607469) * invT2;
+  {
+    const amrex::Real logp[8] = {
+      6.92091826550842, 9.22350335850246, 10.3740753861013, 11.5260884514965,
+      12.6766604790953, 13.8286735444906, 14.9792455720894, 16.1312586374846};
+    const int off[9] = {0, 1, 2, 3, 4, 5, 6, 7, 8};
+    const amrex::Real a[8] = {0.00106, 0.00109, 0.00118, 0.00148,
+                              0.00271, 0.00967, 0.0531,  0.103};
+    const amrex::Real b[8] = {2.76, 2.75, 2.74, 2.72, 2.64, 2.49, 2.29, 2.24};
+    const amrex::Real ea[8] = {
+      2233.79150920102, 2239.32692406951, 2252.41063194048, 2291.66175555338,
+      2399.35073572212, 2643.41220946902, 3051.02003160302, 3497.87897734992};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[2] * sc[14];
   Kc =
@@ -49392,8 +52365,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = (sc[17] * sc[17]);
-  k_f = 900 * exp(-(1559.97166399463) * invT);
-  dlnkfdT = (1559.97166399463) * invT2;
+  k_f = 900 * exp(-(1559.98055384617) * invT);
+  dlnkfdT = (1559.98055384617) * invT2;
   // reverse
   phi_r = sc[5] * sc[21];
   Kc =
@@ -49433,8 +52406,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[2] * sc[19];
-  k_f = 480 * exp(1.5 * logT - (784.917355322202) * invT);
-  dlnkfdT = 1.5 * invT + (784.917355322202) * invT2;
+  k_f = 480 * exp(1.5 * logT - (784.921828351375) * invT);
+  dlnkfdT = 1.5 * invT + (784.921828351375) * invT2;
   // reverse
   phi_r = sc[1] * sc[17];
   Kc =
@@ -49485,8 +52458,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[19];
-  k_f = 330 * exp(1.5 * logT - (244.965872913738) * invT);
-  dlnkfdT = 1.5 * invT + (244.965872913738) * invT2;
+  k_f = 330 * exp(1.5 * logT - (244.967268907199) * invT);
+  dlnkfdT = 1.5 * invT + (244.967268907199) * invT2;
   // reverse
   phi_r = sc[4] * sc[17];
   Kc =
@@ -49537,8 +52510,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[4] * sc[19];
-  k_f = 2.4 * exp(2 * logT - (599.934908972387) * invT);
-  dlnkfdT = 2 * invT + (599.934908972387) * invT2;
+  k_f = 2.4 * exp(2 * logT - (599.938327837228) * invT);
+  dlnkfdT = 2 * invT + (599.938327837228) * invT2;
   // reverse
   phi_r = sc[5] * sc[17];
   Kc =
@@ -49589,8 +52562,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[6] * sc[19];
-  k_f = 0.173 * exp(2.19 * logT - (9057.89998448495) * invT);
-  dlnkfdT = 2.19 * invT + (9057.89998448495) * invT2;
+  k_f = 0.173 * exp(2.19 * logT - (9057.95160297778) * invT);
+  dlnkfdT = 2.19 * invT + (9057.95160297778) * invT2;
   // reverse
   phi_r = sc[10] * sc[17];
   Kc =
@@ -49641,8 +52614,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[10] * sc[19];
-  k_f = 0.1082 * exp(2.16 * logT - (-1810.07034689958) * invT);
-  dlnkfdT = 2.16 * invT + (-1810.07034689958) * invT2;
+  k_f = 0.1082 * exp(2.16 * logT - (-1810.08066199506) * invT);
+  dlnkfdT = 2.16 * invT + (-1810.08066199506) * invT2;
   // reverse
   phi_r = sc[9] * sc[17];
   Kc =
@@ -49693,8 +52666,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[13] * sc[19];
-  k_f = 300000 * exp(-(1006.43333160944) * invT);
-  dlnkfdT = (1006.43333160944) * invT2;
+  k_f = 300000 * exp(-(1006.43906699753) * invT);
+  dlnkfdT = (1006.43906699753) * invT2;
   // reverse
   phi_r = sc[14] * sc[17];
   Kc =
@@ -49745,8 +52718,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[12] * sc[19];
-  k_f = 0.9 * exp(1.94 * logT - (-291.865666166737) * invT);
-  dlnkfdT = 1.94 * invT + (-291.865666166737) * invT2;
+  k_f = 0.9 * exp(1.94 * logT - (-291.867329429284) * invT);
+  dlnkfdT = 1.94 * invT + (-291.867329429284) * invT2;
   // reverse
   phi_r = sc[11] * sc[17];
   Kc =
@@ -49797,8 +52770,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[18] * sc[19];
-  k_f = 0.02 * exp(2 * logT - (6541.81665546136) * invT);
-  dlnkfdT = 2 * invT + (6541.81665546136) * invT2;
+  k_f = 0.02 * exp(2 * logT - (6541.85393548396) * invT);
+  dlnkfdT = 2 * invT + (6541.85393548396) * invT2;
   // reverse
   phi_r = (sc[17] * sc[17]);
   Kc =
@@ -49838,8 +52811,20 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[4] * sc[18];
-  k_f = 3.09e+17 * exp(-4.17 * logT - (815.714215269451) * invT);
-  dlnkfdT = -4.17 * invT + (815.714215269451) * invT2;
+  {
+    const amrex::Real logp[8] = {
+      6.92091826550842, 9.22350335850246, 10.3740753861013, 11.5260884514965,
+      12.6766604790953, 13.8286735444906, 14.9792455720894, 16.1312586374846};
+    const int off[9] = {0, 1, 2, 3, 4, 5, 6, 7, 8};
+    const amrex::Real a[8] = {5.02e+15, 5.31e+16, 1.38e+17, 3.09e+17,
+                              5.45e+17, 6.35e+17, 3.68e+17, 7.29e+16};
+    const amrex::Real b[8] = {-4.24, -4.24, -4.22, -4.17,
+                              -4.09, -3.97, -3.75, -3.41};
+    const amrex::Real ea[8] = {
+      452.344038662041, 595.811927662539, 692.430078094302, 815.718863801499,
+      961.652528516142, 1118.15380343426, 1258.55205328041, 1338.56395910672};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[14];
   Kc = refCinv * (kc_fast ? (inv_ge[4] * inv_ge[18] * ge[14])
@@ -49878,8 +52863,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[14];
-  k_f = 12000000 * exp(-(2999.17132819613) * invT);
-  dlnkfdT = (2999.17132819613) * invT2;
+  k_f = 12000000 * exp(-(2999.18841965264) * invT);
+  dlnkfdT = (2999.18841965264) * invT2;
   // reverse
   phi_r = sc[4] * sc[13];
   Kc =
@@ -49930,8 +52915,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[4] * sc[14];
-  k_f = 1700000 * exp(-(-261.672666218454) * invT);
-  dlnkfdT = (-261.672666218454) * invT2;
+  k_f = 1700000 * exp(-(-261.674157419358) * invT);
+  dlnkfdT = (-261.674157419358) * invT2;
   // reverse
   phi_r = sc[5] * sc[13];
   Kc =
@@ -49982,8 +52967,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = (sc[14] * sc[14]);
-  k_f = 3.5e-07 * exp(3.64 * logT - (6109.0503228693) * invT);
-  dlnkfdT = 3.64 * invT + (6109.0503228693) * invT2;
+  k_f = 3.5e-07 * exp(3.64 * logT - (6109.08513667502) * invT);
+  dlnkfdT = 3.64 * invT + (6109.08513667502) * invT2;
   // reverse
   phi_r = sc[5] * sc[13] * sc[18];
   Kc = refC * (kc_fast
@@ -50035,8 +53020,19 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[2] * sc[14];
-  k_f = 4300 * exp(0.98 * logT - (2048.09182982521) * invT);
-  dlnkfdT = 0.98 * invT + (2048.09182982521) * invT2;
+  {
+    const amrex::Real logp[8] = {
+      6.92091826550842, 9.22350335850246, 10.3740753861013, 11.5260884514965,
+      12.6766604790953, 13.8286735444906, 14.9792455720894, 16.1312586374846};
+    const int off[9] = {0, 1, 2, 3, 4, 5, 6, 7, 8};
+    const amrex::Real a[8] = {3910, 3930,  3970,  4300,
+                              7040, 26000, 79100, 27900};
+    const amrex::Real b[8] = {0.99, 0.99, 0.99, 0.98, 0.92, 0.76, 0.64, 0.8};
+    const amrex::Real ea[8] = {
+      2037.5358911365,  2037.5358911365,  2038.5423302035,  2048.10350133998,
+      2126.10252903229, 2383.24771065015, 2777.26860537969, 3092.78725288341};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[5] * sc[18];
   Kc =
@@ -50087,8 +53083,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[13] * sc[26];
-  k_f = 90000000 * exp(-(17008.7233041995) * invT);
-  dlnkfdT = (17008.7233041995) * invT2;
+  k_f = 90000000 * exp(-(17008.8202322583) * invT);
+  dlnkfdT = (17008.8202322583) * invT2;
   // reverse
   phi_r = sc[18] * sc[25];
   Kc =
@@ -50139,8 +53135,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[21] * sc[26];
-  k_f = 270000 * exp(-(10183.5956658901) * invT);
-  dlnkfdT = (10183.5956658901) * invT2;
+  k_f = 270000 * exp(-(10183.6536994145) * invT);
+  dlnkfdT = (10183.6536994145) * invT2;
   // reverse
   phi_r = sc[7] * sc[25];
   Kc =
@@ -50243,8 +53239,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[17] * sc[32];
-  k_f = 5.8e-07 * exp(3.84 * logT - (57.8699165675428) * invT);
-  dlnkfdT = 3.84 * invT + (57.8699165675428) * invT2;
+  k_f = 5.8e-07 * exp(3.84 * logT - (57.8702463523581) * invT);
+  dlnkfdT = 3.84 * invT + (57.8702463523581) * invT2;
   // reverse
   phi_r = sc[18] * sc[33];
   Kc =
@@ -50479,8 +53475,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[12] * sc[27];
-  k_f = 0.0015 * exp(3.01 * logT - (5001.97365809891) * invT);
-  dlnkfdT = 3.01 * invT + (5001.97365809891) * invT2;
+  k_f = 0.0015 * exp(3.01 * logT - (5002.00216297773) * invT);
+  dlnkfdT = 3.01 * invT + (5002.00216297773) * invT2;
   // reverse
   phi_r = sc[11] * sc[28];
   Kc =
@@ -50531,8 +53527,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[13] * sc[27];
-  k_f = 1.1e-07 * exp(4.28 * logT - (13234.5983106641) * invT);
-  dlnkfdT = 4.28 * invT + (13234.5983106641) * invT2;
+  k_f = 1.1e-07 * exp(4.28 * logT - (13234.6737310175) * invT);
+  dlnkfdT = 4.28 * invT + (13234.6737310175) * invT2;
   // reverse
   phi_r = sc[14] * sc[28];
   Kc =
@@ -50583,8 +53579,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[13] * sc[27];
-  k_f = 7.4e-05 * exp(3.42 * logT - (16656.4716381362) * invT);
-  dlnkfdT = 3.42 * invT + (16656.4716381362) * invT2;
+  k_f = 7.4e-05 * exp(3.42 * logT - (16656.5665588091) * invT);
+  dlnkfdT = 3.42 * invT + (16656.5665588091) * invT2;
   // reverse
   phi_r = sc[14] * sc[28];
   Kc =
@@ -50635,8 +53631,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[12] * sc[28];
-  k_f = 2.8 * exp(1.94 * logT - (4634.62549206147) * invT);
-  dlnkfdT = 1.94 * invT + (4634.62549206147) * invT2;
+  k_f = 2.8 * exp(1.94 * logT - (4634.65190352363) * invT);
+  dlnkfdT = 1.94 * invT + (4634.65190352363) * invT2;
   // reverse
   phi_r = sc[15] * sc[27];
   Kc =
@@ -50687,8 +53683,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[12] * sc[28];
-  k_f = 1.6 * exp(1.87 * logT - (3809.35016014173) * invT);
-  dlnkfdT = 1.87 * invT + (3809.35016014173) * invT2;
+  k_f = 1.6 * exp(1.87 * logT - (3809.37186858566) * invT);
+  dlnkfdT = 1.87 * invT + (3809.37186858566) * invT2;
   // reverse
   phi_r = sc[11] * sc[31];
   Kc =
@@ -50791,8 +53787,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[19] * sc[28];
-  k_f = 1.6 * exp(1.87 * logT - (1490.02454744777) * invT);
-  dlnkfdT = 1.87 * invT + (1490.02454744777) * invT2;
+  k_f = 1.6 * exp(1.87 * logT - (1490.03303868985) * invT);
+  dlnkfdT = 1.87 * invT + (1490.03303868985) * invT2;
   // reverse
   phi_r = sc[17] * sc[27];
   Kc =
@@ -50843,8 +53839,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[17] * sc[28];
-  k_f = 150000 * exp(0.76 * logT - (175.119399700042) * invT);
-  dlnkfdT = 0.76 * invT + (175.119399700042) * invT2;
+  k_f = 150000 * exp(0.76 * logT - (175.12039765757) * invT);
+  dlnkfdT = 0.76 * invT + (175.12039765757) * invT2;
   // reverse
   phi_r = sc[18] * sc[27];
   Kc =
@@ -50895,8 +53891,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[18] * sc[28];
-  k_f = 1.5e-07 * exp(3.52 * logT - (1987.70582992864) * invT);
-  dlnkfdT = 3.52 * invT + (1987.70582992864) * invT2;
+  k_f = 1.5e-07 * exp(3.52 * logT - (1987.71715732012) * invT);
+  dlnkfdT = 3.52 * invT + (1987.71715732012) * invT2;
   // reverse
   phi_r = sc[4] * sc[52];
   Kc =
@@ -51051,8 +54047,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[18] * sc[35];
-  k_f = 7500000 * exp(-(1014.98801492812) * invT);
-  dlnkfdT = (1014.98801492812) * invT2;
+  k_f = 7500000 * exp(-(1014.99379906701) * invT);
+  dlnkfdT = (1014.99379906701) * invT2;
   // reverse
   phi_r = sc[17] * sc[33];
   Kc =
@@ -51155,8 +54151,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[13] * sc[35];
-  k_f = 6000000 * exp(-(1149.85008136378) * invT);
-  dlnkfdT = (1149.85008136378) * invT2;
+  k_f = 6000000 * exp(-(1149.85663404468) * invT);
+  dlnkfdT = (1149.85663404468) * invT2;
   // reverse
   phi_r = sc[14] * sc[33];
   Kc =
@@ -51259,8 +54255,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[18] * sc[29];
-  k_f = 1400000 * exp(-(-359.799916050375) * invT);
-  dlnkfdT = (-359.799916050375) * invT2;
+  k_f = 1400000 * exp(-(-359.801966451618) * invT);
+  dlnkfdT = (-359.801966451618) * invT2;
   // reverse
   phi_r = sc[13] * sc[35];
   Kc =
@@ -51311,8 +54307,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[53];
-  k_f = 1.299e+57 * exp(-13.41 * logT - (37016.6179365952) * invT);
-  dlnkfdT = -13.41 * invT + (37016.6179365952) * invT2;
+  k_f = 1.299e+57 * exp(-13.41 * logT - (37016.8288841692) * invT);
+  dlnkfdT = -13.41 * invT + (37016.8288841692) * invT2;
   // reverse
   phi_r = sc[18] * sc[35];
   Kc = refC * (kc_fast ? (ge[18] * ge[35] * inv_ge[53])
@@ -51351,8 +54347,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[12] * sc[37];
-  k_f = 2.4669e-06 * exp(3.564 * logT - (2080.0712489371) * invT);
-  dlnkfdT = 3.564 * invT + (2080.0712489371) * invT2;
+  k_f = 2.4669e-06 * exp(3.564 * logT - (2080.08310269382) * invT);
+  dlnkfdT = 3.564 * invT + (2080.08310269382) * invT2;
   // reverse
   phi_r = sc[11] * sc[35];
   Kc =
@@ -51403,8 +54399,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[12] * sc[37];
-  k_f = 3.55145e-06 * exp(3.7243 * logT - (2016.15266804658) * invT);
-  dlnkfdT = 3.7243 * invT + (2016.15266804658) * invT2;
+  k_f = 3.55145e-06 * exp(3.7243 * logT - (2016.16415754881) * invT);
+  dlnkfdT = 3.7243 * invT + (2016.16415754881) * invT2;
   // reverse
   phi_r = sc[11] * sc[44];
   Kc =
@@ -51455,8 +54451,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[12] * sc[44];
-  k_f = 1.3 * exp(1.94 * logT - (578.699165675428) * invT);
-  dlnkfdT = 1.94 * invT + (578.699165675428) * invT2;
+  k_f = 1.3 * exp(1.94 * logT - (578.702463523581) * invT);
+  dlnkfdT = 1.94 * invT + (578.702463523581) * invT2;
   // reverse
   phi_r = sc[11] * sc[33];
   Kc =
@@ -51507,8 +54503,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[12] * sc[44];
-  k_f = 5.6 * exp(1.94 * logT - (7333.37647077218) * invT);
-  dlnkfdT = 1.94 * invT + (7333.37647077218) * invT2;
+  k_f = 5.6 * exp(1.94 * logT - (7333.41826167751) * invT);
+  dlnkfdT = 1.94 * invT + (7333.41826167751) * invT2;
   // reverse
   phi_r = sc[15] * sc[37];
   Kc =
@@ -51559,8 +54555,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[12] * sc[35];
-  k_f = 3.3 * exp(1.94 * logT - (-578.699165675428) * invT);
-  dlnkfdT = 1.94 * invT + (-578.699165675428) * invT2;
+  k_f = 3.3 * exp(1.94 * logT - (-578.702463523581) * invT);
+  dlnkfdT = 1.94 * invT + (-578.702463523581) * invT2;
   // reverse
   phi_r = sc[11] * sc[33];
   Kc =
@@ -51611,8 +54607,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[6] * sc[52];
-  k_f = 3000000 * exp(-(2999.67454486193) * invT);
-  dlnkfdT = (2999.67454486193) * invT2;
+  k_f = 3000000 * exp(-(2999.69163918614) * invT);
+  dlnkfdT = (2999.69163918614) * invT2;
   // reverse
   phi_r = sc[18] * sc[33];
   Kc =
@@ -51663,8 +54659,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[13] * sc[39];
-  k_f = 3.3e-06 * exp(3.84 * logT - (12026.8783127328) * invT);
-  dlnkfdT = 3.84 * invT + (12026.8783127328) * invT2;
+  k_f = 3.3e-06 * exp(3.84 * logT - (12026.9468506205) * invT);
+  dlnkfdT = 3.84 * invT + (12026.9468506205) * invT2;
   // reverse
   phi_r = sc[14] * sc[38];
   Kc =
@@ -51715,8 +54711,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[13] * sc[39];
-  k_f = 8.5e-05 * exp(3.45 * logT - (16102.933305751) * invT);
-  dlnkfdT = 3.45 * invT + (16102.933305751) * invT2;
+  k_f = 8.5e-05 * exp(3.45 * logT - (16103.0250719605) * invT);
+  dlnkfdT = 3.45 * invT + (16103.0250719605) * invT2;
   // reverse
   phi_r = sc[14] * sc[38];
   Kc =
@@ -51923,8 +54919,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[13] * sc[41];
-  k_f = 2000000000 * exp(-0.68 * logT - (719.599832100749) * invT);
-  dlnkfdT = -0.68 * invT + (719.599832100749) * invT2;
+  k_f = 2000000000 * exp(-0.68 * logT - (719.603932903235) * invT);
+  dlnkfdT = -0.68 * invT + (719.603932903235) * invT2;
   // reverse
   phi_r = sc[14] * sc[42];
   Kc =
@@ -51975,8 +54971,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[18] * sc[45];
-  k_f = 1400000 * exp(-(-359.799916050375) * invT);
-  dlnkfdT = (-359.799916050375) * invT2;
+  k_f = 1400000 * exp(-(-359.801966451618) * invT);
+  dlnkfdT = (-359.801966451618) * invT2;
   // reverse
   phi_r = sc[13] * sc[47];
   Kc =
@@ -52027,8 +55023,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[13] * sc[34];
-  k_f = 3.1698e-05 * exp(3.7653 * logT - (16010.3917609095) * invT);
-  dlnkfdT = 3.7653 * invT + (16010.3917609095) * invT2;
+  k_f = 3.1698e-05 * exp(3.7653 * logT - (16010.4829997501) * invT);
+  dlnkfdT = 3.7653 * invT + (16010.4829997501) * invT2;
   // reverse
   phi_r = sc[14] * sc[40];
   Kc =
@@ -52079,8 +55075,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[13] * sc[42];
-  k_f = 3.1698e-05 * exp(3.7653 * logT - (16010.3917609095) * invT);
-  dlnkfdT = 3.7653 * invT + (16010.3917609095) * invT2;
+  k_f = 3.1698e-05 * exp(3.7653 * logT - (16010.4829997501) * invT);
+  dlnkfdT = 3.7653 * invT + (16010.4829997501) * invT2;
   // reverse
   phi_r = sc[14] * sc[49];
   Kc =
@@ -52131,8 +55127,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[13] * sc[33];
-  k_f = 0.0016 * exp(2.77 * logT - (6909.1648214988) * invT);
-  dlnkfdT = 2.77 * invT + (6909.1648214988) * invT2;
+  k_f = 0.0016 * exp(2.77 * logT - (6909.20419493805) * invT);
+  dlnkfdT = 2.77 * invT + (6909.20419493805) * invT2;
   // reverse
   phi_r = sc[14] * sc[32];
   Kc =
@@ -52235,8 +55231,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[13] * sc[50];
-  k_f = 6.175e-06 * exp(3.83 * logT - (12127.5216458937) * invT);
-  dlnkfdT = 3.83 * invT + (12127.5216458937) * invT2;
+  k_f = 6.175e-06 * exp(3.83 * logT - (12127.5907573203) * invT);
+  dlnkfdT = 3.83 * invT + (12127.5907573203) * invT2;
   // reverse
   phi_r = sc[14] * sc[51];
   Kc =
@@ -52287,8 +55283,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[13] * sc[50];
-  k_f = 0.0001225 * exp(3.5 * logT - (16404.8633052339) * invT);
-  dlnkfdT = 3.5 * invT + (16404.8633052339) * invT2;
+  k_f = 0.0001225 * exp(3.5 * logT - (16404.9567920598) * invT);
+  dlnkfdT = 3.5 * invT + (16404.9567920598) * invT2;
   // reverse
   phi_r = sc[14] * sc[51];
   Kc =
@@ -52339,8 +55335,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[13] * sc[50];
-  k_f = 4.125e-06 * exp(3.69 * logT - (10617.8716484796) * invT);
-  dlnkfdT = 3.69 * invT + (10617.8716484796) * invT2;
+  k_f = 4.125e-06 * exp(3.69 * logT - (10617.932156824) * invT);
+  dlnkfdT = 3.69 * invT + (10617.932156824) * invT2;
   // reverse
   phi_r = sc[14] * sc[55];
   Kc =
@@ -52391,8 +55387,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[13] * sc[50];
-  k_f = 4.5e-05 * exp(3.38 * logT - (14995.8566409806) * invT);
-  dlnkfdT = 3.38 * invT + (14995.8566409806) * invT2;
+  k_f = 4.5e-05 * exp(3.38 * logT - (14995.9420982632) * invT);
+  dlnkfdT = 3.38 * invT + (14995.9420982632) * invT2;
   // reverse
   phi_r = sc[14] * sc[55];
   Kc =
@@ -52443,8 +55439,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[17] * sc[51];
-  k_f = 150000 * exp(0.76 * logT - (175.119399700042) * invT);
-  dlnkfdT = 0.76 * invT + (175.119399700042) * invT2;
+  k_f = 150000 * exp(0.76 * logT - (175.12039765757) * invT);
+  dlnkfdT = 0.76 * invT + (175.12039765757) * invT2;
   // reverse
   phi_r = sc[18] * sc[50];
   Kc =
@@ -52495,8 +55491,8 @@ aJacobian_precond(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[17] * sc[55];
-  k_f = 150000 * exp(0.76 * logT - (175.119399700042) * invT);
-  dlnkfdT = 0.76 * invT + (175.119399700042) * invT2;
+  k_f = 150000 * exp(0.76 * logT - (175.12039765757) * invT);
+  dlnkfdT = 0.76 * invT + (175.12039765757) * invT2;
   // reverse
   phi_r = sc[18] * sc[50];
   Kc =
@@ -52626,7 +55622,7 @@ aJacobian(
   const amrex::Real logT = log(T);
 
   // reference concentration: P_atm / (RT) in inverse mol/m^3
-  amrex::Real refC = 101325 / 8.31446 / T;
+  amrex::Real refC = 101325 / 8.31446261815324 / T;
   amrex::Real refCinv = 1.0 / refC;
 
   // compute the mixture concentration
@@ -52634,6 +55630,10 @@ aJacobian(
   for (int k = 0; k < 61; ++k) {
     mixture += sc[k];
   }
+
+  // ln of the pressure for the PLOG rates: 101325 Pa
+  const amrex::Real logP = 11.5260884514965;
+  amrex::Real dlnkfdlnP;
 
   // compute the Gibbs free energy
   amrex::Real g_RT[61];
@@ -52672,13 +55672,13 @@ aJacobian(
           (0 - 1) * sc[6] + (0.4 - 1) * sc[8];
   // forward
   phi_f = sc[2] * sc[4];
-  k_f = 25000000 * exp(0.234 * logT - (-57.366699901738) * invT);
-  dlnkfdT = 0.234 * invT + (-57.366699901738) * invT2;
+  k_f = 25000000 * exp(0.234 * logT - (-57.3670268188593) * invT);
+  dlnkfdT = 0.234 * invT + (-57.3670268188593) * invT2;
   // pressure-fall-off
-  k_0 = 4.53e+21 * exp(-1.81 * logT - (247.582599575922) * invT);
+  k_0 = 4.53e+21 * exp(-1.81 * logT - (247.584010481393) * invT);
   Pr = 1e-12 * alpha / k_f * k_0;
   fPr = Pr / (1.0 + Pr);
-  dlnk0dT = -1.81 * invT + (247.582599575922) * invT2;
+  dlnk0dT = -1.81 * invT + (247.584010481393) * invT2;
   dlogPrdT = log10e * (dlnk0dT - dlnkfdT);
   dlogfPrdT = dlogPrdT / (1.0 + Pr);
   // Troe form
@@ -52843,13 +55843,13 @@ aJacobian(
           (1.86 - 1) * sc[25] + (2.4 - 1) * sc[26];
   // forward
   phi_f = sc[9];
-  k_f = 2000000000000 * exp(0.9 * logT - (24531.3092413143) * invT);
-  dlnkfdT = 0.9 * invT + (24531.3092413143) * invT2;
+  k_f = 2000000000000 * exp(0.9 * logT - (24531.4490385313) * invT);
+  dlnkfdT = 0.9 * invT + (24531.4490385313) * invT2;
   // pressure-fall-off
-  k_0 = 2.35302e+24 * exp(-2.2929 * logT - (24528.4912279858) * invT);
+  k_0 = 2.35302e+24 * exp(-2.2929 * logT - (24528.6310091437) * invT);
   Pr = 1e-6 * alpha / k_f * k_0;
   fPr = Pr / (1.0 + Pr);
-  dlnk0dT = -2.2929 * invT + (24528.4912279858) * invT2;
+  dlnk0dT = -2.2929 * invT + (24528.6310091437) * invT2;
   dlogPrdT = log10e * (dlnk0dT - dlnkfdT);
   dlogfPrdT = dlogPrdT / (1.0 + Pr);
   // Troe form
@@ -53010,10 +56010,10 @@ aJacobian(
   k_f = 4660000 * exp(0.44 * logT);
   dlnkfdT = 0.44 * invT;
   // pressure-fall-off
-  k_0 = 4.0662e+19 * exp(-1.4 * logT - (-90.8492271943867) * invT);
+  k_0 = 4.0662e+19 * exp(-1.4 * logT - (-90.8497449192667) * invT);
   Pr = 1e-12 * alpha / k_f * k_0;
   fPr = Pr / (1.0 + Pr);
-  dlnk0dT = -1.4 * invT + (-90.8492271943867) * invT2;
+  dlnk0dT = -1.4 * invT + (-90.8497449192667) * invT2;
   dlogPrdT = log10e * (dlnk0dT - dlnkfdT);
   dlogfPrdT = dlogPrdT / (1.0 + Pr);
   // Troe form
@@ -53192,10 +56192,10 @@ aJacobian(
   k_f = 4660000 * exp(0.44 * logT);
   dlnkfdT = 0.44 * invT;
   // pressure-fall-off
-  k_0 = 1.91e+20 * exp(-1.5568 * logT - (127.746582781186) * invT);
+  k_0 = 1.91e+20 * exp(-1.5568 * logT - (127.747310773997) * invT);
   Pr = 1e-12 * alpha / k_f * k_0;
   fPr = Pr / (1.0 + Pr);
-  dlnk0dT = -1.5568 * invT + (127.746582781186) * invT2;
+  dlnk0dT = -1.5568 * invT + (127.747310773997) * invT2;
   dlogPrdT = log10e * (dlnk0dT - dlnkfdT);
   dlogfPrdT = dlogPrdT / (1.0 + Pr);
   // Troe form
@@ -53496,10 +56496,10 @@ aJacobian(
   k_f = 69300000 * exp(0.18 * logT);
   dlnkfdT = 0.18 * invT;
   // pressure-fall-off
-  k_0 = 1.134e+31 * exp(-4.115 * logT - (1126.19889807096) * invT);
+  k_0 = 1.134e+31 * exp(-4.115 * logT - (1126.20531597024) * invT);
   Pr = 1e-12 * alpha / k_f * k_0;
   fPr = Pr / (1.0 + Pr);
-  dlnk0dT = -4.115 * invT + (1126.19889807096) * invT2;
+  dlnk0dT = -4.115 * invT + (1126.20531597024) * invT2;
   dlogPrdT = log10e * (dlnk0dT - dlnkfdT);
   dlogfPrdT = dlogPrdT / (1.0 + Pr);
   // Troe form
@@ -53676,10 +56676,10 @@ aJacobian(
   k_f = 600000000;
   dlnkfdT = 0.0;
   // pressure-fall-off
-  k_0 = 1.04e+26 * exp(-2.76 * logT - (805.146665287552) * invT);
+  k_0 = 1.04e+26 * exp(-2.76 * logT - (805.151253598025) * invT);
   Pr = 1e-12 * alpha / k_f * k_0;
   fPr = Pr / (1.0 + Pr);
-  dlnk0dT = -2.76 * invT + (805.146665287552) * invT2;
+  dlnk0dT = -2.76 * invT + (805.151253598025) * invT2;
   dlogPrdT = log10e * (dlnk0dT - dlnkfdT);
   dlogfPrdT = dlogPrdT / (1.0 + Pr);
   // Troe form
@@ -53998,13 +56998,13 @@ aJacobian(
   alpha = mixture;
   // forward
   phi_f = sc[30];
-  k_f = 4.04972e+19 * exp(-1.153 * logT - (22267.5890701917) * invT);
-  dlnkfdT = -1.153 * invT + (22267.5890701917) * invT2;
+  k_f = 4.04972e+19 * exp(-1.153 * logT - (22267.7159670871) * invT);
+  dlnkfdT = -1.153 * invT + (22267.7159670871) * invT2;
   // pressure-fall-off
-  k_0 = 3.80285e+42 * exp(-7.502 * logT - (23528.4487480321) * invT);
+  k_0 = 3.80285e+42 * exp(-7.502 * logT - (23528.5828302216) * invT);
   Pr = 1e-6 * alpha / k_f * k_0;
   fPr = Pr / (1.0 + Pr);
-  dlnk0dT = -7.502 * invT + (23528.4487480321) * invT2;
+  dlnk0dT = -7.502 * invT + (23528.5828302216) * invT2;
   dlogPrdT = log10e * (dlnk0dT - dlnkfdT);
   dlogfPrdT = dlogPrdT / (1.0 + Pr);
   // Troe form
@@ -54143,13 +57143,13 @@ aJacobian(
   alpha = mixture;
   // forward
   phi_f = sc[37];
-  k_f = 2.084e+18 * exp(-0.615 * logT - (46567.9721835682) * invT);
-  dlnkfdT = -0.615 * invT + (46567.9721835682) * invT2;
+  k_f = 2.084e+18 * exp(-0.615 * logT - (46568.2375616959) * invT);
+  dlnkfdT = -0.615 * invT + (46568.2375616959) * invT2;
   // pressure-fall-off
-  k_0 = 1.5e+43 * exp(-6.995 * logT - (49311.3081588693) * invT);
+  k_0 = 1.5e+43 * exp(-6.995 * logT - (49311.5891705178) * invT);
   Pr = 1e-6 * alpha / k_f * k_0;
   fPr = Pr / (1.0 + Pr);
-  dlnk0dT = -6.995 * invT + (49311.3081588693) * invT2;
+  dlnk0dT = -6.995 * invT + (49311.5891705178) * invT2;
   dlogPrdT = log10e * (dlnk0dT - dlnkfdT);
   dlogfPrdT = dlogPrdT / (1.0 + Pr);
   // Troe form
@@ -54288,13 +57288,13 @@ aJacobian(
   alpha = mixture;
   // forward
   phi_f = sc[37];
-  k_f = 0.007896 * exp(5.038 * logT - (42505.4033971936) * invT);
-  dlnkfdT = 5.038 * invT + (42505.4033971936) * invT2;
+  k_f = 0.007896 * exp(5.038 * logT - (42505.6456238536) * invT);
+  dlnkfdT = 5.038 * invT + (42505.6456238536) * invT2;
   // pressure-fall-off
-  k_0 = 3.39e+42 * exp(-7.244 * logT - (52953.4897426307) * invT);
+  k_0 = 3.39e+42 * exp(-7.244 * logT - (52953.7915100751) * invT);
   Pr = 1e-6 * alpha / k_f * k_0;
   fPr = Pr / (1.0 + Pr);
-  dlnk0dT = -7.244 * invT + (52953.4897426307) * invT2;
+  dlnk0dT = -7.244 * invT + (52953.7915100751) * invT2;
   dlogPrdT = log10e * (dlnk0dT - dlnkfdT);
   dlogfPrdT = dlogPrdT / (1.0 + Pr);
   // Troe form
@@ -54433,13 +57433,13 @@ aJacobian(
   alpha = mixture;
   // forward
   phi_f = sc[2] * sc[32];
-  k_f = 1090000 * exp(0.48 * logT - (-130.836333109227) * invT);
-  dlnkfdT = 0.48 * invT + (-130.836333109227) * invT2;
+  k_f = 1090000 * exp(0.48 * logT - (-130.837078709679) * invT);
+  dlnkfdT = 0.48 * invT + (-130.837078709679) * invT2;
   // pressure-fall-off
-  k_0 = 1.35e+24 * exp(-2.57 * logT - (717.083748771726) * invT);
+  k_0 = 1.35e+24 * exp(-2.57 * logT - (717.087835235741) * invT);
   Pr = 1e-12 * alpha / k_f * k_0;
   fPr = Pr / (1.0 + Pr);
-  dlnk0dT = -2.57 * invT + (717.083748771726) * invT2;
+  dlnk0dT = -2.57 * invT + (717.087835235741) * invT2;
   dlogPrdT = log10e * (dlnk0dT - dlnkfdT);
   dlogfPrdT = dlogPrdT / (1.0 + Pr);
   // Troe form
@@ -54578,13 +57578,13 @@ aJacobian(
   alpha = mixture;
   // forward
   phi_f = sc[1] * sc[26];
-  k_f = 43 * exp(1.5 * logT - (40056.0465980557) * invT);
-  dlnkfdT = 1.5 * invT + (40056.0465980557) * invT2;
+  k_f = 43 * exp(1.5 * logT - (40056.2748665018) * invT);
+  dlnkfdT = 1.5 * invT + (40056.2748665018) * invT2;
   // pressure-fall-off
-  k_0 = 5.07e+27 * exp(-3.42 * logT - (42445.3193272965) * invT);
+  k_0 = 5.07e+27 * exp(-3.42 * logT - (42445.5612115539) * invT);
   Pr = 1e-12 * alpha / k_f * k_0;
   fPr = Pr / (1.0 + Pr);
-  dlnk0dT = -3.42 * invT + (42445.3193272965) * invT2;
+  dlnk0dT = -3.42 * invT + (42445.5612115539) * invT2;
   dlogPrdT = log10e * (dlnk0dT - dlnkfdT);
   dlogfPrdT = dlogPrdT / (1.0 + Pr);
   // Troe form
@@ -54725,13 +57725,13 @@ aJacobian(
           (2.5 - 1) * sc[33] + (3 - 1) * sc[39];
   // forward
   phi_f = sc[44];
-  k_f = 56692000000 * exp(0.811 * logT - (19919.8317158798) * invT);
-  dlnkfdT = 0.811 * invT + (19919.8317158798) * invT2;
+  k_f = 56692000000 * exp(0.811 * logT - (19919.9452335486) * invT);
+  dlnkfdT = 0.811 * invT + (19919.9452335486) * invT2;
   // pressure-fall-off
-  k_0 = 2.6923e+21 * exp(-1.99 * logT - (12077.1999793133) * invT);
+  k_0 = 2.6923e+21 * exp(-1.99 * logT - (12077.2688039704) * invT);
   Pr = 1e-6 * alpha / k_f * k_0;
   fPr = Pr / (1.0 + Pr);
-  dlnk0dT = -1.99 * invT + (12077.1999793133) * invT2;
+  dlnk0dT = -1.99 * invT + (12077.2688039704) * invT2;
   dlogPrdT = log10e * (dlnk0dT - dlnkfdT);
   dlogfPrdT = dlogPrdT / (1.0 + Pr);
   // Troe form
@@ -54917,13 +57917,13 @@ aJacobian(
           (3 - 1) * sc[39];
   // forward
   phi_f = sc[35];
-  k_f = 11300000000 * exp(1.21 * logT - (12119.9230742401) * invT);
-  dlnkfdT = 1.21 * invT + (12119.9230742401) * invT2;
+  k_f = 11300000000 * exp(1.21 * logT - (12119.9921423644) * invT);
+  dlnkfdT = 1.21 * invT + (12119.9921423644) * invT2;
   // pressure-fall-off
-  k_0 = 6.022e+16 * exp(-0.547 * logT - (9069.92686279769) * invT);
+  k_0 = 6.022e+16 * exp(-0.547 * logT - (9069.97854982841) * invT);
   Pr = 1e-6 * alpha / k_f * k_0;
   fPr = Pr / (1.0 + Pr);
-  dlnk0dT = -0.547 * invT + (9069.92686279769) * invT2;
+  dlnk0dT = -0.547 * invT + (9069.97854982841) * invT2;
   dlogPrdT = log10e * (dlnk0dT - dlnkfdT);
   dlogfPrdT = dlogPrdT / (1.0 + Pr);
   // Troe form
@@ -55109,13 +58109,13 @@ aJacobian(
           (3 - 1) * sc[39];
   // forward
   phi_f = sc[2] * sc[38];
-  k_f = 521000000000 * exp(-0.99 * logT - (795.082331971457) * invT);
-  dlnkfdT = -0.99 * invT + (795.082331971457) * invT2;
+  k_f = 521000000000 * exp(-0.99 * logT - (795.08686292805) * invT);
+  dlnkfdT = -0.99 * invT + (795.08686292805) * invT2;
   // pressure-fall-off
-  k_0 = 1.99e+41 * exp(-7.08 * logT - (3364.00341090455) * invT);
+  k_0 = 1.99e+41 * exp(-7.08 * logT - (3364.02258143925) * invT);
   Pr = 1e-12 * alpha / k_f * k_0;
   fPr = Pr / (1.0 + Pr);
-  dlnk0dT = -7.08 * invT + (3364.00341090455) * invT2;
+  dlnk0dT = -7.08 * invT + (3364.02258143925) * invT2;
   dlogPrdT = log10e * (dlnk0dT - dlnkfdT);
   dlogfPrdT = dlogPrdT / (1.0 + Pr);
   // Troe form
@@ -55289,13 +58289,13 @@ aJacobian(
   alpha = mixture + (5 - 1) * sc[5] + (3 - 1) * sc[25] + sc[26];
   // forward
   phi_f = (sc[28] * sc[28]);
-  k_f = 235000000 * exp(-0.337 * logT - (-2.48639354574112) * invT);
-  dlnkfdT = -0.337 * invT + (-2.48639354574112) * invT2;
+  k_f = 235000000 * exp(-0.337 * logT - (-2.4864077150174) * invT);
+  dlnkfdT = -0.337 * invT + (-2.4864077150174) * invT2;
   // pressure-fall-off
-  k_0 = 8.054e+31 * exp(-3.75 * logT - (493.957479153913) * invT);
+  k_0 = 8.054e+31 * exp(-3.75 * logT - (493.960294082388) * invT);
   Pr = 1e-12 * alpha / k_f * k_0;
   fPr = Pr / (1.0 + Pr);
-  dlnk0dT = -3.75 * invT + (493.957479153913) * invT2;
+  dlnk0dT = -3.75 * invT + (493.960294082388) * invT2;
   dlogPrdT = log10e * (dlnk0dT - dlnkfdT);
   dlogfPrdT = dlogPrdT / (1.0 + Pr);
   // Troe form
@@ -55438,13 +58438,13 @@ aJacobian(
           (3 - 1) * sc[39];
   // forward
   phi_f = sc[2] * sc[34];
-  k_f = 956.9 * exp(1.463 * logT - (681.858582165395) * invT);
-  dlnkfdT = 1.463 * invT + (681.858582165395) * invT2;
+  k_f = 956.9 * exp(1.463 * logT - (681.862467890828) * invT);
+  dlnkfdT = 1.463 * invT + (681.862467890828) * invT2;
   // pressure-fall-off
-  k_0 = 1.419e+39 * exp(-6.642 * logT - (2903.05694502743) * invT);
+  k_0 = 1.419e+39 * exp(-6.642 * logT - (2903.07348875438) * invT);
   Pr = 1e-12 * alpha / k_f * k_0;
   fPr = Pr / (1.0 + Pr);
-  dlnk0dT = -6.642 * invT + (2903.05694502743) * invT2;
+  dlnk0dT = -6.642 * invT + (2903.07348875438) * invT2;
   dlogPrdT = log10e * (dlnk0dT - dlnkfdT);
   dlogfPrdT = dlogPrdT / (1.0 + Pr);
   // Troe form
@@ -55625,13 +58625,13 @@ aJacobian(
           sc[27] + (3 - 1) * sc[39];
   // forward
   phi_f = sc[2] * sc[43];
-  k_f = 17100 * exp(1.266 * logT - (1363.21394766499) * invT);
-  dlnkfdT = 1.266 * invT + (1363.21394766499) * invT2;
+  k_f = 17100 * exp(1.266 * logT - (1363.22171624816) * invT);
+  dlnkfdT = 1.266 * invT + (1363.22171624816) * invT2;
   // pressure-fall-off
-  k_0 = 6.346e+31 * exp(-4.664 * logT - (1902.15899674184) * invT);
+  k_0 = 6.346e+31 * exp(-4.664 * logT - (1902.16983662533) * invT);
   Pr = 1e-12 * alpha / k_f * k_0;
   fPr = Pr / (1.0 + Pr);
-  dlnk0dT = -4.664 * invT + (1902.15899674184) * invT2;
+  dlnk0dT = -4.664 * invT + (1902.16983662533) * invT2;
   dlogPrdT = log10e * (dlnk0dT - dlnkfdT);
   dlogfPrdT = dlogPrdT / (1.0 + Pr);
   // Troe form
@@ -55814,13 +58814,13 @@ aJacobian(
   alpha = mixture;
   // forward
   phi_f = sc[48];
-  k_f = 2.72e+22 * exp(-1.74 * logT - (43455.2751755666) * invT);
-  dlnkfdT = -1.74 * invT + (43455.2751755666) * invT2;
+  k_f = 2.72e+22 * exp(-1.74 * logT - (43455.5228152859) * invT);
+  dlnkfdT = -1.74 * invT + (43455.5228152859) * invT2;
   // pressure-fall-off
-  k_0 = 1.144e+59 * exp(-11.3 * logT - (48264.7684589952) * invT);
+  k_0 = 1.144e+59 * exp(-11.3 * logT - (48265.0435067004) * invT);
   Pr = 1e-6 * alpha / k_f * k_0;
   fPr = Pr / (1.0 + Pr);
-  dlnk0dT = -11.3 * invT + (48264.7684589952) * invT2;
+  dlnk0dT = -11.3 * invT + (48265.0435067004) * invT2;
   dlogPrdT = log10e * (dlnk0dT - dlnkfdT);
   dlogfPrdT = dlogPrdT / (1.0 + Pr);
   // Troe form
@@ -55961,13 +58961,13 @@ aJacobian(
           (3 - 1) * sc[39];
   // forward
   phi_f = sc[26] * sc[31];
-  k_f = 810000 * exp(0.5 * logT - (2269.50716277929) * invT);
-  dlnkfdT = 0.5 * invT + (2269.50716277929) * invT2;
+  k_f = 810000 * exp(0.5 * logT - (2269.52009607943) * invT);
+  dlnkfdT = 0.5 * invT + (2269.52009607943) * invT2;
   // pressure-fall-off
-  k_0 = 2.69e+33 * exp(-5.11 * logT - (3570.32224388449) * invT);
+  k_0 = 2.69e+33 * exp(-5.11 * logT - (3570.34259017374) * invT);
   Pr = 1e-12 * alpha / k_f * k_0;
   fPr = Pr / (1.0 + Pr);
-  dlnk0dT = -5.11 * invT + (3570.32224388449) * invT2;
+  dlnk0dT = -5.11 * invT + (3570.34259017374) * invT2;
   dlogPrdT = log10e * (dlnk0dT - dlnkfdT);
   dlogfPrdT = dlogPrdT / (1.0 + Pr);
   // Troe form
@@ -56141,13 +59141,13 @@ aJacobian(
   alpha = mixture;
   // forward
   phi_f = sc[47];
-  k_f = 63000000000 * exp(0.93 * logT - (8603.9985519291) * invT);
-  dlnkfdT = 0.93 * invT + (8603.9985519291) * invT2;
+  k_f = 63000000000 * exp(0.93 * logT - (8604.0475837619) * invT);
+  dlnkfdT = 0.93 * invT + (8604.0475837619) * invT2;
   // pressure-fall-off
-  k_0 = 4.7e+25 * exp(-3 * logT - (8319.17791908363) * invT);
+  k_0 = 4.7e+25 * exp(-3 * logT - (8319.2253278016) * invT);
   Pr = 1e-6 * alpha / k_f * k_0;
   fPr = Pr / (1.0 + Pr);
-  dlnk0dT = -3 * invT + (8319.17791908363) * invT2;
+  dlnk0dT = -3 * invT + (8319.2253278016) * invT2;
   dlogPrdT = log10e * (dlnk0dT - dlnkfdT);
   dlogfPrdT = dlogPrdT / (1.0 + Pr);
   // Troe form
@@ -56288,13 +59288,13 @@ aJacobian(
           (2.9 - 1) * sc[27] + (4.3 - 1) * sc[39];
   // forward
   phi_f = sc[50];
-  k_f = 1.29e+37 * exp(-5.84 * logT - (49003.2389160636) * invT);
-  dlnkfdT = -5.84 * invT + (49003.2389160636) * invT2;
+  k_f = 1.29e+37 * exp(-5.84 * logT - (49003.5181721098) * invT);
+  dlnkfdT = -5.84 * invT + (49003.5181721098) * invT2;
   // pressure-fall-off
-  k_0 = 5.64e+74 * exp(-15.74 * logT - (49674.5299482471) * invT);
+  k_0 = 5.64e+74 * exp(-15.74 * logT - (49674.8130297972) * invT);
   Pr = 1e-6 * alpha / k_f * k_0;
   fPr = Pr / (1.0 + Pr);
-  dlnk0dT = -15.74 * invT + (49674.5299482471) * invT2;
+  dlnk0dT = -15.74 * invT + (49674.8130297972) * invT2;
   dlogPrdT = log10e * (dlnk0dT - dlnkfdT);
   dlogfPrdT = dlogPrdT / (1.0 + Pr);
   // Troe form
@@ -56477,10 +59477,10 @@ aJacobian(
   k_f = 36000000;
   dlnkfdT = 0.0;
   // pressure-fall-off
-  k_0 = 3.01e+48 * exp(-9.32 * logT - (2935.56474163841) * invT);
+  k_0 = 3.01e+48 * exp(-9.32 * logT - (2935.5814706184) * invT);
   Pr = 1e-12 * alpha / k_f * k_0;
   fPr = Pr / (1.0 + Pr);
-  dlnk0dT = -9.32 * invT + (2935.56474163841) * invT2;
+  dlnk0dT = -9.32 * invT + (2935.5814706184) * invT2;
   dlogPrdT = log10e * (dlnk0dT - dlnkfdT);
   dlogfPrdT = dlogPrdT / (1.0 + Pr);
   // Troe form
@@ -56655,8 +59655,8 @@ aJacobian(
     mixture + (0.69 - 1) * sc[6] + (0.59 - 1) * sc[8] + (4.87 - 1) * sc[11];
   // forward
   phi_f = (sc[12] * sc[12]);
-  k_f = 562000000 * exp(-0.414 * logT - (33.0110132767896) * invT);
-  dlnkfdT = -0.414 * invT + (33.0110132767896) * invT2;
+  k_f = 562000000 * exp(-0.414 * logT - (33.011201397519) * invT);
+  dlnkfdT = -0.414 * invT + (33.011201397519) * invT2;
   // pressure-fall-off
   k_0 = 4.13e+28 * exp(-3.41 * logT);
   Pr = 1e-12 * alpha / k_f * k_0;
@@ -56806,13 +59806,13 @@ aJacobian(
   alpha = mixture + (3 - 1) * sc[1] + (3 - 1) * sc[11];
   // forward
   phi_f = sc[23];
-  k_f = 14790000000000 * exp(-0.179 * logT - (44659.4726568373) * invT);
-  dlnkfdT = -0.179 * invT + (44659.4726568373) * invT2;
+  k_f = 14790000000000 * exp(-0.179 * logT - (44659.7271589485) * invT);
+  dlnkfdT = -0.179 * invT + (44659.7271589485) * invT2;
   // pressure-fall-off
-  k_0 = 3.344e+42 * exp(-6.531 * logT - (63511.4786078795) * invT);
+  k_0 = 3.344e+42 * exp(-6.531 * logT - (63511.8405424127) * invT);
   Pr = 1e-6 * alpha / k_f * k_0;
   fPr = Pr / (1.0 + Pr);
-  dlnk0dT = -6.531 * invT + (63511.4786078795) * invT2;
+  dlnk0dT = -6.531 * invT + (63511.8405424127) * invT2;
   dlogPrdT = log10e * (dlnk0dT - dlnkfdT);
   dlogfPrdT = dlogPrdT / (1.0 + Pr);
   // Troe form
@@ -56976,10 +59976,10 @@ aJacobian(
   k_f = 1300000000 * exp(-0.75 * logT);
   dlnkfdT = -0.75 * invT;
   // pressure-fall-off
-  k_0 = 9.44e+24 * exp(-2.87 * logT - (780.48904866312) * invT);
+  k_0 = 9.44e+24 * exp(-2.87 * logT - (780.493496456586) * invT);
   Pr = 1e-12 * alpha / k_f * k_0;
   fPr = Pr / (1.0 + Pr);
-  dlnk0dT = -2.87 * invT + (780.48904866312) * invT2;
+  dlnk0dT = -2.87 * invT + (780.493496456586) * invT2;
   dlogPrdT = log10e * (dlnk0dT - dlnkfdT);
   dlogfPrdT = dlogPrdT / (1.0 + Pr);
   // Troe form
@@ -57143,13 +60143,13 @@ aJacobian(
           (0.7 - 1) * sc[8] + (3.6 - 1) * sc[25] + (1.75 - 1) * sc[26];
   // forward
   phi_f = sc[53];
-  k_f = 2.14e+16 * exp(-(29941.3916153808) * invT);
-  dlnkfdT = (29941.3916153808) * invT2;
+  k_f = 2.14e+16 * exp(-(29941.5622431766) * invT);
+  dlnkfdT = (29941.5622431766) * invT2;
   // pressure-fall-off
-  k_0 = 1.992e+61 * exp(-12.662 * logT - (35673.0294388966) * invT);
+  k_0 = 1.992e+61 * exp(-12.662 * logT - (35673.2327297275) * invT);
   Pr = 1e-6 * alpha / k_f * k_0;
   fPr = Pr / (1.0 + Pr);
-  dlnk0dT = -12.662 * invT + (35673.0294388966) * invT2;
+  dlnk0dT = -12.662 * invT + (35673.2327297275) * invT2;
   dlogPrdT = log10e * (dlnk0dT - dlnkfdT);
   dlogfPrdT = dlogPrdT / (1.0 + Pr);
   // Troe form
@@ -57323,13 +60323,13 @@ aJacobian(
           (0.7 - 1) * sc[8] + (3.6 - 1) * sc[25] + (1.75 - 1) * sc[26];
   // forward
   phi_f = sc[3] * sc[26];
-  k_f = 13620 * exp(-(1199.66853127845) * invT);
-  dlnkfdT = (1199.66853127845) * invT2;
+  k_f = 13620 * exp(-(1199.67536786106) * invT);
+  dlnkfdT = (1199.67536786106) * invT2;
   // pressure-fall-off
-  k_0 = 1.173e+24 * exp(-2.79 * logT - (2108.98104638758) * invT);
+  k_0 = 1.173e+24 * exp(-2.79 * logT - (2108.99306489333) * invT);
   Pr = 1e-12 * alpha / k_f * k_0;
   fPr = Pr / (1.0 + Pr);
-  dlnk0dT = -2.79 * invT + (2108.98104638758) * invT2;
+  dlnk0dT = -2.79 * invT + (2108.99306489333) * invT2;
   dlogPrdT = log10e * (dlnk0dT - dlnkfdT);
   dlogfPrdT = dlogPrdT / (1.0 + Pr);
   // Lindemann form
@@ -57472,13 +60472,13 @@ aJacobian(
           (3 - 1) * sc[18] + (3.5 - 1) * sc[21];
   // forward
   phi_f = sc[21];
-  k_f = 169000000000 * exp(-(29011.9504336395) * invT);
-  dlnkfdT = (29011.9504336395) * invT2;
+  k_f = 169000000000 * exp(-(29012.1157648043) * invT);
+  dlnkfdT = (29012.1157648043) * invT2;
   // pressure-fall-off
-  k_0 = 1.04e+15 * exp(-(30097.3887817803) * invT);
+  k_0 = 1.04e+15 * exp(-(30097.5602985612) * invT);
   Pr = 1e-6 * alpha / k_f * k_0;
   fPr = Pr / (1.0 + Pr);
-  dlnk0dT = (30097.3887817803) * invT2;
+  dlnk0dT = (30097.5602985612) * invT2;
   dlogPrdT = log10e * (dlnk0dT - dlnkfdT);
   dlogfPrdT = dlogPrdT / (1.0 + Pr);
   // Lindemann form
@@ -57617,8 +60617,8 @@ aJacobian(
           (3 - 1) * sc[39];
   // forward
   phi_f = sc[1];
-  k_f = 45770000000000 * exp(-1.4 * logT - (52535.8199100127) * invT);
-  dlnkfdT = -1.4 * invT + (52535.8199100127) * invT2;
+  k_f = 45770000000000 * exp(-1.4 * logT - (52536.1192972712) * invT);
+  dlnkfdT = -1.4 * invT + (52536.1192972712) * invT2;
   // reverse
   phi_r = (sc[2] * sc[2]);
   Kc = refC * (kc_fast ? (inv_ge[1] * ge[2] * ge[2])
@@ -57746,8 +60746,8 @@ aJacobian(
   // a third-body and non-pressure-fall-off reaction
   // forward
   phi_f = (sc[2] * sc[2]) * sc[6];
-  k_f = 88000000000 * exp(-1.835 * logT - (402.573332643776) * invT);
-  dlnkfdT = -1.835 * invT + (402.573332643776) * invT2;
+  k_f = 88000000000 * exp(-1.835 * logT - (402.575626799013) * invT);
+  dlnkfdT = -1.835 * invT + (402.575626799013) * invT2;
   // reverse
   phi_r = sc[1] * sc[6];
   Kc = refCinv * (kc_fast ? (ge[1] * inv_ge[2] * inv_ge[2])
@@ -57782,8 +60782,8 @@ aJacobian(
   // a third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[2] * sc[3] * sc[6];
-  k_f = 73500000000 * exp(-1.835 * logT - (402.573332643776) * invT);
-  dlnkfdT = -1.835 * invT + (402.573332643776) * invT2;
+  k_f = 73500000000 * exp(-1.835 * logT - (402.575626799013) * invT);
+  dlnkfdT = -1.835 * invT + (402.575626799013) * invT2;
   // reverse
   phi_r = sc[4] * sc[6];
   Kc = refCinv * (kc_fast ? (ge[4] * inv_ge[2] * inv_ge[3])
@@ -57828,8 +60828,8 @@ aJacobian(
   // a third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[2] * sc[4] * sc[6];
-  k_f = 25600000000 * exp(-1.835 * logT - (402.573332643776) * invT);
-  dlnkfdT = -1.835 * invT + (402.573332643776) * invT2;
+  k_f = 25600000000 * exp(-1.835 * logT - (402.575626799013) * invT);
+  dlnkfdT = -1.835 * invT + (402.575626799013) * invT2;
   // reverse
   phi_r = sc[5] * sc[6];
   Kc = refCinv * (kc_fast ? (inv_ge[4] * inv_ge[2] * ge[5])
@@ -58171,8 +61171,24 @@ aJacobian(
   // reaction 29: H + O2 + AR <=> HO2 + AR
   // forward
   phi_f = sc[2] * sc[6] * sc[8];
-  k_f = 6885210 * exp(-1.1925 * logT - (30.869172182125) * invT);
-  dlnkfdT = -1.1925 * invT + (30.869172182125) * invT2;
+  {
+    const amrex::Real logp[11] = {
+      6.92091826550842, 9.22350335850246, 11.5260884514965, 13.1355263639306,
+      13.8286735444906, 14.5218207250505, 14.9272858331587, 15.2149679056104,
+      15.4381114569247, 16.1312586374846, 17.2298709261527};
+    const int off[12] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11};
+    const amrex::Real a[11] = {6937020,   6779140,   6885210,   8114740,
+                               9852410,   13745100,  266805000, 388385000,
+                               511621000, 871701000, 290584000};
+    const amrex::Real b[11] = {-1.1912, -1.1893, -1.1925, -1.2141,
+                               -1.2389, -1.2808, -1.6788, -1.7252,
+                               -1.7589, -1.8195, -1.6631};
+    const amrex::Real ea[11] = {
+      5.74062779424722, 11.8283764227019, 30.8693480970882, 74.6873399423533,
+      115.233750634483, 180.641219159585, 307.208480127528, 375.540157361791,
+      431.303926746924, 599.832651735194, 751.553341085072};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[8] * sc[10];
   Kc = refCinv * (kc_fast ? (inv_ge[6] * ge[10] * inv_ge[2])
@@ -58217,8 +61233,8 @@ aJacobian(
   // a third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[2] * sc[33];
-  k_f = 19.4 * exp(2.192 * logT - (5907.91462154715) * invT);
-  dlnkfdT = 2.192 * invT + (5907.91462154715) * invT2;
+  k_f = 19.4 * exp(2.192 * logT - (5907.94828913556) * invT);
+  dlnkfdT = 2.192 * invT + (5907.94828913556) * invT2;
   // rate of progress
   q = k_f * phi_f;
   dqdT = dlnkfdT * k_f * phi_f;
@@ -58248,8 +61264,8 @@ aJacobian(
           sc[27] + (3 - 1) * sc[39];
   // forward
   phi_f = sc[32];
-  k_f = 475000 * exp(0.66 * logT - (7482.83182051618) * invT);
-  dlnkfdT = 0.66 * invT + (7482.83182051618) * invT2;
+  k_f = 475000 * exp(0.66 * logT - (7482.87446312665) * invT);
+  dlnkfdT = 0.66 * invT + (7482.87446312665) * invT2;
   // reverse
   phi_r = sc[2] * sc[26];
   Kc = refC * (kc_fast ? (inv_ge[32] * ge[26] * ge[2])
@@ -58387,8 +61403,8 @@ aJacobian(
   alpha = mixture;
   // forward
   phi_f = sc[11];
-  k_f = 28600000000 * exp(-(47035.6617527671) * invT);
-  dlnkfdT = (47035.6617527671) * invT2;
+  k_f = 28600000000 * exp(-(47035.9297961296) * invT);
+  dlnkfdT = (47035.9297961296) * invT2;
   // reverse
   phi_r = sc[2] * sc[12];
   Kc = refC * (kc_fast ? (inv_ge[11] * ge[12] * ge[2])
@@ -58501,8 +61517,8 @@ aJacobian(
   alpha = mixture;
   // forward
   phi_f = sc[12];
-  k_f = 1200000000 * exp(-(38245.8756078229) * invT);
-  dlnkfdT = (38245.8756078229) * invT2;
+  k_f = 1200000000 * exp(-(38246.0935606) * invT);
+  dlnkfdT = (38246.0935606) * invT2;
   // reverse
   phi_r = sc[2] * sc[15];
   Kc = refC * (kc_fast ? (inv_ge[12] * ge[2] * ge[15])
@@ -58615,8 +61631,8 @@ aJacobian(
   alpha = mixture;
   // forward
   phi_f = sc[15];
-  k_f = 180000000 * exp(-(37620.4779355608) * invT);
-  dlnkfdT = (37620.4779355608) * invT2;
+  k_f = 180000000 * exp(-(37620.6923243677) * invT);
+  dlnkfdT = (37620.6923243677) * invT2;
   // reverse
   phi_r = sc[2] * sc[16];
   Kc = refC * (kc_fast ? (ge[2] * inv_ge[15] * ge[16])
@@ -58729,8 +61745,8 @@ aJacobian(
   alpha = mixture + (16.25 - 1) * sc[5];
   // forward
   phi_f = sc[7];
-  k_f = 1890000000000 * exp(-0.85 * logT - (113198.588972772) * invT);
-  dlnkfdT = -0.85 * invT + (113198.588972772) * invT2;
+  k_f = 1890000000000 * exp(-0.85 * logT - (113199.234060547) * invT);
+  dlnkfdT = -0.85 * invT + (113199.234060547) * invT2;
   // reverse
   phi_r = (sc[16] * sc[16]);
   Kc = refC * (kc_fast ? (inv_ge[7] * ge[16] * ge[16])
@@ -58837,8 +61853,8 @@ aJacobian(
   alpha = mixture;
   // forward
   phi_f = sc[23];
-  k_f = 3.54e+38 * exp(-7.9298 * logT - (34249.5301346682) * invT);
-  dlnkfdT = -7.9298 * invT + (34249.5301346682) * invT2;
+  k_f = 3.54e+38 * exp(-7.9298 * logT - (34249.7253133662) * invT);
+  dlnkfdT = -7.9298 * invT + (34249.7253133662) * invT2;
   // reverse
   phi_r = sc[2] * sc[22];
   Kc = refC * (kc_fast ? (ge[22] * inv_ge[23] * ge[2])
@@ -58951,8 +61967,8 @@ aJacobian(
   alpha = mixture + (7 - 1) * sc[5];
   // forward
   phi_f = sc[22];
-  k_f = 1.41e+37 * exp(-7.6036 * logT - (37623.2456272228) * invT);
-  dlnkfdT = -7.6036 * invT + (37623.2456272228) * invT2;
+  k_f = 1.41e+37 * exp(-7.6036 * logT - (37623.460031802) * invT);
+  dlnkfdT = -7.6036 * invT + (37623.460031802) * invT2;
   // reverse
   phi_r = sc[2] * sc[20];
   Kc = refC * (kc_fast ? (inv_ge[22] * ge[2] * ge[20])
@@ -59070,8 +62086,8 @@ aJacobian(
   alpha = mixture + (16.25 - 1) * sc[5];
   // forward
   phi_f = sc[3] * sc[16];
-  k_f = 760 * exp(-0.1 * logT - (-890.693498474354) * invT);
-  dlnkfdT = -0.1 * invT + (-890.693498474354) * invT2;
+  k_f = 760 * exp(-0.1 * logT - (-890.698574292815) * invT);
+  dlnkfdT = -0.1 * invT + (-890.698574292815) * invT2;
   // reverse
   phi_r = sc[18];
   Kc = refCinv * (kc_fast ? (ge[18] * inv_ge[3] * inv_ge[16])
@@ -59189,8 +62205,8 @@ aJacobian(
   alpha = mixture + (10 - 1) * sc[5];
   // forward
   phi_f = sc[19];
-  k_f = 2.8e+18 * exp(-2.83 * logT - (32666.3098607134) * invT);
-  dlnkfdT = -2.83 * invT + (32666.3098607134) * invT2;
+  k_f = 2.8e+18 * exp(-2.83 * logT - (32666.4960170724) * invT);
+  dlnkfdT = -2.83 * invT + (32666.4960170724) * invT2;
   // reverse
   phi_r = sc[2] * sc[17];
   Kc = refC * (kc_fast ? (ge[17] * inv_ge[19] * ge[2])
@@ -59306,8 +62322,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[1] * sc[3];
-  k_f = 124 * exp(1.686 * logT - (4042.33947640931) * invT);
-  dlnkfdT = 1.686 * invT + (4042.33947640931) * invT2;
+  k_f = 124 * exp(1.686 * logT - (4042.36251259559) * invT);
+  dlnkfdT = 1.686 * invT + (4042.36251259559) * invT2;
   // reverse
   phi_r = sc[2] * sc[4];
   Kc =
@@ -59358,8 +62374,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[1] * sc[3];
-  k_f = 43800000000 * exp(-0.34 * logT - (17916.0229526454) * invT);
-  dlnkfdT = -0.34 * invT + (17916.0229526454) * invT2;
+  k_f = 43800000000 * exp(-0.34 * logT - (17916.1250511566) * invT);
+  dlnkfdT = -0.34 * invT + (17916.1250511566) * invT2;
   // reverse
   phi_r = sc[2] * sc[4];
   Kc =
@@ -59410,8 +62426,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[1] * sc[4];
-  k_f = 220 * exp(1.51 * logT - (1726.03316371019) * invT);
-  dlnkfdT = 1.51 * invT + (1726.03316371019) * invT2;
+  k_f = 220 * exp(1.51 * logT - (1726.04299990077) * invT);
+  dlnkfdT = 1.51 * invT + (1726.04299990077) * invT2;
   // reverse
   phi_r = sc[2] * sc[5];
   Kc =
@@ -59462,8 +62478,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = (sc[2] * sc[2]) * sc[6];
-  k_f = 40000000000 * exp(-1.835 * logT - (402.573332643776) * invT);
-  dlnkfdT = -1.835 * invT + (402.573332643776) * invT2;
+  k_f = 40000000000 * exp(-1.835 * logT - (402.575626799013) * invT);
+  dlnkfdT = -1.835 * invT + (402.575626799013) * invT2;
   // reverse
   phi_r = (sc[4] * sc[4]);
   Kc = refCinv * (kc_fast
@@ -59504,8 +62520,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[2] * sc[6];
-  k_f = 104000000 * exp(-(7692.16995349094) * invT);
-  dlnkfdT = (7692.16995349094) * invT2;
+  k_f = 104000000 * exp(-(7692.21378906213) * invT);
+  dlnkfdT = (7692.21378906213) * invT2;
   // reverse
   phi_r = sc[3] * sc[4];
   Kc =
@@ -59556,8 +62572,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = (sc[4] * sc[4]);
-  k_f = 2.88 * exp(1.79 * logT - (-880.629165158259) * invT);
-  dlnkfdT = 1.79 * invT + (-880.629165158259) * invT2;
+  k_f = 2.88 * exp(1.79 * logT - (-880.63418362284) * invT);
+  dlnkfdT = 1.79 * invT + (-880.63418362284) * invT2;
   // reverse
   phi_r = sc[3] * sc[5];
   Kc =
@@ -59597,8 +62613,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[2] * sc[9];
-  k_f = 24100000 * exp(-(1997.77016324474) * invT);
-  dlnkfdT = (1997.77016324474) * invT2;
+  k_f = 24100000 * exp(-(1997.7815479901) * invT);
+  dlnkfdT = (1997.7815479901) * invT2;
   // reverse
   phi_r = sc[4] * sc[5];
   Kc =
@@ -59649,8 +62665,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[2] * sc[9];
-  k_f = 16500 * exp(1 * logT - (3019.29999482832) * invT);
-  dlnkfdT = 1 * invT + (3019.29999482832) * invT2;
+  k_f = 16500 * exp(1 * logT - (3019.31720099259) * invT);
+  dlnkfdT = 1 * invT + (3019.31720099259) * invT2;
   // reverse
   phi_r = sc[1] * sc[10];
   Kc =
@@ -59701,8 +62717,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[9];
-  k_f = 9.55 * exp(2 * logT - (1997.77016324474) * invT);
-  dlnkfdT = 2 * invT + (1997.77016324474) * invT2;
+  k_f = 9.55 * exp(2 * logT - (1997.7815479901) * invT);
+  dlnkfdT = 2 * invT + (1997.7815479901) * invT2;
   // reverse
   phi_r = sc[4] * sc[10];
   Kc =
@@ -59753,8 +62769,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[4] * sc[9];
-  k_f = 1740000 * exp(-(160.022899725901) * invT);
-  dlnkfdT = (160.022899725901) * invT2;
+  k_f = 1740000 * exp(-(160.023811652608) * invT);
+  dlnkfdT = (160.023811652608) * invT2;
   // reverse
   phi_r = sc[5] * sc[10];
   Kc =
@@ -59805,8 +62821,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[4] * sc[9];
-  k_f = 75900000 * exp(-(3657.88194373451) * invT);
-  dlnkfdT = (3657.88194373451) * invT2;
+  k_f = 75900000 * exp(-(3657.90278900253) * invT);
+  dlnkfdT = (3657.90278900253) * invT2;
   // reverse
   phi_r = sc[5] * sc[10];
   Kc =
@@ -59857,8 +62873,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[2] * sc[10];
-  k_f = 2.8 * exp(2.09 * logT - (-730.167382082648) * invT);
-  dlnkfdT = 2.09 * invT + (-730.167382082648) * invT2;
+  k_f = 2.8 * exp(2.09 * logT - (-730.171543106709) * invT);
+  dlnkfdT = 2.09 * invT + (-730.171543106709) * invT2;
   // reverse
   phi_r = sc[1] * sc[6];
   Kc =
@@ -59909,8 +62925,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[2] * sc[10];
-  k_f = 70790000 * exp(-(148.448916412392) * invT);
-  dlnkfdT = (148.448916412392) * invT2;
+  k_f = 70790000 * exp(-(148.449762382136) * invT);
+  dlnkfdT = (148.449762382136) * invT2;
   // reverse
   phi_r = (sc[4] * sc[4]);
   Kc =
@@ -60002,8 +63018,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[4] * sc[10];
-  k_f = 193000000000000 * exp(-2.49 * logT - (293.999304829749) * invT);
-  dlnkfdT = -2.49 * invT + (293.999304829749) * invT2;
+  k_f = 193000000000000 * exp(-2.49 * logT - (294.000980251319) * invT);
+  dlnkfdT = -2.49 * invT + (294.000980251319) * invT2;
   // reverse
   phi_r = sc[5] * sc[6];
   Kc =
@@ -60054,8 +63070,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[4] * sc[10];
-  k_f = 1210 * exp(1.24 * logT - (-657.996047872935) * invT);
-  dlnkfdT = 1.24 * invT + (-657.996047872935) * invT2;
+  k_f = 1210 * exp(1.24 * logT - (-657.999797612316) * invT);
+  dlnkfdT = 1.24 * invT + (-657.999797612316) * invT2;
   // reverse
   phi_r = sc[5] * sc[6];
   Kc =
@@ -60106,8 +63122,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = (sc[10] * sc[10]);
-  k_f = 1.93e-08 * exp(4.12 * logT - (-2495.95466239141) * invT);
-  dlnkfdT = 4.12 * invT + (-2495.95466239141) * invT2;
+  k_f = 1.93e-08 * exp(4.12 * logT - (-2495.96888615388) * invT);
+  dlnkfdT = 4.12 * invT + (-2495.96888615388) * invT2;
   // reverse
   phi_r = sc[6] * sc[9];
   Kc =
@@ -60147,8 +63163,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = (sc[10] * sc[10]);
-  k_f = 641000000000 * exp(-1.54 * logT - (4297.47032597231) * invT);
-  dlnkfdT = -1.54 * invT + (4297.47032597231) * invT2;
+  k_f = 641000000000 * exp(-1.54 * logT - (4297.49481607946) * invT);
+  dlnkfdT = -1.54 * invT + (4297.49481607946) * invT2;
   // reverse
   phi_r = (sc[4] * sc[4]) * sc[6];
   Kc =
@@ -60189,9 +63205,18 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[4] * sc[26];
-  k_f = 0.750086818110789 *
-        exp(1.74783886292387 * logT - (-366.128076728112) * invT);
-  dlnkfdT = 1.74783886292387 * invT + (-366.128076728112) * invT2;
+  {
+    const amrex::Real logp[5] = {
+      7.19475493113815, 9.49734002413219, 11.7999251171262, 14.1031183901603,
+      16.4057034831544};
+    const int off[6] = {0, 1, 2, 3, 4, 5};
+    const amrex::Real a[5] = {0.21, 0.25, 0.87, 6.8, 23};
+    const amrex::Real b[5] = {1.9, 1.88, 1.73, 1.48, 1.35};
+    const amrex::Real ea[5] = {
+      -535.425583642687, -524.857973439213, -344.705380446655, 24.1545376079408,
+      490.135825627798};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[2] * sc[25];
   Kc =
@@ -60242,8 +63267,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[10] * sc[26];
-  k_f = 0.00835 * exp(2.55 * logT - (8333.26798572616) * invT);
-  dlnkfdT = 2.55 * invT + (8333.26798572616) * invT2;
+  k_f = 0.00835 * exp(2.55 * logT - (8333.31547473956) * invT);
+  dlnkfdT = 2.55 * invT + (8333.31547473956) * invT2;
   // reverse
   phi_r = sc[4] * sc[25];
   Kc =
@@ -60294,8 +63319,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[6] * sc[26];
-  k_f = 1119000 * exp(-(24003.4349588851) * invT);
-  dlnkfdT = (24003.4349588851) * invT2;
+  k_f = 1119000 * exp(-(24003.5717478911) * invT);
+  dlnkfdT = (24003.5717478911) * invT2;
   // reverse
   phi_r = sc[3] * sc[25];
   Kc =
@@ -60346,8 +63371,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[2] * sc[27];
-  k_f = 0.00408 * exp(3.16 * logT - (4406.16512578613) * invT);
-  dlnkfdT = 3.16 * invT + (4406.16512578613) * invT2;
+  k_f = 0.00408 * exp(3.16 * logT - (4406.19023531519) * invT);
+  dlnkfdT = 3.16 * invT + (4406.19023531519) * invT2;
   // reverse
   phi_r = sc[1] * sc[28];
   Kc =
@@ -60398,8 +63423,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[27];
-  k_f = 4.9 * exp(2.2 * logT - (3819.91771012363) * invT);
-  dlnkfdT = 2.2 * invT + (3819.91771012363) * invT2;
+  k_f = 4.9 * exp(2.2 * logT - (3819.93947878913) * invT);
+  dlnkfdT = 2.2 * invT + (3819.93947878913) * invT2;
   // reverse
   phi_r = sc[4] * sc[28];
   Kc =
@@ -60450,8 +63475,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[4] * sc[27];
-  k_f = 5.65476 * exp(1.9369 * logT - (1336.6793328771) * invT);
-  dlnkfdT = 1.9369 * invT + (1336.6793328771) * invT2;
+  k_f = 5.65476 * exp(1.9369 * logT - (1336.68695024677) * invT);
+  dlnkfdT = 1.9369 * invT + (1336.68695024677) * invT2;
   // reverse
   phi_r = sc[5] * sc[28];
   Kc =
@@ -60502,8 +63527,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[10] * sc[27];
-  k_f = 1.12e-05 * exp(3.74 * logT - (10572.0789318914) * invT);
-  dlnkfdT = 3.74 * invT + (10572.0789318914) * invT2;
+  k_f = 1.12e-05 * exp(3.74 * logT - (10572.1391792756) * invT);
+  dlnkfdT = 3.74 * invT + (10572.1391792756) * invT2;
   // reverse
   phi_r = sc[9] * sc[28];
   Kc =
@@ -60554,8 +63579,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[27] * sc[29];
-  k_f = 4.45e-09 * exp(4.691 * logT - (9997.90871620817) * invT);
-  dlnkfdT = 4.691 * invT + (9997.90871620817) * invT2;
+  k_f = 4.45e-09 * exp(4.691 * logT - (9997.96569155348) * invT);
+  dlnkfdT = 4.691 * invT + (9997.96569155348) * invT2;
   // reverse
   phi_r = sc[28] * sc[30];
   Kc =
@@ -60606,8 +63631,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[10] * sc[28];
-  k_f = 0.00194633 * exp(2.83 * logT - (-1876.9981634516) * invT);
-  dlnkfdT = 2.83 * invT + (-1876.9981634516) * invT2;
+  k_f = 0.00194633 * exp(2.83 * logT - (-1877.0088599504) * invT);
+  dlnkfdT = 2.83 * invT + (-1877.0088599504) * invT2;
   // reverse
   phi_r = sc[6] * sc[27];
   Kc =
@@ -60658,8 +63683,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[27] * sc[31];
-  k_f = 2.46 * exp(2 * logT - (4161.60182620503) * invT);
-  dlnkfdT = 2 * invT + (4161.60182620503) * invT2;
+  k_f = 2.46 * exp(2 * logT - (4161.62554203479) * invT);
+  dlnkfdT = 2 * invT + (4161.62554203479) * invT2;
   // reverse
   phi_r = (sc[28] * sc[28]);
   Kc =
@@ -60699,8 +63724,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[6] * sc[31];
-  k_f = 4620 * exp(0.993 * logT - (100.643333160944) * invT);
-  dlnkfdT = 0.993 * invT + (100.643333160944) * invT2;
+  k_f = 4620 * exp(0.993 * logT - (100.643906699753) * invT);
+  dlnkfdT = 0.993 * invT + (100.643906699753) * invT2;
   // rate of progress
   q = k_f * phi_f;
   dqdT = dlnkfdT * k_f * phi_f;
@@ -60731,8 +63756,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[6] * sc[31];
-  k_f = 0.156 * exp(2.42 * logT - (807.15953195077) * invT);
-  dlnkfdT = 2.42 * invT + (807.15953195077) * invT2;
+  k_f = 0.156 * exp(2.42 * logT - (807.16413173202) * invT);
+  dlnkfdT = 2.42 * invT + (807.16413173202) * invT2;
   // reverse
   phi_r = sc[3] * sc[33];
   Kc =
@@ -60815,8 +63840,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[1] * sc[31];
-  k_f = 0.44 * exp(2.39 * logT - (3698.64249366469) * invT);
-  dlnkfdT = 2.39 * invT + (3698.64249366469) * invT2;
+  k_f = 0.44 * exp(2.39 * logT - (3698.66357121593) * invT);
+  dlnkfdT = 2.39 * invT + (3698.66357121593) * invT2;
   // reverse
   phi_r = sc[2] * sc[28];
   Kc =
@@ -60867,8 +63892,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[4] * sc[31];
-  k_f = 28000000 * exp(0.1228 * logT - (-81.0178831945599) * invT);
-  dlnkfdT = 0.1228 * invT + (-81.0178831945599) * invT2;
+  k_f = 28000000 * exp(0.1228 * logT - (-81.0183448933013) * invT);
+  dlnkfdT = 0.1228 * invT + (-81.0183448933013) * invT2;
   // reverse
   phi_r = sc[2] * sc[33];
   Kc =
@@ -60919,8 +63944,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = (sc[31] * sc[31]);
-  k_f = 70000000 * exp(0.0022 * logT - (4.02573332643776) * invT);
-  dlnkfdT = 0.0022 * invT + (4.02573332643776) * invT2;
+  k_f = 70000000 * exp(0.0022 * logT - (4.02575626799013) * invT);
+  dlnkfdT = 0.0022 * invT + (4.02575626799013) * invT2;
   // rate of progress
   q = k_f * phi_f;
   dqdT = dlnkfdT * k_f * phi_f;
@@ -60942,8 +63967,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = (sc[31] * sc[31]);
-  k_f = 18000000 * exp(0.0022 * logT - (4.02573332643776) * invT);
-  dlnkfdT = 0.0022 * invT + (4.02573332643776) * invT2;
+  k_f = 18000000 * exp(0.0022 * logT - (4.02575626799013) * invT);
+  dlnkfdT = 0.0022 * invT + (4.02575626799013) * invT2;
   // reverse
   phi_r = sc[1] * sc[43];
   Kc =
@@ -60983,8 +64008,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[28] * sc[31];
-  k_f = 1200000000 * exp(-0.3432 * logT - (76.9921498681221) * invT);
-  dlnkfdT = -0.3432 * invT + (76.9921498681221) * invT2;
+  k_f = 1200000000 * exp(-0.3432 * logT - (76.9925886253112) * invT);
+  dlnkfdT = -0.3432 * invT + (76.9925886253112) * invT2;
   // reverse
   phi_r = sc[2] * sc[34];
   Kc =
@@ -61035,8 +64060,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[6] * sc[28];
-  k_f = 7546000 * exp(-(14251.0959755897) * invT);
-  dlnkfdT = (14251.0959755897) * invT2;
+  k_f = 7546000 * exp(-(14251.177188685) * invT);
+  dlnkfdT = (14251.177188685) * invT2;
   // reverse
   phi_r = sc[3] * sc[35];
   Kc =
@@ -61087,8 +64112,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[6] * sc[28];
-  k_f = 6.969e-05 * exp(2.858 * logT - (4916.95017024455) * invT);
-  dlnkfdT = 2.858 * invT + (4916.95017024455) * invT2;
+  k_f = 6.969e-05 * exp(2.858 * logT - (4916.97819059778) * invT);
+  dlnkfdT = 2.858 * invT + (4916.97819059778) * invT2;
   // reverse
   phi_r = sc[4] * sc[33];
   Kc =
@@ -61139,8 +64164,18 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[29];
-  k_f = 4.45e+24 * exp(-6.39 * logT - (16772.2114712713) * invT);
-  dlnkfdT = -6.39 * invT + (16772.2114712713) * invT2;
+  {
+    const amrex::Real logp[5] = {
+      6.92091826550842, 9.22350335850246, 11.5260884514965, 13.8286735444906,
+      16.1312586374846};
+    const int off[6] = {0, 1, 2, 3, 4, 5};
+    const amrex::Real a[5] = {6.33e+27, 5.07e+26, 4.45e+24, 8.79e+20, 4.31e+19};
+    const amrex::Real b[5] = {-7.76, -7.27, -6.39, -4.86, -3.86};
+    const amrex::Real ea[5] = {
+      16460.3109407446, 16591.1480194543, 16772.3070515139, 16993.7236462533,
+      18251.7724800002};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[4] * sc[33];
   Kc = refC * (kc_fast ? (ge[4] * inv_ge[29] * ge[33])
@@ -61179,8 +64214,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[29];
-  k_f = 227231 * exp(2.3807 * logT - (20938.6944991346) * invT);
-  dlnkfdT = 2.3807 * invT + (20938.6944991346) * invT2;
+  k_f = 227231 * exp(2.3807 * logT - (20938.8138230236) * invT);
+  dlnkfdT = 2.3807 * invT + (20938.8138230236) * invT2;
   // reverse
   phi_r = sc[36];
   Kc = (kc_fast ? (inv_ge[29] * ge[36]) : exp(g_RT[29] - g_RT[36]));
@@ -61209,8 +64244,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[28];
-  k_f = 55400000 * exp(0.05 * logT - (-68.4374665494419) * invT);
-  dlnkfdT = 0.05 * invT + (-68.4374665494419) * invT2;
+  k_f = 55400000 * exp(0.05 * logT - (-68.4378565558322) * invT);
+  dlnkfdT = 0.05 * invT + (-68.4378565558322) * invT2;
   // reverse
   phi_r = sc[2] * sc[33];
   Kc =
@@ -61261,8 +64296,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[4] * sc[28];
-  k_f = 0.04293 * exp(2.568 * logT - (2011.75958655411) * invT);
-  dlnkfdT = 2.568 * invT + (2011.75958655411) * invT2;
+  k_f = 0.04293 * exp(2.568 * logT - (2011.77105102137) * invT);
+  dlnkfdT = 2.568 * invT + (2011.77105102137) * invT2;
   // reverse
   phi_r = sc[5] * sc[31];
   Kc =
@@ -61313,8 +64348,18 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[4] * sc[28];
-  k_f = 16.5 * exp(0.973 * logT - (-1011.46549826749) * invT);
-  dlnkfdT = 0.973 * invT + (-1011.46549826749) * invT2;
+  {
+    const amrex::Real logp[5] = {
+      6.92091826550842, 9.22350335850246, 11.5260884514965, 13.8286735444906,
+      16.1312586374846};
+    const int off[6] = {0, 1, 2, 3, 4, 5};
+    const amrex::Real a[5] = {0.3502, 0.8854, 16.5, 5374, 9494000000000};
+    const amrex::Real b[5] = {1.441, 1.327, 0.973, 0.287, -2.199};
+    const amrex::Real ea[5] = {
+      -1632.44416667, -1497.07811215883, -1011.47126233252, 140.901469379654,
+      4915.95162274944};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[1] * sc[33];
   Kc =
@@ -61365,8 +64410,18 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[4] * sc[28];
-  k_f = 30459 * exp(0.833 * logT - (1796.48349692285) * invT);
-  dlnkfdT = 0.833 * invT + (1796.48349692285) * invT2;
+  {
+    const amrex::Real logp[5] = {
+      6.92091826550842, 9.22350335850246, 11.5260884514965, 13.8286735444906,
+      16.1312586374846};
+    const int off[6] = {0, 1, 2, 3, 4, 5};
+    const amrex::Real a[5] = {10536.5, 11745.5, 30459, 9912500, 233350000};
+    const amrex::Real b[5] = {0.965, 0.95, 0.833, 0.134, -0.186};
+    const amrex::Real ea[5] = {
+      1615.33470253104, 1635.46348387099, 1796.49373459059, 2838.15816893304,
+      4327.68798808939};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[2] * sc[44];
   Kc =
@@ -61417,8 +64472,18 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[4] * sc[28];
-  k_f = 1230 * exp(1.011 * logT - (6013.4391563664) * invT);
-  dlnkfdT = 1.011 * invT + (6013.4391563664) * invT2;
+  {
+    const amrex::Real logp[5] = {
+      6.92091826550842, 9.22350335850246, 11.5260884514965, 13.8286735444906,
+      16.1312586374846};
+    const int off[6] = {0, 1, 2, 3, 4, 5};
+    const amrex::Real a[5] = {1186, 1188, 1230, 1798, 52420};
+    const amrex::Real b[5] = {1.016, 1.016, 1.011, 0.965, 0.551};
+    const amrex::Real ea[5] = {
+      6008.44122997526, 6008.44122997526, 6013.47342531025, 6068.82757399512,
+      6577.07930282887};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[2] * sc[35];
   Kc =
@@ -61469,8 +64534,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[10] * sc[28];
-  k_f = 1000000 * exp(0.269 * logT - (-345.961457740745) * invT);
-  dlnkfdT = 0.269 * invT + (-345.961457740745) * invT2;
+  k_f = 1000000 * exp(0.269 * logT - (-345.963429280401) * invT);
+  dlnkfdT = 0.269 * invT + (-345.963429280401) * invT2;
   // reverse
   phi_r = sc[4] * sc[35];
   Kc =
@@ -61625,8 +64690,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[10] * sc[29];
-  k_f = 166000 * exp(-(-880.629165158259) * invT);
-  dlnkfdT = (-880.629165158259) * invT2;
+  k_f = 166000 * exp(-(-880.63418362284) * invT);
+  dlnkfdT = (-880.63418362284) * invT2;
   // reverse
   phi_r = sc[6] * sc[30];
   Kc =
@@ -61729,8 +64794,18 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[4] * sc[29];
-  k_f = 222 * exp(1.04 * logT - (1787.92881360417) * invT);
-  dlnkfdT = 1.04 * invT + (1787.92881360417) * invT2;
+  {
+    const amrex::Real logp[5] = {
+      6.92091826550842, 9.22350335850246, 11.5260884514965, 13.8286735444906,
+      16.1312586374846};
+    const int off[6] = {0, 1, 2, 3, 4, 5};
+    const amrex::Real a[5] = {271, 259, 222, 857, 310000};
+    const amrex::Real b[5] = {1.01, 1.02, 1.04, 0.87, 0.17};
+    const amrex::Real ea[5] = {
+      1748.68787890821, 1756.73939144419, 1787.93900252111, 1570.04494451615,
+      497.180899096781};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[6] * sc[37];
   Kc =
@@ -61781,8 +64856,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[28] * sc[29];
-  k_f = 4.39 * exp(1.55 * logT - (-950.827890038018) * invT);
-  dlnkfdT = 1.55 * invT + (-950.827890038018) * invT2;
+  k_f = 4.39 * exp(1.55 * logT - (-950.833308545918) * invT);
+  dlnkfdT = 1.55 * invT + (-950.833308545918) * invT2;
   // reverse
   phi_r = sc[33] * sc[37];
   Kc =
@@ -61833,8 +64908,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[10] * sc[29];
-  k_f = 24700 * exp(-(-790.05016531341) * invT);
-  dlnkfdT = (-790.05016531341) * invT2;
+  k_f = 24700 * exp(-(-790.054667593062) * invT);
+  dlnkfdT = (-790.054667593062) * invT2;
   // rate of progress
   q = k_f * phi_f;
   dqdT = dlnkfdT * k_f * phi_f;
@@ -61869,8 +64944,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[10] * sc[30];
-  k_f = 0.041 * exp(2.5 * logT - (5135.82929120297) * invT);
-  dlnkfdT = 2.5 * invT + (5135.82929120297) * invT2;
+  k_f = 0.041 * exp(2.5 * logT - (5135.8585588884) * invT);
+  dlnkfdT = 2.5 * invT + (5135.8585588884) * invT2;
   // reverse
   phi_r = sc[9] * sc[29];
   Kc =
@@ -61921,8 +64996,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[28] * sc[29];
-  k_f = 543957 * exp(0.353 * logT - (-734.696332074891) * invT);
-  dlnkfdT = 0.353 * invT + (-734.696332074891) * invT2;
+  k_f = 543957 * exp(0.353 * logT - (-734.700518908198) * invT);
+  dlnkfdT = 0.353 * invT + (-734.700518908198) * invT2;
   // reverse
   phi_r = (sc[35] * sc[35]);
   Kc =
@@ -61962,8 +65037,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = (sc[29] * sc[29]);
-  k_f = 311000000 * exp(-1.61 * logT - (-528.88071576076) * invT);
-  dlnkfdT = -1.61 * invT + (-528.88071576076) * invT2;
+  k_f = 311000000 * exp(-1.61 * logT - (-528.883729707203) * invT);
+  dlnkfdT = -1.61 * invT + (-528.883729707203) * invT2;
   // rate of progress
   q = k_f * phi_f;
   dqdT = dlnkfdT * k_f * phi_f;
@@ -61988,8 +65063,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = (sc[29] * sc[29]);
-  k_f = 14000000000 * exp(-1.61 * logT - (935.982998396779) * invT);
-  dlnkfdT = -1.61 * invT + (935.982998396779) * invT2;
+  k_f = 14000000000 * exp(-1.61 * logT - (935.988332307704) * invT);
+  dlnkfdT = -1.61 * invT + (935.988332307704) * invT2;
   // rate of progress
   q = k_f * phi_f;
   dqdT = dlnkfdT * k_f * phi_f;
@@ -62011,8 +65086,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[2] * sc[30];
-  k_f = 0.0629 * exp(3.01 * logT - (3526.03917729367) * invT);
-  dlnkfdT = 3.01 * invT + (3526.03917729367) * invT2;
+  k_f = 0.0629 * exp(3.01 * logT - (3526.05927122585) * invT);
+  dlnkfdT = 3.01 * invT + (3526.05927122585) * invT2;
   // reverse
   phi_r = sc[1] * sc[4] * sc[33];
   Kc =
@@ -62077,8 +65152,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[2] * sc[30];
-  k_f = 5.51e-05 * exp(3.56 * logT - (1315.91158107934) * invT);
-  dlnkfdT = 3.56 * invT + (1315.91158107934) * invT2;
+  k_f = 5.51e-05 * exp(3.56 * logT - (1315.91908009927) * invT);
+  dlnkfdT = 3.56 * invT + (1315.91908009927) * invT2;
   // reverse
   phi_r = sc[1] * sc[29];
   Kc =
@@ -62129,8 +65204,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[2] * sc[30];
-  k_f = 8.413e-06 * exp(3.83 * logT - (1056.75499818991) * invT);
-  dlnkfdT = 3.83 * invT + (1056.75499818991) * invT2;
+  k_f = 8.413e-06 * exp(3.83 * logT - (1056.76102034741) * invT);
+  dlnkfdT = 3.83 * invT + (1056.76102034741) * invT2;
   // reverse
   phi_r = sc[5] * sc[35];
   Kc =
@@ -62181,8 +65256,17 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[36];
-  k_f = 2400000000000 * exp(-0.925 * logT - (788.540515315996) * invT);
-  dlnkfdT = -0.925 * invT + (788.540515315996) * invT2;
+  {
+    const amrex::Real logp[4] = {
+      8.30721262662831, 11.5260884514965, 13.8286735444906, 16.1312586374846};
+    const int off[5] = {0, 1, 2, 3, 4};
+    const amrex::Real a[4] = {
+      96000000000, 2400000000000, 25000000000000, 700000000000000};
+    const amrex::Real b[4] = {-0.925, -0.925, -0.927, -1.064};
+    const amrex::Real ea[4] = {
+      788.545008992566, 788.545008992566, 794.583643394551, 877.614866421848};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[4] * sc[33];
   Kc = refC * (kc_fast ? (ge[4] * inv_ge[36] * ge[33])
@@ -62221,8 +65305,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[4] * sc[35];
-  k_f = 0.00036192 * exp(2.4976 * logT - (950.802729204727) * invT);
-  dlnkfdT = 2.4976 * invT + (950.802729204727) * invT2;
+  k_f = 0.00036192 * exp(2.4976 * logT - (950.808147569243) * invT);
+  dlnkfdT = 2.4976 * invT + (950.808147569243) * invT2;
   // reverse
   phi_r = sc[5] * sc[33];
   Kc =
@@ -62273,8 +65357,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[30];
-  k_f = 16000000 * exp(-(2390.27916257242) * invT);
-  dlnkfdT = (2390.27916257242) * invT2;
+  k_f = 16000000 * exp(-(2390.29278411914) * invT);
+  dlnkfdT = (2390.29278411914) * invT2;
   // reverse
   phi_r = sc[4] * sc[36];
   Kc =
@@ -62325,8 +65409,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[30];
-  k_f = 8700000 * exp(-(2390.27916257242) * invT);
-  dlnkfdT = (2390.27916257242) * invT2;
+  k_f = 8700000 * exp(-(2390.29278411914) * invT);
+  dlnkfdT = (2390.29278411914) * invT2;
   // reverse
   phi_r = sc[4] * sc[29];
   Kc =
@@ -62377,8 +65461,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[4] * sc[30];
-  k_f = 1100000 * exp(-(-219.905682956663) * invT);
-  dlnkfdT = (-219.905682956663) * invT2;
+  k_f = 1100000 * exp(-(-219.906936138961) * invT);
+  dlnkfdT = (-219.906936138961) * invT2;
   // reverse
   phi_r = sc[5] * sc[29];
   Kc =
@@ -62429,8 +65513,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[4] * sc[30];
-  k_f = 720000 * exp(-(-129.829899777618) * invT);
-  dlnkfdT = (-129.829899777618) * invT2;
+  k_f = 720000 * exp(-(-129.830639642682) * invT);
+  dlnkfdT = (-129.830639642682) * invT2;
   // reverse
   phi_r = sc[5] * sc[36];
   Kc =
@@ -62481,8 +65565,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[2] * sc[37];
-  k_f = 0.00135 * exp(3.2 * logT - (1755.21973032686) * invT);
-  dlnkfdT = 3.2 * invT + (1755.21973032686) * invT2;
+  k_f = 0.00135 * exp(3.2 * logT - (1755.2297328437) * invT);
+  dlnkfdT = 3.2 * invT + (1755.2297328437) * invT2;
   // reverse
   phi_r = sc[1] * sc[44];
   Kc =
@@ -62533,8 +65617,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[2] * sc[37];
-  k_f = 0.041 * exp(2.658 * logT - (4640.16087538532) * invT);
-  dlnkfdT = 2.658 * invT + (4640.16087538532) * invT2;
+  k_f = 0.041 * exp(2.658 * logT - (4640.18731839212) * invT);
+  dlnkfdT = 2.658 * invT + (4640.18731839212) * invT2;
   // reverse
   phi_r = sc[1] * sc[35];
   Kc =
@@ -62585,8 +65669,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[37];
-  k_f = 1700000 * exp(-(1149.85008136378) * invT);
-  dlnkfdT = (1149.85008136378) * invT2;
+  k_f = 1700000 * exp(-(1149.85663404468) * invT);
+  dlnkfdT = (1149.85663404468) * invT2;
   // reverse
   phi_r = sc[4] * sc[35];
   Kc =
@@ -62637,8 +65721,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[37];
-  k_f = 0.388 * exp(2.5 * logT - (1549.90733067854) * invT);
-  dlnkfdT = 2.5 * invT + (1549.90733067854) * invT2;
+  k_f = 0.388 * exp(2.5 * logT - (1549.9161631762) * invT);
+  dlnkfdT = 2.5 * invT + (1549.9161631762) * invT2;
   // reverse
   phi_r = sc[4] * sc[44];
   Kc =
@@ -62689,8 +65773,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[4] * sc[37];
-  k_f = 0.00015 * exp(3.03 * logT - (-383.954316009001) * invT);
-  dlnkfdT = 3.03 * invT + (-383.954316009001) * invT2;
+  k_f = 0.00015 * exp(3.03 * logT - (-383.956504059558) * invT);
+  dlnkfdT = 3.03 * invT + (-383.956504059558) * invT2;
   // reverse
   phi_r = sc[5] * sc[35];
   Kc =
@@ -62741,8 +65825,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[4] * sc[37];
-  k_f = 0.0308 * exp(2.65 * logT - (-405.944884304667) * invT);
-  dlnkfdT = 2.65 * invT + (-405.944884304667) * invT2;
+  k_f = 0.0308 * exp(2.65 * logT - (-405.947197673454) * invT);
+  dlnkfdT = 2.65 * invT + (-405.947197673454) * invT2;
   // reverse
   phi_r = sc[5] * sc[44];
   Kc =
@@ -62845,8 +65929,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[6] * sc[37];
-  k_f = 0.358 * exp(2.27 * logT - (21519.8091048059) * invT);
-  dlnkfdT = 2.27 * invT + (21519.8091048059) * invT2;
+  k_f = 0.358 * exp(2.27 * logT - (21519.931740308) * invT);
+  dlnkfdT = 2.27 * invT + (21519.931740308) * invT2;
   // reverse
   phi_r = sc[10] * sc[44];
   Kc =
@@ -62897,8 +65981,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[10] * sc[37];
-  k_f = 1220000 * exp(-(10099.9107343668) * invT);
-  dlnkfdT = (10099.9107343668) * invT2;
+  k_f = 1220000 * exp(-(10099.9682909937) * invT);
+  dlnkfdT = (10099.9682909937) * invT2;
   // reverse
   phi_r = sc[9] * sc[35];
   Kc =
@@ -62949,8 +66033,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[10] * sc[37];
-  k_f = 26100000 * exp(-(9451.5160604774) * invT);
-  dlnkfdT = (9451.5160604774) * invT2;
+  k_f = 26100000 * exp(-(9451.56992208052) * invT);
+  dlnkfdT = (9451.56992208052) * invT2;
   // reverse
   phi_r = sc[9] * sc[44];
   Kc =
@@ -63001,8 +66085,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[28] * sc[37];
-  k_f = 0.00322 * exp(2.425 * logT - (4317.34738427159) * invT);
-  dlnkfdT = 2.425 * invT + (4317.34738427159) * invT2;
+  k_f = 0.00322 * exp(2.425 * logT - (4317.37198765266) * invT);
+  dlnkfdT = 2.425 * invT + (4317.37198765266) * invT2;
   // reverse
   phi_r = sc[27] * sc[35];
   Kc =
@@ -63053,8 +66137,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[32] * sc[37];
-  k_f = 0.00963 * exp(2.9 * logT - (6597.17048869988) * invT);
-  dlnkfdT = 2.9 * invT + (6597.17048869988) * invT2;
+  k_f = 0.00963 * exp(2.9 * logT - (6597.20808416882) * invT);
+  dlnkfdT = 2.9 * invT + (6597.20808416882) * invT2;
   // reverse
   phi_r = sc[33] * sc[44];
   Kc =
@@ -63105,8 +66189,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[35] * sc[37];
-  k_f = 300000 * exp(-(2050.10469648843) * invT);
-  dlnkfdT = (2050.10469648843) * invT2;
+  k_f = 300000 * exp(-(2050.11637947397) * invT);
+  dlnkfdT = (2050.11637947397) * invT2;
   // reverse
   phi_r = sc[37] * sc[44];
   Kc =
@@ -63141,8 +66225,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[29] * sc[37];
-  k_f = 7.94e-10 * exp(4.71 * logT - (6843.74665494419) * invT);
-  dlnkfdT = 4.71 * invT + (6843.74665494419) * invT2;
+  k_f = 7.94e-10 * exp(4.71 * logT - (6843.78565558321) * invT);
+  dlnkfdT = 4.71 * invT + (6843.78565558321) * invT2;
   // reverse
   phi_r = sc[30] * sc[35];
   Kc =
@@ -63193,8 +66277,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[6] * sc[44];
-  k_f = 72000000 * exp(-(1880.01746344643) * invT);
-  dlnkfdT = (1880.01746344643) * invT2;
+  k_f = 72000000 * exp(-(1880.02817715139) * invT);
+  dlnkfdT = (1880.02817715139) * invT2;
   // reverse
   phi_r = sc[10] * sc[33];
   Kc =
@@ -63297,8 +66381,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[2] * sc[44];
-  k_f = 4 * exp(1.86 * logT - (73.9728498732938) * invT);
-  dlnkfdT = 1.86 * invT + (73.9728498732938) * invT2;
+  k_f = 4 * exp(1.86 * logT - (73.9732714243186) * invT);
+  dlnkfdT = 1.86 * invT + (73.9732714243186) * invT2;
   // reverse
   phi_r = sc[1] * sc[33];
   Kc =
@@ -63401,8 +66485,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[29] * sc[44];
-  k_f = 6.18752e-07 * exp(2.69 * logT - (-1725.02673037858) * invT);
-  dlnkfdT = 2.69 * invT + (-1725.02673037858) * invT2;
+  k_f = 6.18752e-07 * exp(2.69 * logT - (-1725.03656083377) * invT);
+  dlnkfdT = 2.69 * invT + (-1725.03656083377) * invT2;
   // reverse
   phi_r = sc[30] * sc[33];
   Kc =
@@ -63650,8 +66734,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[6] * sc[35];
-  k_f = 61770 * exp(0.009 * logT - (1302.82794776842) * invT);
-  dlnkfdT = 0.009 * invT + (1302.82794776842) * invT2;
+  k_f = 61770 * exp(0.009 * logT - (1302.8353722283) * invT);
+  dlnkfdT = 0.009 * invT + (1302.8353722283) * invT2;
   // reverse
   phi_r = sc[10] * sc[33];
   Kc =
@@ -63858,8 +66942,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = (sc[35] * sc[35]);
-  k_f = 0.144 * exp(2.45 * logT - (-1137.26966471867) * invT);
-  dlnkfdT = 2.45 * invT + (-1137.26966471867) * invT2;
+  k_f = 0.144 * exp(2.45 * logT - (-1137.27614570721) * invT);
+  dlnkfdT = 2.45 * invT + (-1137.27614570721) * invT2;
   // reverse
   phi_r = sc[33] * sc[37];
   Kc =
@@ -63899,8 +66983,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[6] * sc[33];
-  k_f = 8070000000 * exp(-(26881.8342872881) * invT);
-  dlnkfdT = (26881.8342872881) * invT2;
+  k_f = 8070000000 * exp(-(26881.9874795041) * invT);
+  dlnkfdT = (26881.9874795041) * invT2;
   // reverse
   phi_r = sc[10] * sc[32];
   Kc =
@@ -63951,8 +67035,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[33];
-  k_f = 6260 * exp(1.15 * logT - (1137.26966471867) * invT);
-  dlnkfdT = 1.15 * invT + (1137.26966471867) * invT2;
+  k_f = 6260 * exp(1.15 * logT - (1137.27614570721) * invT);
+  dlnkfdT = 1.15 * invT + (1137.27614570721) * invT2;
   // reverse
   phi_r = sc[4] * sc[32];
   Kc =
@@ -64003,8 +67087,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[2] * sc[33];
-  k_f = 0.106912 * exp(2.7309 * logT - (949.640298706719) * invT);
-  dlnkfdT = 2.7309 * invT + (949.640298706719) * invT2;
+  k_f = 0.106912 * exp(2.7309 * logT - (949.645710446861) * invT);
+  dlnkfdT = 2.7309 * invT + (949.645710446861) * invT2;
   // reverse
   phi_r = sc[1] * sc[32];
   Kc =
@@ -64055,8 +67139,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[4] * sc[33];
-  k_f = 2185 * exp(1.1782 * logT - (-289.862863836835) * invT);
-  dlnkfdT = 1.1782 * invT + (-289.862863836835) * invT2;
+  k_f = 2185 * exp(1.1782 * logT - (-289.864515685959) * invT);
+  dlnkfdT = 1.1782 * invT + (-289.864515685959) * invT2;
   // reverse
   phi_r = sc[5] * sc[32];
   Kc =
@@ -64107,8 +67191,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[10] * sc[33];
-  k_f = 7.1e-09 * exp(4.517 * logT - (3311.16566099506) * invT);
-  dlnkfdT = 4.517 * invT + (3311.16566099506) * invT2;
+  k_f = 7.1e-09 * exp(4.517 * logT - (3311.18453042188) * invT);
+  dlnkfdT = 4.517 * invT + (3311.18453042188) * invT2;
   // reverse
   phi_r = sc[9] * sc[32];
   Kc =
@@ -64159,8 +67243,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[28] * sc[33];
-  k_f = 2.93e-08 * exp(4.3 * logT - (1424.60638089316) * invT);
-  dlnkfdT = 4.3 * invT + (1424.60638089316) * invT2;
+  k_f = 2.93e-08 * exp(4.3 * logT - (1424.61449933501) * invT);
+  dlnkfdT = 4.3 * invT + (1424.61449933501) * invT2;
   // reverse
   phi_r = sc[27] * sc[32];
   Kc =
@@ -64211,8 +67295,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[33] * sc[35];
-  k_f = 662000 * exp(-(1154.37903135603) * invT);
-  dlnkfdT = (1154.37903135603) * invT2;
+  k_f = 662000 * exp(-(1154.38560984617) * invT);
+  dlnkfdT = (1154.38560984617) * invT2;
   // reverse
   phi_r = sc[32] * sc[37];
   Kc =
@@ -64263,8 +67347,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[29] * sc[33];
-  k_f = 1990000 * exp(-(5867.50632328303) * invT);
-  dlnkfdT = (5867.50632328303) * invT2;
+  k_f = 1990000 * exp(-(5867.53976059561) * invT);
+  dlnkfdT = (5867.53976059561) * invT2;
   // reverse
   phi_r = sc[30] * sc[32];
   Kc =
@@ -64315,8 +67399,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[4] * sc[33];
-  k_f = 256500 * exp(0.693 * logT - (4714.48597692468) * invT);
-  dlnkfdT = 0.693 * invT + (4714.48597692468) * invT2;
+  k_f = 256500 * exp(0.693 * logT - (4714.51284348989) * invT);
+  dlnkfdT = 0.693 * invT + (4714.51284348989) * invT2;
   // rate of progress
   q = k_f * phi_f;
   dqdT = dlnkfdT * k_f * phi_f;
@@ -64351,8 +67435,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[6] * sc[32];
-  k_f = 12000 * exp(0.807 * logT - (-365.838516040031) * invT);
-  dlnkfdT = 0.807 * invT + (-365.838516040031) * invT2;
+  k_f = 12000 * exp(0.807 * logT - (-365.840600853603) * invT);
+  dlnkfdT = 0.807 * invT + (-365.840600853603) * invT2;
   // reverse
   phi_r = sc[10] * sc[26];
   Kc =
@@ -64455,8 +67539,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[2] * sc[32];
-  k_f = 9360000 * exp(0.325 * logT - (-64.4117332230041) * invT);
-  dlnkfdT = 0.325 * invT + (-64.4117332230041) * invT2;
+  k_f = 9360000 * exp(0.325 * logT - (-64.412100287842) * invT);
+  dlnkfdT = 0.325 * invT + (-64.412100287842) * invT2;
   // reverse
   phi_r = sc[1] * sc[26];
   Kc =
@@ -64763,8 +67847,19 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = (sc[28] * sc[28]);
-  k_f = 310000000 * exp(-0.362 * logT - (6729.26486347361) * invT);
-  dlnkfdT = -0.362 * invT + (6729.26486347361) * invT2;
+  {
+    const amrex::Real logp[6] = {6.92091826550842, 9.22350335850246,
+                                 11.5260884514965, 13.1355263639306,
+                                 13.8286735444906, 16.1312586374846};
+    const int off[7] = {0, 1, 2, 3, 4, 5, 6};
+    const amrex::Real a[6] = {4740000, 25700000, 310000000,
+                              384100,  10750,    5.16e-05};
+    const amrex::Real b[6] = {0.105, -0.096, -0.362, 0.5096, 0.885, 3.23};
+    const amrex::Real ea[6] = {5366.48407109089, 5739.77232104027,
+                               6729.30321171225, 6786.41862876436,
+                               6809.81833707205, 5654.22500034548};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[2] * sc[38];
   Kc =
@@ -64804,8 +67899,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[6] * sc[39];
-  k_f = 60300000 * exp(-(26101.8484552908) * invT);
-  dlnkfdT = (26101.8484552908) * invT2;
+  k_f = 60300000 * exp(-(26101.997202581) * invT);
+  dlnkfdT = (26101.997202581) * invT2;
   // reverse
   phi_r = sc[10] * sc[38];
   Kc =
@@ -64856,8 +67951,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[39];
-  k_f = 3.55 * exp(2.4 * logT - (2933.75316164152) * invT);
-  dlnkfdT = 2.4 * invT + (2933.75316164152) * invT2;
+  k_f = 3.55 * exp(2.4 * logT - (2933.7698802978) * invT);
+  dlnkfdT = 2.4 * invT + (2933.7698802978) * invT2;
   // reverse
   phi_r = sc[4] * sc[38];
   Kc =
@@ -64908,8 +68003,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[2] * sc[39];
-  k_f = 0.00735 * exp(3.1 * logT - (2687.1769953972) * invT);
-  dlnkfdT = 3.1 * invT + (2687.1769953972) * invT2;
+  k_f = 0.00735 * exp(3.1 * logT - (2687.19230888341) * invT);
+  dlnkfdT = 3.1 * invT + (2687.19230888341) * invT2;
   // reverse
   phi_r = sc[1] * sc[38];
   Kc =
@@ -64960,8 +68055,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[2] * sc[39];
-  k_f = 326000000 * exp(-(6894.06832152466) * invT);
-  dlnkfdT = (6894.06832152466) * invT2;
+  k_f = 326000000 * exp(-(6894.10760893309) * invT);
+  dlnkfdT = (6894.10760893309) * invT2;
   // reverse
   phi_r = sc[1] * sc[38];
   Kc =
@@ -65012,8 +68107,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[4] * sc[39];
-  k_f = 1.6139 * exp(2.224 * logT - (372.999289194432) * invT);
-  dlnkfdT = 2.224 * invT + (372.999289194432) * invT2;
+  k_f = 1.6139 * exp(2.224 * logT - (373.00141481529) * invT);
+  dlnkfdT = 2.224 * invT + (373.00141481529) * invT2;
   // reverse
   phi_r = sc[5] * sc[38];
   Kc =
@@ -65064,8 +68159,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[10] * sc[39];
-  k_f = 2.216e-05 * exp(3.59 * logT - (7850.17998655363) * invT);
-  dlnkfdT = 3.59 * invT + (7850.17998655363) * invT2;
+  k_f = 2.216e-05 * exp(3.59 * logT - (7850.22472258075) * invT);
+  dlnkfdT = 3.59 * invT + (7850.22472258075) * invT2;
   // reverse
   phi_r = sc[9] * sc[38];
   Kc =
@@ -65116,8 +68211,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[28] * sc[39];
-  k_f = 3.45e-05 * exp(3.44 * logT - (5228.92437437684) * invT);
-  dlnkfdT = 3.44 * invT + (5228.92437437684) * invT2;
+  k_f = 3.45e-05 * exp(3.44 * logT - (5228.95417258568) * invT);
+  dlnkfdT = 3.44 * invT + (5228.95417258568) * invT2;
   // reverse
   phi_r = sc[27] * sc[38];
   Kc =
@@ -65168,8 +68263,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[35] * sc[39];
-  k_f = 241000 * exp(-(3567.80616055546) * invT);
-  dlnkfdT = (3567.80616055546) * invT2;
+  k_f = 241000 * exp(-(3567.82649250625) * invT);
+  dlnkfdT = (3567.82649250625) * invT2;
   // reverse
   phi_r = sc[37] * sc[38];
   Kc =
@@ -65220,8 +68315,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[29] * sc[39];
-  k_f = 4.04e-05 * exp(3.55 * logT - (8504.36165209976) * invT);
-  dlnkfdT = 3.55 * invT + (8504.36165209976) * invT2;
+  k_f = 4.04e-05 * exp(3.55 * logT - (8504.41011612914) * invT);
+  dlnkfdT = 3.55 * invT + (8504.41011612914) * invT2;
   // reverse
   phi_r = sc[30] * sc[38];
   Kc =
@@ -65272,8 +68367,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[39] * sc[45];
-  k_f = 5.88e-05 * exp(3.49 * logT - (8605.00498526071) * invT);
-  dlnkfdT = 3.49 * invT + (8605.00498526071) * invT2;
+  k_f = 5.88e-05 * exp(3.49 * logT - (8605.0540228289) * invT);
+  dlnkfdT = 3.49 * invT + (8605.0540228289) * invT2;
   // reverse
   phi_r = sc[38] * sc[46];
   Kc =
@@ -65376,8 +68471,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = (sc[34] * sc[34]);
-  k_f = 482000000 * exp(-(35995.0881050116) * invT);
-  dlnkfdT = (35995.0881050116) * invT2;
+  k_f = 482000000 * exp(-(35995.2932311667) * invT);
+  dlnkfdT = (35995.2932311667) * invT2;
   // reverse
   phi_r = sc[38] * sc[40];
   Kc =
@@ -65417,8 +68512,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[28] * sc[38];
-  k_f = 0.0118 * exp(2.45 * logT - (-1469.89588081559) * invT);
-  dlnkfdT = 2.45 * invT + (-1469.89588081559) * invT2;
+  k_f = 0.0118 * exp(2.45 * logT - (-1469.90425734989) * invT);
+  dlnkfdT = 2.45 * invT + (-1469.90425734989) * invT2;
   // reverse
   phi_r = sc[27] * sc[34];
   Kc =
@@ -65469,8 +68564,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[38];
-  k_f = 31700000 * exp(0.03 * logT - (-198.26736632706) * invT);
-  dlnkfdT = 0.03 * invT + (-198.26736632706) * invT2;
+  k_f = 31700000 * exp(0.03 * logT - (-198.268496198514) * invT);
+  dlnkfdT = 0.03 * invT + (-198.268496198514) * invT2;
   // reverse
   phi_r = sc[47];
   Kc = refCinv * (kc_fast ? (inv_ge[38] * ge[47] * inv_ge[3])
@@ -65509,8 +68604,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[38];
-  k_f = 3170000 * exp(0.03 * logT - (-198.26736632706) * invT);
-  dlnkfdT = 0.03 * invT + (-198.26736632706) * invT2;
+  k_f = 3170000 * exp(0.03 * logT - (-198.268496198514) * invT);
+  dlnkfdT = 0.03 * invT + (-198.268496198514) * invT2;
   // reverse
   phi_r = sc[4] * sc[34];
   Kc =
@@ -65561,8 +68656,20 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[4] * sc[38];
-  k_f = 7.94060000000001e+16 * exp(-2.9892 * logT - (1943.72469333731) * invT);
-  dlnkfdT = -2.9892 * invT + (1943.72469333731) * invT2;
+  {
+    const amrex::Real logp[6] = {4.61833317251437, 6.92091826550842,
+                                 9.22350335850246, 11.5260884514965,
+                                 13.8286735444906, 16.1312586374846};
+    const int off[7] = {0, 1, 2, 3, 4, 5, 6};
+    const amrex::Real a[6] = {12926000000000, 12184000000000, 41052000000000,
+                              7.9406e+16,     2.7926e+18,     4696100000000};
+    const amrex::Real b[6] = {-1.96,   -1.9533, -2.1007,
+                              -2.9892, -3.3287, -1.5805};
+    const amrex::Real ea[6] = {137.227966785113, 120.168824599505,
+                               314.713496250128, 1943.73577009233,
+                               3899.34752117524, 4025.35369236333};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[5] * sc[34];
   Kc =
@@ -65613,8 +68720,20 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[4] * sc[38];
-  k_f = 6.5278e+15 * exp(-2.3515 * logT - (3030.72301314209) * invT);
-  dlnkfdT = -2.3515 * invT + (3030.72301314209) * invT2;
+  {
+    const amrex::Real logp[6] = {4.61833317251437, 6.92091826550842,
+                                 9.22350335850246, 11.5260884514965,
+                                 13.8286735444906, 16.1312586374846};
+    const int off[7] = {0, 1, 2, 3, 4, 5, 6};
+    const amrex::Real a[6] = {920170000000, 1098100000000, 5736700000000,
+                              6.5278e+15,   1.8799e+19,    6.5044e+16};
+    const amrex::Real b[6] = {-1.2994, -1.3206, -1.5182,
+                              -2.3515, -3.2495, -2.4427};
+    const amrex::Real ea[6] = {1260.36364360101, 1292.97226937173,
+                               1602.65357028687, 3030.74028440302,
+                               5322.15043018965, 6364.01615234549};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[28] * sc[44];
   Kc =
@@ -65769,8 +68888,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[29] * sc[38];
-  k_f = 8000000 * exp(-(-503.21666580472) * invT);
-  dlnkfdT = (-503.21666580472) * invT2;
+  k_f = 8000000 * exp(-(-503.219533498766) * invT);
+  dlnkfdT = (-503.219533498766) * invT2;
   // reverse
   phi_r = sc[35] * sc[47];
   Kc =
@@ -65821,8 +68940,26 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[6] * sc[38];
-  k_f = 3.97999999999999e+36 * exp(-9.86 * logT - (4088.13219299754) * invT);
-  dlnkfdT = -9.86 * invT + (4088.13219299754) * invT2;
+  {
+    const amrex::Real logp[13] = {
+      2.31574807952033, 3.41436036818844, 4.61833317251437, 5.71694546118248,
+      6.92091826550842, 8.01953055417653, 9.22350335850246, 10.3221156471706,
+      11.5260884514965, 12.6247007401646, 13.8286735444906, 14.9272858331587,
+      16.1312586374846};
+    const int off[14] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13};
+    const amrex::Real a[13] = {1.28e+36, 1.95e+37, 1.22e+38, 3.23e+38, 1.31e+39,
+                               1.2e+39,  4.34e+38, 4.87e+37, 3.98e+36, 1.24e+34,
+                               2.16e+31, 1.59e+28, 1.59e+24};
+    const amrex::Real b[13] = {-11.12, -11.3,  -11.36, -11.32, -11.33,
+                               -11.15, -10.83, -10.37, -9.86,  -8.95,
+                               -7.95,  -6.88,  -5.56};
+    const amrex::Real ea[13] = {
+      2585.03874358316, 2760.15914124073, 2943.83427096778, 3118.95466862535,
+      3402.26726598516, 3604.56151845166, 3806.35255138466, 3930.14455662536,
+      4088.15549014397, 3953.7958746998,  3786.72698957821, 3478.75663507697,
+      2973.52422344421};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[45];
   Kc = refCinv * (kc_fast ? (inv_ge[6] * ge[45] * inv_ge[38])
@@ -65861,9 +68998,16 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[10] * sc[34];
-  k_f =
-    370.875393823943 * exp(0.80733711223654 * logT - (6096.81485132986) * invT);
-  dlnkfdT = 0.80733711223654 * invT + (6096.81485132986) * invT2;
+  {
+    const amrex::Real logp[4] = {
+      7.19536311117818, 11.5129221549648, 13.8155072479588, 16.1180923409528};
+    const int off[5] = {0, 1, 2, 3, 4};
+    const amrex::Real a[4] = {2800000, 340.7, 950400000, 2.553e+16};
+    const amrex::Real b[4] = {-0.4475, 0.8178, -1.012, -3.0737};
+    const amrex::Real ea[4] = {
+      6370.25607456088, 6083.92416000008, 8344.38630447653, 11390.3741407446};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[6] * sc[38];
   Kc =
@@ -65914,9 +69058,16 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[10] * sc[34];
-  k_f = 6.37279766479263e+41 *
-        exp(-12.1533508749782 * logT - (10511.7425110769) * invT);
-  dlnkfdT = -12.1533508749782 * invT + (10511.7425110769) * invT2;
+  {
+    const amrex::Real logp[4] = {
+      7.19536311117818, 11.5129221549648, 13.8155072479588, 16.1180923409528};
+    const int off[5] = {0, 1, 2, 3, 4};
+    const amrex::Real a[4] = {2.603e+41, 6.596e+41, 1.602e+39, 1.005e+35};
+    const amrex::Real b[4] = {-12.4497, -12.1594, -11.1015, -9.5433};
+    const amrex::Real ea[4] = {
+      9417.7535694294, 10510.7463961887, 10695.4279649828, 10768.3947973401};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[45];
   Kc = refCinv * (kc_fast ? (inv_ge[10] * ge[45] * inv_ge[34])
@@ -66007,8 +69158,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[45];
-  k_f = 28500 * exp(1 * logT - (-364.328866042617) * invT);
-  dlnkfdT = 1 * invT + (-364.328866042617) * invT2;
+  k_f = 28500 * exp(1 * logT - (-364.330942253106) * invT);
+  dlnkfdT = 1 * invT + (-364.330942253106) * invT2;
   // reverse
   phi_r = sc[6] * sc[47];
   Kc =
@@ -66059,8 +69210,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[10] * sc[45];
-  k_f = 362000 * exp(-(-637.57551557458) * invT);
-  dlnkfdT = (-637.57551557458) * invT2;
+  k_f = 362000 * exp(-(-637.579148942936) * invT);
+  dlnkfdT = (-637.579148942936) * invT2;
   // reverse
   phi_r = sc[6] * sc[46];
   Kc =
@@ -66111,8 +69262,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[26] * sc[45];
-  k_f = 0.16 * exp(2.18 * logT - (9027.70698453667) * invT);
-  dlnkfdT = 2.18 * invT + (9027.70698453667) * invT2;
+  k_f = 0.16 * exp(2.18 * logT - (9027.75843096786) * invT);
+  dlnkfdT = 2.18 * invT + (9027.75843096786) * invT2;
   // reverse
   phi_r = sc[25] * sc[47];
   Kc =
@@ -66163,8 +69314,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[28] * sc[45];
-  k_f = 5100000 * exp(-(-710.038715450459) * invT);
-  dlnkfdT = (-710.038715450459) * invT2;
+  k_f = 5100000 * exp(-(-710.042761766759) * invT);
+  dlnkfdT = (-710.042761766759) * invT2;
   // reverse
   phi_r = sc[35] * sc[47];
   Kc =
@@ -66215,8 +69366,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[27] * sc[45];
-  k_f = 1.24e-05 * exp(3.69 * logT - (10718.5149816405) * invT);
-  dlnkfdT = 3.69 * invT + (10718.5149816405) * invT2;
+  k_f = 1.24e-05 * exp(3.69 * logT - (10718.5760635237) * invT);
+  dlnkfdT = 3.69 * invT + (10718.5760635237) * invT2;
   // reverse
   phi_r = sc[28] * sc[46];
   Kc =
@@ -66267,8 +69418,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[33] * sc[45];
-  k_f = 1584.8 * exp(1.111 * logT - (6289.95671422609) * invT);
-  dlnkfdT = 1.111 * invT + (6289.95671422609) * invT2;
+  k_f = 1584.8 * exp(1.111 * logT - (6289.99255896782) * invT);
+  dlnkfdT = 1.111 * invT + (6289.99255896782) * invT2;
   // reverse
   phi_r = sc[32] * sc[46];
   Kc =
@@ -66319,8 +69470,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[33] * sc[45];
-  k_f = 245400000 * exp(0.027 * logT - (15163.5787556934) * invT);
-  dlnkfdT = 0.027 * invT + (15163.5787556934) * invT2;
+  k_f = 245400000 * exp(0.027 * logT - (15163.6651687784) * invT);
+  dlnkfdT = 0.027 * invT + (15163.6651687784) * invT2;
   // reverse
   phi_r = sc[2] * sc[26] * sc[46];
   Kc = refC * (kc_fast
@@ -66385,8 +69536,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[38] * sc[45];
-  k_f = 5100000 * exp(-(-710.038715450459) * invT);
-  dlnkfdT = (-710.038715450459) * invT2;
+  k_f = 5100000 * exp(-(-710.042761766759) * invT);
+  dlnkfdT = (-710.042761766759) * invT2;
   // reverse
   phi_r = (sc[47] * sc[47]);
   Kc =
@@ -66426,8 +69577,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = (sc[45] * sc[45]);
-  k_f = 14000000000 * exp(-1.61 * logT - (935.982998396779) * invT);
-  dlnkfdT = -1.61 * invT + (935.982998396779) * invT2;
+  k_f = 14000000000 * exp(-1.61 * logT - (935.988332307704) * invT);
+  dlnkfdT = -1.61 * invT + (935.988332307704) * invT2;
   // reverse
   phi_r = sc[6] * (sc[47] * sc[47]);
   Kc = refC * (kc_fast
@@ -66468,8 +69619,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[2] * sc[46];
-  k_f = 43000 * exp(-(935.982998396779) * invT);
-  dlnkfdT = (935.982998396779) * invT2;
+  k_f = 43000 * exp(-(935.988332307704) * invT);
+  dlnkfdT = (935.988332307704) * invT2;
   // reverse
   phi_r = sc[1] * sc[45];
   Kc =
@@ -66520,8 +69671,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[2] * sc[46];
-  k_f = 12000 * exp(-(935.982998396779) * invT);
-  dlnkfdT = (935.982998396779) * invT2;
+  k_f = 12000 * exp(-(935.988332307704) * invT);
+  dlnkfdT = (935.988332307704) * invT2;
   // reverse
   phi_r = sc[5] * sc[47];
   Kc =
@@ -66572,8 +69723,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[46];
-  k_f = 8700000 * exp(-(2390.27916257242) * invT);
-  dlnkfdT = (2390.27916257242) * invT2;
+  k_f = 8700000 * exp(-(2390.29278411914) * invT);
+  dlnkfdT = (2390.29278411914) * invT2;
   // reverse
   phi_r = sc[4] * sc[45];
   Kc =
@@ -66624,8 +69775,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[4] * sc[46];
-  k_f = 1100000 * exp(-(-219.905682956663) * invT);
-  dlnkfdT = (-219.905682956663) * invT2;
+  k_f = 1100000 * exp(-(-219.906936138961) * invT);
+  dlnkfdT = (-219.906936138961) * invT2;
   // reverse
   phi_r = sc[5] * sc[45];
   Kc =
@@ -66676,8 +69827,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[10] * sc[46];
-  k_f = 0.041 * exp(2.5 * logT - (5135.82929120297) * invT);
-  dlnkfdT = 2.5 * invT + (5135.82929120297) * invT2;
+  k_f = 0.041 * exp(2.5 * logT - (5135.8585588884) * invT);
+  dlnkfdT = 2.5 * invT + (5135.8585588884) * invT2;
   // reverse
   phi_r = sc[9] * sc[45];
   Kc =
@@ -66728,8 +69879,16 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[46];
-  k_f = 9.26e+52 * exp(-11.91 * logT - (26860.6991873243) * invT);
-  dlnkfdT = -11.91 * invT + (26860.6991873243) * invT2;
+  {
+    const amrex::Real logp[3] = {
+      9.22350335850246, 11.5260884514965, 16.1312586374846};
+    const int off[4] = {0, 1, 2, 3};
+    const amrex::Real a[3] = {6.05e+58, 9.26e+52, 1.38e+33};
+    const amrex::Real b[3] = {-14.05, -11.91, -5.27};
+    const amrex::Real ea[3] = {
+      27239.7765678217, 26860.8522590971, 24504.7784032559};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[4] * sc[47];
   Kc = refC * (kc_fast ? (ge[4] * ge[47] * inv_ge[46])
@@ -66768,8 +69927,19 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[2] * sc[40];
-  k_f = 8.81999999999999e+23 * exp(-5.236 * logT - (2556.4211769545) * invT);
-  dlnkfdT = -5.236 * invT + (2556.4211769545) * invT2;
+  {
+    const amrex::Real logp[6] = {4.61833317251437, 6.92091826550842,
+                                 9.22350335850246, 11.5260884514965,
+                                 13.8286735444906, 16.1312586374846};
+    const int off[7] = {0, 1, 2, 3, 4, 5, 6};
+    const amrex::Real a[6] = {1.1935e+20, 1.0535e+21, 2.107e+22,
+                              8.82e+23,   3.6239e+16, 12495000000000};
+    const amrex::Real b[6] = {-5.021, -5, -5.085, -5.236, -2.791, -1.592};
+    const amrex::Real ea[6] = {1554.82758582315, 1546.57478547377,
+                               1754.10755328399, 2556.43574529909,
+                               1326.99494203158, 986.858794949095};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[34];
   Kc = refCinv * (kc_fast ? (ge[34] * inv_ge[2] * inv_ge[40])
@@ -66808,8 +69978,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[6] * sc[34];
-  k_f = 71700000 * exp(-(30198.0321149412) * invT);
-  dlnkfdT = (30198.0321149412) * invT2;
+  k_f = 71700000 * exp(-(30198.2042052609) * invT);
+  dlnkfdT = (30198.2042052609) * invT2;
   // reverse
   phi_r = sc[10] * sc[40];
   Kc =
@@ -66860,8 +70030,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[2] * sc[34];
-  k_f = 6.189 * exp(2.31 * logT - (6456.21950060797) * invT);
-  dlnkfdT = 2.31 * invT + (6456.21950060797) * invT2;
+  k_f = 6.189 * exp(2.31 * logT - (6456.25629283581) * invT);
+  dlnkfdT = 2.31 * invT + (6456.25629283581) * invT2;
   // reverse
   phi_r = sc[1] * sc[40];
   Kc =
@@ -66912,8 +70082,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[4] * sc[34];
-  k_f = 1.3488e-07 * exp(4.1965 * logT - (-435.59944242054) * invT);
-  dlnkfdT = 4.1965 * invT + (-435.59944242054) * invT2;
+  k_f = 1.3488e-07 * exp(4.1965 * logT - (-435.601924782537) * invT);
+  dlnkfdT = 4.1965 * invT + (-435.601924782537) * invT2;
   // reverse
   phi_r = sc[5] * sc[40];
   Kc =
@@ -66964,8 +70134,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[10] * sc[34];
-  k_f = 0.001914 * exp(3.059 * logT - (10466.202145406) * invT);
-  dlnkfdT = 3.059 * invT + (10466.202145406) * invT2;
+  k_f = 0.001914 * exp(3.059 * logT - (10466.2617894274) * invT);
+  dlnkfdT = 3.059 * invT + (10466.2617894274) * invT2;
   // reverse
   phi_r = sc[9] * sc[40];
   Kc =
@@ -67016,8 +70186,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[34] * sc[35];
-  k_f = 120000 * exp(-(3396.71249418186) * invT);
-  dlnkfdT = (3396.71249418186) * invT2;
+  k_f = 120000 * exp(-(3396.73185111667) * invT);
+  dlnkfdT = (3396.73185111667) * invT2;
   // reverse
   phi_r = sc[37] * sc[40];
   Kc =
@@ -67068,8 +70238,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[29] * sc[34];
-  k_f = 0.003828 * exp(3.059 * logT - (10466.202145406) * invT);
-  dlnkfdT = 3.059 * invT + (10466.202145406) * invT2;
+  k_f = 0.003828 * exp(3.059 * logT - (10466.2617894274) * invT);
+  dlnkfdT = 3.059 * invT + (10466.2617894274) * invT2;
   // reverse
   phi_r = sc[30] * sc[40];
   Kc =
@@ -67120,8 +70290,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[34] * sc[45];
-  k_f = 0.003828 * exp(3.059 * logT - (10466.202145406) * invT);
-  dlnkfdT = 3.059 * invT + (10466.202145406) * invT2;
+  k_f = 0.003828 * exp(3.059 * logT - (10466.2617894274) * invT);
+  dlnkfdT = 3.059 * invT + (10466.2617894274) * invT2;
   // reverse
   phi_r = sc[40] * sc[46];
   Kc =
@@ -67172,8 +70342,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[28] * sc[34];
-  k_f = 0.000975564 * exp(2.947 * logT - (7622.72605360989) * invT);
-  dlnkfdT = 2.947 * invT + (7622.72605360989) * invT2;
+  k_f = 0.000975564 * exp(2.947 * logT - (7622.7694934393) * invT);
+  dlnkfdT = 2.947 * invT + (7622.7694934393) * invT2;
   // reverse
   phi_r = sc[27] * sc[40];
   Kc =
@@ -67224,8 +70394,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[28] * sc[34];
-  k_f = 8.1297e-11 * exp(4.417 * logT - (4446.32181571734) * invT);
-  dlnkfdT = 4.417 * invT + (4446.32181571734) * invT2;
+  k_f = 8.1297e-11 * exp(4.417 * logT - (4446.34715408839) * invT);
+  dlnkfdT = 4.417 * invT + (4446.34715408839) * invT2;
   // reverse
   phi_r = sc[27] * sc[40];
   Kc =
@@ -67276,8 +70446,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[34] * sc[38];
-  k_f = 0.000487782 * exp(2.947 * logT - (7622.72605360989) * invT);
-  dlnkfdT = 2.947 * invT + (7622.72605360989) * invT2;
+  k_f = 0.000487782 * exp(2.947 * logT - (7622.7694934393) * invT);
+  dlnkfdT = 2.947 * invT + (7622.7694934393) * invT2;
   // reverse
   phi_r = sc[39] * sc[40];
   Kc =
@@ -67328,8 +70498,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[34] * sc[38];
-  k_f = 4.06485e-11 * exp(4.417 * logT - (4446.32181571734) * invT);
-  dlnkfdT = 4.417 * invT + (4446.32181571734) * invT2;
+  k_f = 4.06485e-11 * exp(4.417 * logT - (4446.34715408839) * invT);
+  dlnkfdT = 4.417 * invT + (4446.34715408839) * invT2;
   // reverse
   phi_r = sc[39] * sc[40];
   Kc =
@@ -67380,8 +70550,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[34];
-  k_f = 570800000000 * exp(-1.713 * logT - (1453.16895884424) * invT);
-  dlnkfdT = -1.713 * invT + (1453.16895884424) * invT2;
+  k_f = 570800000000 * exp(-1.713 * logT - (1453.1772400564) * invT);
+  dlnkfdT = -1.713 * invT + (1453.1772400564) * invT2;
   // reverse
   phi_r = sc[28] * sc[32];
   Kc =
@@ -67432,8 +70602,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[34];
-  k_f = 30050 * exp(0.795 * logT - (982.545636483689) * invT);
-  dlnkfdT = 0.795 * invT + (982.545636483689) * invT2;
+  k_f = 30050 * exp(0.795 * logT - (982.551235742345) * invT);
+  dlnkfdT = 0.795 * invT + (982.551235742345) * invT2;
   // reverse
   phi_r = sc[2] * sc[41];
   Kc =
@@ -67484,8 +70654,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[34];
-  k_f = 116.7 * exp(1.567 * logT - (1615.32549723315) * invT);
-  dlnkfdT = 1.567 * invT + (1615.32549723315) * invT2;
+  k_f = 116.7 * exp(1.567 * logT - (1615.33470253104) * invT);
+  dlnkfdT = 1.567 * invT + (1615.33470253104) * invT2;
   // reverse
   phi_r = sc[31] * sc[33];
   Kc =
@@ -67536,8 +70706,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[34];
-  k_f = 21180000000 * exp(-1.617 * logT - (1439.01347403515) * invT);
-  dlnkfdT = -1.617 * invT + (1439.01347403515) * invT2;
+  k_f = 21180000000 * exp(-1.617 * logT - (1439.02167457908) * invT);
+  dlnkfdT = -1.617 * invT + (1439.02167457908) * invT2;
   // reverse
   phi_r = sc[1] * sc[42];
   Kc =
@@ -67588,8 +70758,19 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[4] * sc[34];
-  k_f = 0.178 * exp(1.68 * logT - (1036.87793989062) * invT);
-  dlnkfdT = 1.68 * invT + (1036.87793989062) * invT2;
+  {
+    const amrex::Real logp[6] = {6.92091826550842, 7.83720899738257,
+                                 9.22350335850246, 11.5260884514965,
+                                 13.8286735444906, 16.1312586374846};
+    const int off[7] = {0, 1, 2, 3, 4, 5, 6};
+    const amrex::Real a[6] = {5.35e-06, 3.19e-05, 0.000555,
+                              0.178,    2370,     27600000};
+    const amrex::Real b[6] = {2.92, 2.71, 2.36, 1.68, 0.56, -0.5};
+    const amrex::Real ea[6] = {-871.928485693311, -589.924259120603,
+                               -90.9820916565769, 1036.88384877421,
+                               3022.68877186704,  5764.43007818171};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[28] * sc[33];
   Kc =
@@ -67640,8 +70821,19 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[4] * sc[34];
-  k_f = 2.38e-08 * exp(3.91 * logT - (866.89135018179) * invT);
-  dlnkfdT = 3.91 * invT + (866.89135018179) * invT2;
+  {
+    const amrex::Real logp[6] = {6.92091826550842, 7.83720899738257,
+                                 9.22350335850246, 11.5260884514965,
+                                 13.8286735444906, 16.1312586374846};
+    const int off[7] = {0, 1, 2, 3, 4, 5, 6};
+    const amrex::Real a[6] = {2.37e-13, 8.73e-11, 4.03e-07,
+                              2.38e-08, 825,      6800};
+    const amrex::Real b[6] = {5.3, 4.57, 3.54, 3.91, 1.01, 0.81};
+    const amrex::Real ea[6] = {-1031.90197539257, -310.989671702237,
+                               946.908196184628,  866.896290358324,
+                               5287.47860433158,  6978.29623688744};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[2] * sc[48];
   Kc =
@@ -67692,8 +70884,25 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[6] * sc[40];
-  k_f = 16600 * exp(0.58 * logT - (19.3235199669012) * invT);
-  dlnkfdT = 0.58 * invT + (19.3235199669012) * invT2;
+  {
+    const amrex::Real logp[8] = {
+      6.92091826550842, 9.22350335850246, 10.3740753861013, 11.5260884514965,
+      12.6766604790953, 13.8286735444906, 14.9792455720894, 16.1312586374846};
+    const int off[9] = {0, 2, 4, 6, 8, 10, 12, 14, 16};
+    const amrex::Real a[16] = {644000000000000, 11200, 632000000000000, 11600,
+                               807000000000000, 13600, 581000000000000, 16600,
+                               368000000000000, 7970,  1.44e+17,        6000,
+                               2.57e+19,        1290,  8.34e+19,        64.3};
+    const amrex::Real b[16] = {-2.67, 0.62, -2.67, 0.62, -2.7,  0.6,
+                               -2.65, 0.58, -2.53, 0.67, -3.22, 0.72,
+                               -3.77, 0.92, -3.8,  1.28};
+    const amrex::Real ea[16] = {
+      3392.70609484868, -139.693742499257, 3378.11272837721, -124.647478447644,
+      3383.6481432457,  -81.7731741935494, 3265.39155287349, 19.3236300863526,
+      3223.62433159309, 124.798444307694,  4376.50028283877, 391.55511901539,
+      5802.12122124077, 613.424611334995,  6999.78371096783, 705.010566431771};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[3] * sc[41];
   Kc =
@@ -67744,8 +70953,23 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[6] * sc[40];
-  k_f = 4.6e-05 * exp(2.76 * logT - (-247.985172908566) * invT);
-  dlnkfdT = 2.76 * invT + (-247.985172908566) * invT2;
+  {
+    const amrex::Real logp[8] = {
+      6.92091826550842, 9.22350335850246, 10.3740753861013, 11.5260884514965,
+      12.6766604790953, 13.8286735444906, 14.9792455720894, 16.1312586374846};
+    const int off[9] = {0, 2, 4, 6, 8, 10, 12, 14, 16};
+    const amrex::Real a[16] = {
+      10.8, 4.76e-05, 7.75,   5.16e-05, 12.1, 5.55e-05, 21.5,         4.6e-05,
+      113,  3.75e-06, 131000, 5.48e-06, 1190, 447,      106000000000, 2.02e-05};
+    const amrex::Real b[16] = {1.28, 2.75, 1.33, 2.73, 1.27, 2.73, 1.19,  2.76,
+                               1,    3.07, 0.12, 3.07, 0.82, 0,    -1.45, 2.94};
+    const amrex::Real ea[16] = {
+      1671.6952902829,  -400.764036478417, 1618.35401973203, -386.623567587102,
+      1666.15987541441, -331.370062808937, 1694.34016929034, -247.986586108192,
+      1859.39617627794, -302.434939632758, 2954.90510070475, 43.1259140208442,
+      2826.58411966257, 480.574654491321,  6154.37489468991, 929.44647837222};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[10] * sc[43];
   Kc =
@@ -67796,8 +71020,24 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[6] * sc[40];
-  k_f = 5.26e-07 * exp(3.01 * logT - (894.216015134987) * invT);
-  dlnkfdT = 3.01 * invT + (894.216015134987) * invT2;
+  {
+    const amrex::Real logp[8] = {
+      6.92091826550842, 9.22350335850246, 10.3740753861013, 11.5260884514965,
+      12.6766604790953, 13.8286735444906, 14.9792455720894, 16.1312586374846};
+    const int off[9] = {0, 2, 4, 6, 8, 10, 12, 14, 16};
+    const amrex::Real a[16] = {0.000866, 1.82e-07, 0.000891, 2.07e-07,
+                               0.000943, 2.71e-07, 0.00106,  5.26e-07,
+                               0.00109,  1.37e-06, 0.00139,  4.19e-07,
+                               2.49,     1.19e-10, 16600,    1.3e-09};
+    const amrex::Real b[16] = {2.41, 3.12, 2.41, 3.11, 2.4,  3.08, 2.39, 3.01,
+                               2.38, 2.9,  2.36, 2.93, 1.42, 4.21, 0.36, 3.97};
+    const amrex::Real ea[16] = {
+      3050.01359253602, 669.785199086857, 3058.5683246055,  695.952614828793,
+      3075.67778874446, 752.816422114154, 3109.89671702237, 894.221111027307,
+      3109.39349748887, 1119.66346203475, 3056.5554464715,  1032.60648273947,
+      4267.30164406953, 1028.07750693798, 6043.66659732018, 1717.99148736479};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[4] * sc[42];
   Kc =
@@ -67848,8 +71088,25 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[6] * sc[40];
-  k_f = 6760000000 * exp(-1.31 * logT - (324.927001110108) * invT);
-  dlnkfdT = -1.31 * invT + (324.927001110108) * invT2;
+  {
+    const amrex::Real logp[8] = {
+      6.92091826550842, 9.22350335850246, 10.3740753861013, 11.5260884514965,
+      12.6766604790953, 13.8286735444906, 14.9792455720894, 16.1312586374846};
+    const int off[9] = {0, 2, 4, 6, 8, 10, 12, 14, 16};
+    const amrex::Real a[16] = {
+      2.77e+30,        5040000000, 2.7e+30,  5100000000,  2.17e+30, 5340000000,
+      3.03e+29,        6760000000, 1.59e+30, 10500000000, 5.76e+29, 2840000000,
+      354000000000000, 1.14e+63,   3.03e+27, 46800};
+    const amrex::Real b[16] = {-7.6,  -1.28,  -7.6,  -1.28, -7.57, -1.29,
+                               -7.32, -1.31,  -7.47, -1.36, -7.2,  -1.18,
+                               -2.57, -19.23, -6.28, 0.19};
+    const amrex::Real ea[16] = {
+      6360.6949034244,  259.309025611914, 6345.59831741944, 258.151620684867,
+      6285.21197339959, 261.976089139457, 5948.05488595541, 324.928852780153,
+      6270.11538739462, 536.432022709684, 6758.23833488843, 719.100713369736,
+      2806.95855785612, 7427.52031444178, 8051.51253598025, 417.974144524075};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[32] * sc[33];
   Kc =
@@ -67900,8 +71157,26 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[6] * sc[40];
-  k_f = 15800000000 * exp(-1.31 * logT - (324.927001110108) * invT);
-  dlnkfdT = -1.31 * invT + (324.927001110108) * invT2;
+  {
+    const amrex::Real logp[8] = {
+      6.92091826550842, 9.22350335850246, 10.3740753861013, 11.5260884514965,
+      12.6766604790953, 13.8286735444906, 14.9792455720894, 16.1312586374846};
+    const int off[9] = {0, 2, 4, 6, 8, 10, 12, 14, 16};
+    const amrex::Real a[16] = {
+      6.47e+30,        11800000000, 6.29e+30, 11900000000,
+      5.06e+30,        12600000000, 7.07e+29, 15800000000,
+      3.72e+30,        24400000000, 1.34e+30, 6640000000,
+      826000000000000, 2.66e+63,    7.07e+27, 109000};
+    const amrex::Real b[16] = {-7.6,  -1.28,  -7.6,  -1.28, -7.57, -1.29,
+                               -7.32, -1.31,  -7.47, -1.36, -7.2,  -1.18,
+                               -2.57, -19.23, -6.28, 0.19};
+    const amrex::Real ea[16] = {
+      6360.6949034244,  259.309025611914, 6345.59831741944, 258.151620684867,
+      6285.21197339959, 261.976089139457, 5948.05488595541, 324.928852780153,
+      6270.11538739462, 536.432022709684, 6758.23833488843, 719.100713369736,
+      2806.95855785612, 7427.52031444178, 8051.51253598025, 417.974144524075};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // rate of progress
   q = k_f * phi_f;
   dqdT = dlnkfdT * k_f * phi_f;
@@ -67936,8 +71211,25 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[6] * sc[40];
-  k_f = 5.76999999999999e+15 * exp(-3.54 * logT - (2401.34992922012) * invT);
-  dlnkfdT = -3.54 * invT + (2401.34992922012) * invT2;
+  {
+    const amrex::Real logp[8] = {
+      6.92091826550842, 9.22350335850246, 10.3740753861013, 11.5260884514965,
+      12.6766604790953, 13.8286735444906, 14.9792455720894, 16.1312586374846};
+    const int off[9] = {0, 2, 4, 6, 8, 10, 12, 14, 16};
+    const amrex::Real a[16] = {
+      8190000000000, 1290,     406000000, 599000,     434000000, 291000,
+      103000,        5.77e+15, 1890000,   4990000000, 1.93e+18,  93300000000,
+      1100000000000, 1.02e+66, 5.79e+26,  1100};
+    const amrex::Real b[16] = {-2.66, 0.18,   -1.32, -2.93, -1.33, -2.93,
+                               -0.33, -3.54,  -3,    -1.62, -5.63, -1.96,
+                               -2.22, -20.69, -6.45, 0.31};
+    const amrex::Real ea[16] = {
+      1610.80572672955, -864.027939017381, 445.751862773207,  -4812.7916183822,
+      453.199511868988, -5092.58167900751, -376.307567150377, 2401.36361385611,
+      -4526.4597038214, 930.452917439218,  0.905795160297778, 1672.7017293499,
+      2605.67074445661, 7981.06180129043,  8459.12035811425,  515.296802302736};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[26] * sc[35];
   Kc =
@@ -67988,8 +71280,25 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[6] * sc[40];
-  k_f = 53200000.0000001 * exp(-1.14 * logT - (224.786884614968) * invT);
-  dlnkfdT = -1.14 * invT + (224.786884614968) * invT2;
+  {
+    const amrex::Real logp[8] = {
+      6.92091826550842, 9.22350335850246, 10.3740753861013, 11.5260884514965,
+      12.6766604790953, 13.8286735444906, 14.9792455720894, 16.1312586374846};
+    const int off[9] = {0, 2, 4, 6, 8, 10, 12, 14, 16};
+    const amrex::Real a[16] = {2.37e+29,      62700000,  1.73e+29, 62400000,
+                               4.47e+28,      61200000,  7.25e+25, 53200000,
+                               3.63e+29,      145000000, 2.09e+29, 50200000,
+                               3840000000000, 1.4e+64,   1.21e+26, 921};
+    const amrex::Real b[16] = {-7.76, -1.16,  -7.72, -1.16, -7.55, -1.16,
+                               -6.7,  -1.14,  -7.75, -1.26, -7.53, -1.11,
+                               -2.44, -20.11, -6.32, 0.25};
+    const amrex::Real ea[16] = {
+      6355.66270808941, 204.458096460549, 6300.30855940455, 201.992320746405,
+      6109.08513667502, 199.77815479901,  5253.61192972712, 224.788165613899,
+      6456.30661478916, 497.029933236731, 7070.23444565766, 709.036322699761,
+      2721.41123716133, 7764.67740188596, 8147.12424734502, 430.403667001494};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[25] * sc[28];
   Kc =
@@ -68217,8 +71526,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[40];
-  k_f = 10300000 * exp(0.2 * logT - (-214.873516298615) * invT);
-  dlnkfdT = 0.2 * invT + (-214.873516298615) * invT2;
+  k_f = 10300000 * exp(0.2 * logT - (-214.874740803973) * invT);
+  dlnkfdT = 0.2 * invT + (-214.874740803973) * invT2;
   // reverse
   phi_r = sc[41];
   Kc = refCinv * (kc_fast ? (ge[41] * inv_ge[3] * inv_ge[40])
@@ -68257,8 +71566,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[40];
-  k_f = 1030000 * exp(0.2 * logT - (-214.873516298615) * invT);
-  dlnkfdT = 0.2 * invT + (-214.873516298615) * invT2;
+  k_f = 1030000 * exp(0.2 * logT - (-214.874740803973) * invT);
+  dlnkfdT = 0.2 * invT + (-214.874740803973) * invT2;
   // reverse
   phi_r = sc[4] * sc[43];
   Kc =
@@ -68361,8 +71670,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[6] * sc[43];
-  k_f = 6100000 * exp(-(26796.2874541013) * invT);
-  dlnkfdT = (26796.2874541013) * invT2;
+  k_f = 6100000 * exp(-(26796.4401588093) * invT);
+  dlnkfdT = (26796.4401588093) * invT2;
   // reverse
   phi_r = (sc[32] * sc[32]);
   Kc =
@@ -68402,8 +71711,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[6] * sc[43];
-  k_f = 17 * exp(1.67 * logT - (35708.2546055029) * invT);
-  dlnkfdT = 1.67 * invT + (35708.2546055029) * invT2;
+  k_f = 17 * exp(1.67 * logT - (35708.4580970724) * invT);
+  dlnkfdT = 1.67 * invT + (35708.4580970724) * invT2;
   // reverse
   phi_r = (sc[32] * sc[32]);
   Kc =
@@ -68443,8 +71752,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[29] * sc[43];
-  k_f = 4.458e-09 * exp(4.301 * logT - (4550.5983732054) * invT);
-  dlnkfdT = 4.301 * invT + (4550.5983732054) * invT2;
+  k_f = 4.458e-09 * exp(4.301 * logT - (4550.62430582001) * invT);
+  dlnkfdT = 4.301 * invT + (4550.62430582001) * invT2;
   // reverse
   phi_r = sc[33] * sc[41];
   Kc =
@@ -68495,8 +71804,18 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[4] * sc[43];
-  k_f = 7.528 * exp(1.55 * logT - (1059.77429818474) * invT);
-  dlnkfdT = 1.55 * invT + (1059.77429818474) * invT2;
+  {
+    const amrex::Real logp[6] = {6.92091826550842, 7.83720899738257,
+                                 9.22350335850246, 11.5260884514965,
+                                 13.8286735444906, 16.1312586374846};
+    const int off[7] = {0, 1, 2, 3, 4, 5, 6};
+    const amrex::Real a[6] = {0.001578, 0.01518, 0.3017, 7.528, 5.101, 0.01457};
+    const amrex::Real b[6] = {2.56, 2.28, 1.92, 1.55, 1.65, 2.45};
+    const amrex::Real ea[6] = {-424.968896039708, -146.99042573499,
+                               300.975602985612,  1059.7803375484,
+                               1710.9464138958,   2252.91385147397};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[2] * sc[42];
   Kc =
@@ -68547,8 +71866,18 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[4] * sc[43];
-  k_f = 1277 * exp(0.73 * logT - (1297.79578111037) * invT);
-  dlnkfdT = 0.73 * invT + (1297.79578111037) * invT2;
+  {
+    const amrex::Real logp[6] = {6.92091826550842, 7.83720899738257,
+                                 9.22350335850246, 11.5260884514965,
+                                 13.8286735444906, 16.1312586374846};
+    const int off[7] = {0, 1, 2, 3, 4, 5, 6};
+    const amrex::Real a[6] = {0.4757, 4.372, 76.48, 1277, 431.2, 0.825};
+    const amrex::Real b[6] = {1.68, 1.4, 1.05, 0.73, 0.92, 1.77};
+    const amrex::Real ea[6] = {-165.961802147893, 113.97922433747,
+                               561.089779851124,  1297.80317689332,
+                               1880.02817715139,  2363.6221488437};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[26] * sc[28];
   Kc =
@@ -68599,8 +71928,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[43];
-  k_f = 105 * exp(1.35 * logT - (850.436165209976) * invT);
-  dlnkfdT = 1.35 * invT + (850.436165209976) * invT2;
+  k_f = 105 * exp(1.35 * logT - (850.441011612914) * invT);
+  dlnkfdT = 1.35 * invT + (850.441011612914) * invT2;
   // reverse
   phi_r = sc[26] * sc[31];
   Kc =
@@ -68651,8 +71980,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[43];
-  k_f = 443000 * exp(0.5 * logT - (1423.34833922865) * invT);
-  dlnkfdT = 0.5 * invT + (1423.34833922865) * invT2;
+  k_f = 443000 * exp(0.5 * logT - (1423.35645050126) * invT);
+  dlnkfdT = 0.5 * invT + (1423.35645050126) * invT2;
   // reverse
   phi_r = sc[2] * sc[49];
   Kc =
@@ -68703,8 +72032,25 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[10] * sc[43];
-  k_f = 2.48e-10 * exp(4.19 * logT - (4127.88630959612) * invT);
-  dlnkfdT = 4.19 * invT + (4127.88630959612) * invT2;
+  {
+    const amrex::Real logp[8] = {
+      6.92091826550842, 9.22350335850246, 10.3740753861013, 11.5260884514965,
+      12.6766604790953, 13.8286735444906, 14.9792455720894, 16.1312586374846};
+    const int off[9] = {0, 2, 4, 6, 8, 10, 12, 14, 16};
+    const amrex::Real a[16] = {
+      5.5,           2.94e-10, 116,           6.14e-09, 12,        5.44e-10,
+      30.2,          2.48e-10, 1.98e+68,      0.0657,   750000000, 2.92e-07,
+      8630000000000, 1.95e-06, 5780000000000, 1.1e-07};
+    const amrex::Real b[16] = {1.19,  4.16, 0.77,   3.81, 1.09,  4.09,
+                               0.98,  4.19, -16.33, 1.85, -1.17, 3.38,
+                               -2.27, 3.17, -2.09,  3.52};
+    const amrex::Real ea[16] = {
+      6481.4675914641,  3892.90631114645, 6843.78565558321, 4224.02476418864,
+      6567.01491215889, 4047.89792746407, 6697.85199086857, 4127.90983329038,
+      54951.5730580652, 6219.79343404475, 9234.07843970235, 5329.09485975193,
+      11186.5702296776, 5907.79732327551, 12253.3956406949, 6028.57001131521};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[3] * sc[41];
   Kc =
@@ -68755,8 +72101,24 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[10] * sc[43];
-  k_f = 3.28e-21 * exp(6.7 * logT - (5077.45615796962) * invT);
-  dlnkfdT = 6.7 * invT + (5077.45615796962) * invT2;
+  {
+    const amrex::Real logp[8] = {
+      6.92091826550842, 9.22350335850246, 10.3740753861013, 11.5260884514965,
+      12.6766604790953, 13.8286735444906, 14.9792455720894, 16.1312586374846};
+    const int off[9] = {0, 2, 4, 6, 8, 10, 12, 14, 16};
+    const amrex::Real a[16] = {6.25e-13, 1.31e-20, 6.7e-13,  1.29e-20,
+                               4.18e-13, 3.99e-20, 5.28e-13, 3.28e-21,
+                               1.04e-12, 8.71e-27, 4.68e-11, 8.36e-28,
+                               8.99e-07, 6.87e-20, 0.00358,  6.63e-18};
+    const amrex::Real b[16] = {4.75, 6.58, 4.74, 6.59, 4.81, 6.36, 4.78, 6.7,
+                               4.69, 8.3,  4.22, 8.76, 2.97, 6.67, 1.97, 6.15};
+    const amrex::Real ea[16] = {
+      7814.99935523583, 5168.06460903232, 7825.06374590581, 5198.25778104225,
+      7754.61301121598, 5168.06460903232, 7779.77398789092, 5077.48509300255,
+      7870.3535039207,  4079.60075807449, 8444.02377210929, 4430.34477292313,
+      9928.52139593065, 6607.27247483879, 11579.0814658066, 7412.42372843682};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[4] * sc[42];
   Kc =
@@ -68807,8 +72169,25 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[10] * sc[43];
-  k_f = 80.7000000000001 * exp(0.6 * logT - (5459.90082398121) * invT);
-  dlnkfdT = 0.6 * invT + (5459.90082398121) * invT2;
+  {
+    const amrex::Real logp[8] = {
+      6.92091826550842, 9.22350335850246, 10.3740753861013, 11.5260884514965,
+      12.6766604790953, 13.8286735444906, 14.9792455720894, 16.1312586374846};
+    const int off[9] = {0, 2, 4, 6, 8, 10, 12, 14, 16};
+    const amrex::Real a[16] = {39000000,   8.43e-06, 4.26e-06,    15600000,
+                               2.59e-12,   6900,     3.33e+96,    80.7,
+                               5220000000, 3.54e-06, 7.32e+29,    9.84,
+                               1.78e+22,   0.0179,   24700000000, 4.32e-12};
+    const amrex::Real b[16] = {-1.17,  2.56, 2.64,  -1.05, 4.34,  0,
+                               -24.18, 0.6,  -1.75, 2.69,  -7.77, 0.91,
+                               -5.3,   1.7,  -1.7,  4.31};
+    const amrex::Real ea[16] = {
+      6919.26858560803, 3714.76659628789, 3649.85127646655, 6803.52809290331,
+      2277.06838908192, 5897.73293260554, 69746.2273429289, 5459.93193846161,
+      7638.87251851127, 4038.3367563276,  13571.8308184617, 5892.70073727055,
+      12645.906876824,  5661.21975186112, 10079.4872559803, 3436.48619426307};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[32] * sc[33];
   Kc =
@@ -68859,8 +72238,25 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[10] * sc[43];
-  k_f = 188 * exp(0.6 * logT - (5459.90082398121) * invT);
-  dlnkfdT = 0.6 * invT + (5459.90082398121) * invT2;
+  {
+    const amrex::Real logp[8] = {
+      6.92091826550842, 9.22350335850246, 10.3740753861013, 11.5260884514965,
+      12.6766604790953, 13.8286735444906, 14.9792455720894, 16.1312586374846};
+    const int off[9] = {0, 2, 4, 6, 8, 10, 12, 14, 16};
+    const amrex::Real a[16] = {91000000,    1.97e-05, 9.94e-06,    36300000,
+                               6.05e-12,    16100,    7.77e+96,    188,
+                               12200000000, 8.26e-06, 1.71e+30,    23,
+                               4.14e+22,    0.0419,   57700000000, 1.01e-11};
+    const amrex::Real b[16] = {-1.17,  2.56, 2.64,  -1.05, 4.34,  0,
+                               -24.18, 0.6,  -1.75, 2.69,  -7.77, 0.91,
+                               -5.3,   1.7,  -1.7,  4.31};
+    const amrex::Real ea[16] = {
+      6919.26858560803, 3714.76659628789, 3649.85127646655, 6803.52809290331,
+      2277.06838908192, 5897.73293260554, 69746.2273429289, 5459.93193846161,
+      7638.87251851127, 4038.3367563276,  13571.8308184617, 5892.70073727055,
+      12645.906876824,  5661.21975186112, 10079.4872559803, 3436.48619426307};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // rate of progress
   q = k_f * phi_f;
   dqdT = dlnkfdT * k_f * phi_f;
@@ -68895,8 +72291,25 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[10] * sc[43];
-  k_f = 0.538 * exp(0.86 * logT - (5384.4183241105) * invT);
-  dlnkfdT = 0.86 * invT + (5384.4183241105) * invT2;
+  {
+    const amrex::Real logp[8] = {
+      6.92091826550842, 9.22350335850246, 10.3740753861013, 11.5260884514965,
+      12.6766604790953, 13.8286735444906, 14.9792455720894, 16.1312586374846};
+    const int off[9] = {0, 2, 4, 6, 8, 10, 11, 13, 15};
+    const amrex::Real a[15] = {354000,   0.0289,        278,      9.67e-13,
+                               80.6,     1.84e-14,      8.94e+63, 0.538,
+                               5660000,  5.37e-10,      3.3e+17,  2.43e+16,
+                               8.11e-06, 1170000000000, 6.86e-10};
+    const amrex::Real b[15] = {0,     1.23,   0.01, 4.15,  0.18,
+                               4.62,  -15.85, 0.86, -1.25, 3.42,
+                               -4.45, -3.96,  2.3,  -2.57, 3.42};
+    const amrex::Real ea[15] = {
+      24914.3991035239, 4983.38304023828, 5998.37683930529, 2603.15464678912,
+      5862.50756526062, 2273.04263281393, 51580.0021836235, 5384.44900843679,
+      7331.90860307702, 3632.23859279409, 10673.2863055088, 11397.922433747,
+      5313.99827374697, 11251.9887690324, 4694.53502800999};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[26] * sc[35];
   Kc =
@@ -68947,8 +72360,24 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[10] * sc[43];
-  k_f = 1.38 * exp(0.68 * logT - (5439.77215734902) * invT);
-  dlnkfdT = 0.68 * invT + (5439.77215734902) * invT2;
+  {
+    const amrex::Real logp[8] = {
+      6.92091826550842, 9.22350335850246, 10.3740753861013, 11.5260884514965,
+      12.6766604790953, 13.8286735444906, 14.9792455720894, 16.1312586374846};
+    const int off[9] = {0, 2, 4, 6, 8, 10, 12, 14, 16};
+    const amrex::Real a[16] = {1.15e-13,  201,      1.1e-13,    201,
+                               1.75e+136, 0.155,    3.96e+78,   1.38,
+                               50200000,  9.29e-09, 8.56e+22,   0.0186,
+                               1.28e+21,  0.000289, 1710000000, 3.9e-13};
+    const amrex::Real b[16] = {4.31, 0, 4.32,  0,    -35.04, 0.95, -19.8, 0.68,
+                               -1.6, 3, -6.15, 1.26, -5.42,  1.79, -1.8,  4.21};
+    const amrex::Real ea[16] = {
+      2321.85492756331, 5932.95829995045, 2325.8806838313,  5927.92610461546,
+      94957.5259712171, 5132.83924168741, 60285.7001131521, 5439.80315712166,
+      7538.22861181151, 3854.15840706705, 12092.3653899753, 5651.15536119114,
+      12771.7117601987, 5656.18755652613, 10250.5818973699, 3680.54766800997};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[25] * sc[28];
   Kc =
@@ -68999,8 +72428,16 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[48];
-  k_f = 1.867e+45 * exp(-9.43 * logT - (44995.118172929) * invT);
-  dlnkfdT = -9.43 * invT + (44995.118172929) * invT2;
+  {
+    const amrex::Real logp[4] = {
+      8.53035617794252, 9.22350335850246, 11.5260884514965, 13.8286735444906};
+    const int off[5] = {0, 1, 2, 3, 4};
+    const amrex::Real a[4] = {5.124e+45, 1.438e+45, 1.867e+45, 1.639e+45};
+    const amrex::Real b[4] = {-9.85, -9.65, -9.43, -9.1};
+    const amrex::Real ea[4] = {
+      44795.5964329931, 44245.577482879, 44995.3745877921, 46695.250171951};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[26] * sc[27];
   Kc = refC * (kc_fast ? (ge[27] * inv_ge[48] * ge[26])
@@ -69039,8 +72476,16 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[48];
-  k_f = 8.54399999999994e+44 * exp(-9.77 * logT - (45744.911004978) * invT);
-  dlnkfdT = -9.77 * invT + (45744.911004978) * invT2;
+  {
+    const amrex::Real logp[4] = {
+      8.53035617794252, 9.22350335850246, 11.5260884514965, 13.8286735444906};
+    const int off[5] = {0, 1, 2, 3, 4};
+    const amrex::Real a[4] = {3.979e+44, 7.38e+44, 8.544e+44, 2.219e+45};
+    const amrex::Real b[4] = {-10.07, -10.05, -9.77, -9.55};
+    const amrex::Real ea[4] = {
+      43995.4773747301, 44495.6775910279, 45745.1716927053, 47744.9661188294};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[1] * sc[42];
   Kc = refC * (kc_fast ? (ge[1] * ge[42] * inv_ge[48])
@@ -69079,8 +72524,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[2] * sc[48];
-  k_f = 0.105 * exp(2.5 * logT - (4046.36520973575) * invT);
-  dlnkfdT = 2.5 * invT + (4046.36520973575) * invT2;
+  k_f = 0.105 * exp(2.5 * logT - (4046.38826886358) * invT);
+  dlnkfdT = 2.5 * invT + (4046.38826886358) * invT2;
   // reverse
   phi_r = sc[1] * sc[41];
   Kc =
@@ -69131,8 +72576,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[4] * sc[48];
-  k_f = 85000000 * exp(-(2673.59014542048) * invT);
-  dlnkfdT = (2673.59014542048) * invT2;
+  k_f = 85000000 * exp(-(2673.60538147894) * invT);
+  dlnkfdT = (2673.60538147894) * invT2;
   // reverse
   phi_r = sc[5] * sc[41];
   Kc =
@@ -69183,8 +72628,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[10] * sc[48];
-  k_f = 11000000 * exp(-(11698.7810466281) * invT);
-  dlnkfdT = (11698.7810466281) * invT2;
+  k_f = 11000000 * exp(-(11698.8477147793) * invT);
+  dlnkfdT = (11698.8477147793) * invT2;
   // reverse
   phi_r = sc[9] * sc[41];
   Kc =
@@ -69235,8 +72680,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[28] * sc[48];
-  k_f = 1.437e-06 * exp(3.7 * logT - (4456.9900090324) * invT);
-  dlnkfdT = 3.7 * invT + (4456.9900090324) * invT2;
+  k_f = 1.437e-06 * exp(3.7 * logT - (4457.01540819857) * invT);
+  dlnkfdT = 3.7 * invT + (4457.01540819857) * invT2;
   // reverse
   phi_r = sc[27] * sc[41];
   Kc =
@@ -69287,8 +72732,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[29] * sc[48];
-  k_f = 8.23e-09 * exp(4.2759 * logT - (8462.59466883797) * invT);
-  dlnkfdT = 4.2759 * invT + (8462.59466883797) * invT2;
+  k_f = 8.23e-09 * exp(4.2759 * logT - (8462.64289484874) * invT);
+  dlnkfdT = 4.2759 * invT + (8462.64289484874) * invT2;
   // reverse
   phi_r = sc[30] * sc[41];
   Kc =
@@ -69339,8 +72784,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[29] * sc[48];
-  k_f = 7.08e-15 * exp(5.6571 * logT - (5887.13177324942) * invT);
-  dlnkfdT = 5.6571 * invT + (5887.13177324942) * invT2;
+  k_f = 7.08e-15 * exp(5.6571 * logT - (5887.16532240206) * invT);
+  dlnkfdT = 5.6571 * invT + (5887.16532240206) * invT2;
   // reverse
   phi_r = sc[30] * sc[41];
   Kc =
@@ -69463,8 +72908,19 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[41];
-  k_f = 1.32e+34 * exp(-6.57 * logT - (24886.0769907066) * invT);
-  dlnkfdT = -6.57 * invT + (24886.0769907066) * invT2;
+  {
+    const amrex::Real logp[6] = {6.92091826550842, 7.83720899738257,
+                                 9.22350335850246, 11.5260884514965,
+                                 13.8286735444906, 16.1312586374846};
+    const int off[7] = {0, 1, 2, 3, 4, 5, 6};
+    const amrex::Real a[6] = {2.39e+25, 2.48e+27, 2.37e+30,
+                              1.32e+34, 3.46e+36, 1.18e+36};
+    const amrex::Real b[6] = {-4.8, -5.23, -5.86, -6.57, -6.92, -6.48};
+    const amrex::Real ea[6] = {21851.8050226504, 22294.6382121293,
+                               23205.4655677621, 24886.218809648,
+                               26660.0676652311, 27763.1248826604};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[2] * sc[42];
   Kc = refC * (kc_fast ? (inv_ge[41] * ge[42] * ge[2])
@@ -69503,8 +72959,19 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[41];
-  k_f = 6.51000000000001e+34 * exp(-6.87 * logT - (23747.2976759905) * invT);
-  dlnkfdT = -6.87 * invT + (23747.2976759905) * invT2;
+  {
+    const amrex::Real logp[6] = {6.92091826550842, 7.83720899738257,
+                                 9.22350335850246, 11.5260884514965,
+                                 13.8286735444906, 16.1312586374846};
+    const int off[7] = {0, 1, 2, 3, 4, 5, 6};
+    const amrex::Real a[6] = {1.16e+30, 1.54e+31, 6.37e+32,
+                              6.51e+34, 2.15e+35, 2.23e+33};
+    const amrex::Real b[6] = {-6.07, -6.27, -6.57, -6.87, -6.67, -5.97};
+    const amrex::Real ea[6] = {20799.069758571,  21375.7593439606,
+                               22283.5673823923, 23747.4330053403,
+                               24933.5214457968, 25386.4190259457};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[26] * sc[28];
   Kc = refC * (kc_fast ? (inv_ge[41] * ge[26] * ge[28])
@@ -69543,8 +73010,19 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[2] * sc[41];
-  k_f = 1.9282e+16 * exp(-2.3 * logT - (3871.09484503597) * invT);
-  dlnkfdT = -2.3 * invT + (3871.09484503597) * invT2;
+  {
+    const amrex::Real logp[6] = {4.61833317251437, 6.92091826550842,
+                                 9.22350335850246, 11.5260884514965,
+                                 13.8286735444906, 16.1312586374846};
+    const int off[7] = {0, 1, 2, 3, 4, 5, 6};
+    const amrex::Real a[6] = {148650000000, 193310000000, 2535800000000,
+                              1.9282e+16,   2.7876e+19,   746730000000000};
+    const amrex::Real b[6] = {-0.903, -0.935, -1.243, -2.3, -3.1, -1.693};
+    const amrex::Real ea[6] = {1521.48425953352, 1569.94430060945,
+                               2043.97710116529, 3871.11690534596,
+                               6267.29735800703, 6757.88608121498};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[28] * sc[32];
   Kc =
@@ -69751,8 +73229,16 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[6] * sc[41];
-  k_f = 0.251 * exp(2.33 * logT - (11976.5566461523) * invT);
-  dlnkfdT = 2.33 * invT + (11976.5566461523) * invT2;
+  {
+    const amrex::Real logp[4] = {
+      6.92091826550842, 9.22350335850246, 11.5260884514965, 13.8286735444906};
+    const int off[5] = {0, 1, 2, 3, 4};
+    const amrex::Real a[4] = {0.188, 0.188, 0.251, 70.5};
+    const amrex::Real b[4] = {2.37, 2.37, 2.33, 1.63};
+    const amrex::Real ea[4] = {
+      11941.3995299257, 13773.1186318612, 11976.6248972706, 12726.4220021838};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[10] * sc[42];
   Kc =
@@ -69803,8 +73289,17 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[6] * sc[41];
-  k_f = 16500000000000.1 * exp(-2.22 * logT - (5203.2603244208) * invT);
-  dlnkfdT = -2.22 * invT + (5203.2603244208) * invT2;
+  {
+    const amrex::Real logp[4] = {
+      6.92091826550842, 9.22350335850246, 11.5260884514965, 13.8286735444906};
+    const int off[5] = {0, 1, 2, 3, 4};
+    const amrex::Real a[4] = {
+      268000000000, 152000000000000, 16500000000000, 89530000};
+    const amrex::Real b[4] = {-1.84, -2.58, -2.22, -0.6};
+    const amrex::Real ea[4] = {
+      3286.02355374694, 4518.91141081892, 5203.28997637724, 5092.58167900751};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // rate of progress
   q = k_f * phi_f;
   dqdT = dlnkfdT * k_f * phi_f;
@@ -69839,8 +73334,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[2] * sc[42];
-  k_f = 1401000000 * exp(-0.171 * logT - (4419.85261909601) * invT);
-  dlnkfdT = -0.171 * invT + (4419.85261909601) * invT2;
+  k_f = 1401000000 * exp(-0.171 * logT - (4419.87780662636) * invT);
+  dlnkfdT = -0.171 * invT + (4419.87780662636) * invT2;
   // reverse
   phi_r = sc[1] * sc[49];
   Kc =
@@ -69891,8 +73386,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[4] * sc[42];
-  k_f = 0.0393 * exp(2.45 * logT - (2276.55219610055) * invT);
-  dlnkfdT = 2.45 * invT + (2276.55219610055) * invT2;
+  k_f = 0.0393 * exp(2.45 * logT - (2276.56516954842) * invT);
+  dlnkfdT = 2.45 * invT + (2276.56516954842) * invT2;
   // rate of progress
   q = k_f * phi_f;
   dqdT = dlnkfdT * k_f * phi_f;
@@ -69923,8 +73418,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[4] * sc[42];
-  k_f = 0.00026 * exp(2.7 * logT - (643.614115564236) * invT);
-  dlnkfdT = 2.7 * invT + (643.614115564236) * invT2;
+  k_f = 0.00026 * exp(2.7 * logT - (643.617783344921) * invT);
+  dlnkfdT = 2.7 * invT + (643.617783344921) * invT2;
   // rate of progress
   q = k_f * phi_f;
   dqdT = dlnkfdT * k_f * phi_f;
@@ -69955,8 +73450,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[4] * sc[42];
-  k_f = 35 * exp(1.41 * logT - (-628.517615590095) * invT);
-  dlnkfdT = 1.41 * invT + (-628.517615590095) * invT2;
+  k_f = 35 * exp(1.41 * logT - (-628.521197339959) * invT);
+  dlnkfdT = 1.41 * invT + (-628.521197339959) * invT2;
   // reverse
   phi_r = sc[26] * sc[44];
   Kc =
@@ -70007,8 +73502,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[4] * sc[42];
-  k_f = 4.09 * exp(1.76 * logT - (1050.71639820025) * invT);
-  dlnkfdT = 1.76 * invT + (1050.71639820025) * invT2;
+  k_f = 4.09 * exp(1.76 * logT - (1050.72238594542) * invT);
+  dlnkfdT = 1.76 * invT + (1050.72238594542) * invT2;
   // reverse
   phi_r = sc[26] * sc[44];
   Kc =
@@ -70059,8 +73554,25 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[4] * sc[42];
-  k_f = 306 * exp(0.91 * logT - (188.605606343609) * invT);
-  dlnkfdT = 0.91 * invT + (188.605606343609) * invT2;
+  {
+    const amrex::Real logp[8] = {
+      2.31574807952033, 4.61833317251437, 6.92091826550842, 11.5260884514965,
+      13.8286735444906, 14.5218207250505, 15.4381114569247, 16.1312586374846};
+    const int off[9] = {0, 2, 4, 6, 8, 10, 12, 14, 16};
+    const amrex::Real a[16] = {1170000,  3.61e-21, 1170000,  2.81e-13,
+                               1540000,  1.34e-14, 2.7e+19,  306,
+                               4.64e+17, 0.392,    4.58e+16, 0.0422,
+                               1.7e+16,  0.00099,  9.59e+15, 2.67e-05};
+    const amrex::Real b[16] = {-0.11, -15.54, -0.11, -0.8, -0.15, -0.62,
+                               -3.95, 0.91,   -3.26, 1.68, -2.93, 1.93,
+                               -2.76, 2.38,   -2.66, 2.83};
+    const amrex::Real ea[16] = {
+      18.4681568794047, -45581.6253443182, 18.3171910193551, -13375.5752003972,
+      67.1294857687353, -14029.7605939456, 5026.15670058567, 188.606681155337,
+      6491.53198213408, 217.189550658067,  6848.8178509182,  175.37200742432,
+      7674.09788585618, 98.8323163791576,  8388.66962342443, 1.5096586004963};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // rate of progress
   q = k_f * phi_f;
   dqdT = dlnkfdT * k_f * phi_f;
@@ -70091,8 +73603,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[2] * sc[42];
-  k_f = 780 * exp(1.45 * logT - (1398.94233093712) * invT);
-  dlnkfdT = 1.45 * invT + (1398.94233093712) * invT2;
+  k_f = 780 * exp(1.45 * logT - (1398.95030312657) * invT);
+  dlnkfdT = 1.45 * invT + (1398.95030312657) * invT2;
   // reverse
   phi_r = sc[26] * sc[28];
   Kc =
@@ -70143,8 +73655,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[6] * sc[42];
-  k_f = 100000000 * exp(-(18619.0166347746) * invT);
-  dlnkfdT = (18619.0166347746) * invT2;
+  k_f = 100000000 * exp(-(18619.1227394543) * invT);
+  dlnkfdT = (18619.1227394543) * invT2;
   // rate of progress
   q = k_f * phi_f;
   dqdT = dlnkfdT * k_f * phi_f;
@@ -70175,8 +73687,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[6] * sc[42];
-  k_f = 300000000 * exp(-(20128.6666321888) * invT);
-  dlnkfdT = (20128.6666321888) * invT2;
+  k_f = 300000000 * exp(-(20128.7813399506) * invT);
+  dlnkfdT = (20128.7813399506) * invT2;
   // rate of progress
   q = k_f * phi_f;
   dqdT = dlnkfdT * k_f * phi_f;
@@ -70211,8 +73723,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[6] * sc[42];
-  k_f = 13.6 * exp(2 * logT - (27438.5932063345) * invT);
-  dlnkfdT = 2 * invT + (27438.5932063345) * invT2;
+  k_f = 13.6 * exp(2 * logT - (27438.7495713671) * invT);
+  dlnkfdT = 2 * invT + (27438.7495713671) * invT2;
   // rate of progress
   q = k_f * phi_f;
   dqdT = dlnkfdT * k_f * phi_f;
@@ -70243,8 +73755,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[42];
-  k_f = 1800000 * exp(-(679.342498836372) * invT);
-  dlnkfdT = (679.342498836372) * invT2;
+  k_f = 1800000 * exp(-(679.346370223334) * invT);
+  dlnkfdT = (679.346370223334) * invT2;
   // reverse
   phi_r = sc[25] * sc[31];
   Kc =
@@ -70295,8 +73807,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[28] * sc[42];
-  k_f = 0.04769 * exp(2.312 * logT - (4764.45539183909) * invT);
-  dlnkfdT = 2.312 * invT + (4764.45539183909) * invT2;
+  k_f = 0.04769 * exp(2.312 * logT - (4764.48254316631) * invT);
+  dlnkfdT = 2.312 * invT + (4764.48254316631) * invT2;
   // reverse
   phi_r = sc[26] * sc[38];
   Kc =
@@ -70347,8 +73859,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[6] * sc[49];
-  k_f = 286500 * exp(-0.02 * logT - (513.280999120814) * invT);
-  dlnkfdT = -0.02 * invT + (513.280999120814) * invT2;
+  k_f = 286500 * exp(-0.02 * logT - (513.283924168741) * invT);
+  dlnkfdT = -0.02 * invT + (513.283924168741) * invT2;
   // rate of progress
   q = k_f * phi_f;
   dqdT = dlnkfdT * k_f * phi_f;
@@ -70379,8 +73891,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[6] * sc[49];
-  k_f = 7170000 * exp(-0.142 * logT - (578.699165675428) * invT);
-  dlnkfdT = -0.142 * invT + (578.699165675428) * invT2;
+  k_f = 7170000 * exp(-0.142 * logT - (578.702463523581) * invT);
+  dlnkfdT = -0.142 * invT + (578.702463523581) * invT2;
   // rate of progress
   q = k_f * phi_f;
   dqdT = dlnkfdT * k_f * phi_f;
@@ -70415,8 +73927,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[6] * sc[49];
-  k_f = 0.000327 * exp(2.692 * logT - (1781.89021361451) * invT);
-  dlnkfdT = 2.692 * invT + (1781.89021361451) * invT2;
+  k_f = 0.000327 * exp(2.692 * logT - (1781.90036811913) * invT);
+  dlnkfdT = 2.692 * invT + (1781.90036811913) * invT2;
   // rate of progress
   q = k_f * phi_f;
   dqdT = dlnkfdT * k_f * phi_f;
@@ -70451,8 +73963,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[4] * sc[49];
-  k_f = 1.265 * exp(1.99 * logT - (5676.28399027724) * invT);
-  dlnkfdT = 1.99 * invT + (5676.28399027724) * invT2;
+  k_f = 1.265 * exp(1.99 * logT - (5676.31633786608) * invT);
+  dlnkfdT = 1.99 * invT + (5676.31633786608) * invT2;
   // reverse
   phi_r = sc[3] * sc[42];
   Kc =
@@ -70503,8 +74015,14 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[4] * sc[49];
-  k_f = 1.187e+15 * exp(-2.459 * logT - (1271.93044448801) * invT);
-  dlnkfdT = -2.459 * invT + (1271.93044448801) * invT2;
+  {
+    const amrex::Real logp[2] = {11.5260884514965, 16.1312586374846};
+    const int off[3] = {0, 1, 2};
+    const amrex::Real a[2] = {1.187e+15, 110};
+    const amrex::Real b[2] = {-2.459, 0.11};
+    const amrex::Real ea[2] = {1271.93769287148, 26.1674157419358};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[26] * sc[33];
   Kc =
@@ -70555,8 +74073,18 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[4] * sc[49];
-  k_f = 263.8 * exp(1.41 * logT - (427.230949268207) * invT);
-  dlnkfdT = 1.41 * invT + (427.230949268207) * invT2;
+  {
+    const amrex::Real logp[5] = {
+      6.92091826550842, 9.22350335850246, 11.5260884514965, 13.8286735444906,
+      16.1312586374846};
+    const int off[6] = {0, 1, 2, 3, 4, 5};
+    const amrex::Real a[5] = {263.2, 263.2, 263.8, 296.3, 819};
+    const amrex::Real b[5] = {1.41, 1.41, 1.41, 1.4, 1.28};
+    const amrex::Real ea[5] = {
+      425.220505806457, 425.220505806457, 427.233383940452, 461.452312218368,
+      770.42910578661};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // rate of progress
   q = k_f * phi_f;
   dqdT = dlnkfdT * k_f * phi_f;
@@ -70587,8 +74115,18 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[4] * sc[49];
-  k_f = 208200000000001 * exp(-2.415 * logT - (1057.25821485572) * invT);
-  dlnkfdT = -2.415 * invT + (1057.25821485572) * invT2;
+  {
+    const amrex::Real logp[4] = {
+      6.92091826550842, 9.22350335850246, 11.5260884514965, 13.8286735444906};
+    const int off[5] = {0, 1, 3, 5, 6};
+    const amrex::Real a[6] = {10180000000000, 7912000000000,   657200000,
+                              1.47e+21,       208200000000000, 2.126e+18};
+    const amrex::Real b[6] = {-2.08, -2.018, -1.035, -4.654, -2.415, -3.6};
+    const amrex::Real ea[6] = {22.1416594739457, 10.2656784833748,
+                               1629.57581532905, 1095.10634880001,
+                               1057.26423988091, 1004.97973035039};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[25] * sc[31];
   Kc =
@@ -70723,8 +74261,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[2] * sc[49];
-  k_f = 0.0105 * exp(2.77 * logT - (736.205982072305) * invT);
-  dlnkfdT = 2.77 * invT + (736.205982072305) * invT2;
+  k_f = 0.0105 * exp(2.77 * logT - (736.210177508694) * invT);
+  dlnkfdT = 2.77 * invT + (736.210177508694) * invT2;
   // reverse
   phi_r = sc[26] * sc[31];
   Kc =
@@ -70798,8 +74336,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[2] * sc[48];
-  k_f = 46.1 * exp(1.71 * logT - (3567.80616055546) * invT);
-  dlnkfdT = 1.71 * invT + (3567.80616055546) * invT2;
+  k_f = 46.1 * exp(1.71 * logT - (3567.82649250625) * invT);
+  dlnkfdT = 1.71 * invT + (3567.82649250625) * invT2;
   // reverse
   phi_r = sc[47];
   Kc = refCinv * (kc_fast ? (ge[47] * inv_ge[48] * inv_ge[2])
@@ -70838,8 +74376,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[6] * sc[47];
-  k_f = 42800 * exp(-(552.028682387778) * invT);
-  dlnkfdT = (552.028682387778) * invT2;
+  k_f = 42800 * exp(-(552.031828248146) * invT);
+  dlnkfdT = (552.031828248146) * invT2;
   // reverse
   phi_r = sc[10] * sc[48];
   Kc =
@@ -70982,8 +74520,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[50] * sc[55];
-  k_f = 8.44e-09 * exp(4.2 * logT - (4390.06219248037) * invT);
-  dlnkfdT = 4.2 * invT + (4390.06219248037) * invT2;
+  k_f = 8.44e-09 * exp(4.2 * logT - (4390.08721024323) * invT);
+  dlnkfdT = 4.2 * invT + (4390.08721024323) * invT2;
   // reverse
   phi_r = sc[50] * sc[51];
   Kc =
@@ -71018,8 +74556,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[6] * sc[50];
-  k_f = 39700000 * exp(-(25613.7282894602) * invT);
-  dlnkfdT = (25613.7282894602) * invT2;
+  k_f = 39700000 * exp(-(25613.8742550872) * invT);
+  dlnkfdT = (25613.8742550872) * invT2;
   // reverse
   phi_r = sc[10] * sc[51];
   Kc =
@@ -71070,8 +74608,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[2] * sc[50];
-  k_f = 7.7 * exp(2.25 * logT - (3737.89339359746) * invT);
-  dlnkfdT = 2.25 * invT + (3737.89339359746) * invT2;
+  k_f = 7.7 * exp(2.25 * logT - (3737.91469482883) * invT);
+  dlnkfdT = 2.25 * invT + (3737.91469482883) * invT2;
   // reverse
   phi_r = sc[1] * sc[51];
   Kc =
@@ -71122,8 +74660,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[2] * sc[50];
-  k_f = 6.1 * exp(2.22 * logT - (2495.95466239141) * invT);
-  dlnkfdT = 2.22 * invT + (2495.95466239141) * invT2;
+  k_f = 6.1 * exp(2.22 * logT - (2495.96888615388) * invT);
+  dlnkfdT = 2.22 * invT + (2495.96888615388) * invT2;
   // reverse
   phi_r = sc[1] * sc[55];
   Kc =
@@ -71174,8 +74712,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[50];
-  k_f = 3.71 * exp(2.4 * logT - (2770.20774525498) * invT);
-  dlnkfdT = 2.4 * invT + (2770.20774525498) * invT2;
+  k_f = 3.71 * exp(2.4 * logT - (2770.22353191071) * invT);
+  dlnkfdT = 2.4 * invT + (2770.22353191071) * invT2;
   // reverse
   phi_r = sc[4] * sc[51];
   Kc =
@@ -71226,8 +74764,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[4] * sc[50];
-  k_f = 6.86508 * exp(2 * logT - (340.833176699529) * invT);
-  dlnkfdT = 2 * invT + (340.833176699529) * invT2;
+  k_f = 6.86508 * exp(2 * logT - (340.835119014515) * invT);
+  dlnkfdT = 2 * invT + (340.835119014515) * invT2;
   // reverse
   phi_r = sc[5] * sc[51];
   Kc =
@@ -71278,8 +74816,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[4] * sc[50];
-  k_f = 5.3 * exp(1.93 * logT - (-121.275216458937) * invT);
-  dlnkfdT = 1.93 * invT + (-121.275216458937) * invT2;
+  k_f = 5.3 * exp(1.93 * logT - (-121.275907573203) * invT);
+  dlnkfdT = 1.93 * invT + (-121.275907573203) * invT2;
   // reverse
   phi_r = sc[5] * sc[55];
   Kc =
@@ -71330,8 +74868,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[10] * sc[50];
-  k_f = 2.704e-07 * exp(4.125 * logT - (7636.81612025243) * invT);
-  dlnkfdT = 4.125 * invT + (7636.81612025243) * invT2;
+  k_f = 2.704e-07 * exp(4.125 * logT - (7636.85964037727) * invT);
+  dlnkfdT = 4.125 * invT + (7636.85964037727) * invT2;
   // reverse
   phi_r = sc[9] * sc[51];
   Kc =
@@ -71382,8 +74920,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[10] * sc[50];
-  k_f = 6.324e-06 * exp(3.67 * logT - (6751.15478843612) * invT);
-  dlnkfdT = 3.67 * invT + (6751.15478843612) * invT2;
+  k_f = 6.324e-06 * exp(3.67 * logT - (6751.19326141944) * invT);
+  dlnkfdT = 3.67 * invT + (6751.19326141944) * invT2;
   // reverse
   phi_r = sc[9] * sc[55];
   Kc =
@@ -71434,8 +74972,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[28] * sc[50];
-  k_f = 1.51e-06 * exp(3.46 * logT - (2757.62732860986) * invT);
-  dlnkfdT = 3.46 * invT + (2757.62732860986) * invT2;
+  k_f = 1.51e-06 * exp(3.46 * logT - (2757.64304357324) * invT);
+  dlnkfdT = 3.46 * invT + (2757.64304357324) * invT2;
   // reverse
   phi_r = sc[27] * sc[55];
   Kc =
@@ -71486,8 +75024,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[28] * sc[50];
-  k_f = 3.45e-05 * exp(3.44 * logT - (5233.45332436908) * invT);
-  dlnkfdT = 3.44 * invT + (5233.45332436908) * invT2;
+  k_f = 3.45e-05 * exp(3.44 * logT - (5233.48314838716) * invT);
+  dlnkfdT = 3.44 * invT + (5233.48314838716) * invT2;
   // reverse
   phi_r = sc[27] * sc[51];
   Kc =
@@ -71538,8 +75076,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[40] * sc[50];
-  k_f = 0.00084 * exp(3.05 * logT - (3019.29999482832) * invT);
-  dlnkfdT = 3.05 * invT + (3019.29999482832) * invT2;
+  k_f = 0.00084 * exp(3.05 * logT - (3019.31720099259) * invT);
+  dlnkfdT = 3.05 * invT + (3019.31720099259) * invT2;
   // reverse
   phi_r = sc[34] * sc[51];
   Kc =
@@ -71590,8 +75128,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[38] * sc[50];
-  k_f = 3.132e-07 * exp(3.76 * logT - (4823.73431507088) * invT);
-  dlnkfdT = 3.76 * invT + (4823.73431507088) * invT2;
+  k_f = 3.132e-07 * exp(3.76 * logT - (4823.76180421247) * invT);
+  dlnkfdT = 3.76 * invT + (4823.76180421247) * invT2;
   // reverse
   phi_r = sc[39] * sc[51];
   Kc =
@@ -71642,8 +75180,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[29] * sc[50];
-  k_f = 6.71e-06 * exp(3.72 * logT - (8504.36165209976) * invT);
-  dlnkfdT = 3.72 * invT + (8504.36165209976) * invT2;
+  k_f = 6.71e-06 * exp(3.72 * logT - (8504.41011612914) * invT);
+  dlnkfdT = 3.72 * invT + (8504.41011612914) * invT2;
   // reverse
   phi_r = sc[30] * sc[51];
   Kc =
@@ -71694,8 +75232,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[45] * sc[50];
-  k_f = 7.14e-06 * exp(3.65 * logT - (8605.00498526071) * invT);
-  dlnkfdT = 3.65 * invT + (8605.00498526071) * invT2;
+  k_f = 7.14e-06 * exp(3.65 * logT - (8605.0540228289) * invT);
+  dlnkfdT = 3.65 * invT + (8605.0540228289) * invT2;
   // reverse
   phi_r = sc[46] * sc[51];
   Kc =
@@ -71746,8 +75284,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[6] * sc[50];
-  k_f = 39700000 * exp(-(24003.4349588851) * invT);
-  dlnkfdT = (24003.4349588851) * invT2;
+  k_f = 39700000 * exp(-(24003.5717478911) * invT);
+  dlnkfdT = (24003.5717478911) * invT2;
   // reverse
   phi_r = sc[10] * sc[55];
   Kc =
@@ -71798,8 +75336,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[50];
-  k_f = 0.549 * exp(2.5 * logT - (1580.10033062682) * invT);
-  dlnkfdT = 2.5 * invT + (1580.10033062682) * invT2;
+  k_f = 0.549 * exp(2.5 * logT - (1580.10933518612) * invT);
+  dlnkfdT = 2.5 * invT + (1580.10933518612) * invT2;
   // reverse
   phi_r = sc[4] * sc[55];
   Kc =
@@ -71850,8 +75388,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[40] * sc[50];
-  k_f = 0.00102 * exp(2.92 * logT - (2113.50999637982) * invT);
-  dlnkfdT = 2.92 * invT + (2113.50999637982) * invT2;
+  k_f = 0.00102 * exp(2.92 * logT - (2113.52204069482) * invT);
+  dlnkfdT = 2.92 * invT + (2113.52204069482) * invT2;
   // reverse
   phi_r = sc[34] * sc[55];
   Kc =
@@ -71902,8 +75440,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[38] * sc[50];
-  k_f = 1.566e-07 * exp(3.71 * logT - (3298.78653101626) * invT);
-  dlnkfdT = 3.71 * invT + (3298.78653101626) * invT2;
+  k_f = 1.566e-07 * exp(3.71 * logT - (3298.80532989781) * invT);
+  dlnkfdT = 3.71 * invT + (3298.80532989781) * invT2;
   // reverse
   phi_r = sc[39] * sc[55];
   Kc =
@@ -71954,8 +75492,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[29] * sc[50];
-  k_f = 4.02e-05 * exp(3.41 * logT - (7095.35498784655) * invT);
-  dlnkfdT = 3.41 * invT + (7095.35498784655) * invT2;
+  k_f = 4.02e-05 * exp(3.41 * logT - (7095.3954223326) * invT);
+  dlnkfdT = 3.41 * invT + (7095.3954223326) * invT2;
   // reverse
   phi_r = sc[30] * sc[55];
   Kc =
@@ -72214,8 +75752,19 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[6] * sc[51];
-  k_f = 11800000000000 * exp(-2.35 * logT - (3673.24514854153) * invT);
-  dlnkfdT = -2.35 * invT + (3673.24514854153) * invT2;
+  {
+    const amrex::Real logp[5] = {
+      6.92091826550842, 9.22350335850246, 11.5260884514965, 13.8286735444906,
+      16.1312586374846};
+    const int off[6] = {0, 1, 2, 3, 4, 5};
+    const amrex::Real a[5] = {
+      50500, 7470000000, 11800000000000, 2.63e-06, 0.000737};
+    const amrex::Real b[5] = {0.0206, -1.45, -2.35, 3.46, 2.71};
+    const amrex::Real ea[5] = {
+      252.568399960698, 2069.69161932707, 3673.26608136025, 1248.57320993113,
+      2765.93106928996};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[10] * sc[56];
   Kc =
@@ -72266,8 +75815,19 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[6] * sc[55];
-  k_f = 4049999999999.99 * exp(-2.07 * logT - (2501.72655754819) * invT);
-  dlnkfdT = -2.07 * invT + (2501.72655754819) * invT2;
+  {
+    const amrex::Real logp[5] = {
+      6.92091826550842, 9.22350335850246, 11.5260884514965, 13.8286735444906,
+      16.1312586374846};
+    const int off[6] = {0, 1, 2, 3, 4, 5};
+    const amrex::Real a[5] = {
+      5910, 160000000, 4050000000000, 491000000000, 98.4};
+    const amrex::Real b[5] = {0.428, -0.845, -2.07, -1.66, 1.34};
+    const amrex::Real ea[5] = {
+      -723.91652430532, 716.468875209538, 2501.74081420311, 3504.44096006674,
+      2706.87825703388};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[10] * sc[56];
   Kc =
@@ -72318,8 +75878,22 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[6] * sc[51];
-  k_f = 207000000 * exp(-0.4 * logT - (7627.80854193452) * invT);
-  dlnkfdT = -0.4 * invT + (7627.80854193452) * invT2;
+  {
+    const amrex::Real logp[5] = {
+      6.92091826550842, 9.22350335850246, 11.5260884514965, 13.8286735444906,
+      16.1312586374846};
+    const int off[6] = {0, 2, 4, 6, 8, 10};
+    const amrex::Real a[10] = {3.09e+140, 619,       1.26e+41, 112000000,
+                               1.3e+17,   207000000, 3.94e-24, 1.02e+15,
+                               6.58e-21,  1050000000};
+    const amrex::Real b[10] = {-45.9, 0.878, -12.4, -0.531, -4.03,
+                               -0.4,  8.88,  -2.26, 7.8,    -0.486};
+    const amrex::Real ea[10] = {
+      15741.8140908151, 5629.31563343729, 4127.97525182973, 6993.4934667991,
+      2560.71814352916, 7627.85201072764, -3119.8101418323, 9336.7352245361,
+      -1726.5512516296, 7989.46556749986};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[57];
   Kc = refCinv * (kc_fast ? (inv_ge[6] * ge[57] * inv_ge[51])
@@ -72358,8 +75932,19 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[6] * sc[51];
-  k_f = 20900100 * exp(-0.499 * logT - (-472.230093174462) * invT);
-  dlnkfdT = -0.499 * invT + (-472.230093174462) * invT2;
+  {
+    const amrex::Real logp[5] = {
+      6.92091826550842, 9.22350335850246, 11.5260884514965, 13.8286735444906,
+      16.1312586374846};
+    const int off[6] = {0, 1, 2, 3, 4, 5};
+    const amrex::Real a[5] = {
+      920, 145001000, 20900100, 115001000000000, 20700100000};
+    const amrex::Real b[5] = {0.405, -0.984, -0.499, -2.42, -1.3};
+    const amrex::Real ea[5] = {
+      -2213.48660102435, -860.907977909688, -472.232784284512, 1233.52191368418,
+      404.296134384045};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[54];
   Kc = refCinv * (kc_fast ? (inv_ge[6] * ge[54] * inv_ge[51])
@@ -72398,8 +75983,16 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[54];
-  k_f = 1500 * exp(2.32 * logT - (9963.68998293345) * invT);
-  dlnkfdT = 2.32 * invT + (9963.68998293345) * invT2;
+  {
+    const amrex::Real logp[3] = {
+      11.5260884514965, 13.8286735444906, 16.1312586374846};
+    const int off[4] = {0, 1, 2, 3};
+    const amrex::Real a[3] = {1500, 14400, 7.87};
+    const amrex::Real b[3] = {2.32, 2.06, 3.12};
+    const amrex::Real ea[3] = {
+      9963.74676327556, 9913.42480992569, 9712.13699652618};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[57];
   Kc = (kc_fast ? (inv_ge[54] * ge[57]) : exp(g_RT[54] - g_RT[57]));
@@ -72428,8 +76021,18 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[57];
-  k_f = 1.96999999999999e+26 * exp(-5.97 * logT - (9431.6893238447) * invT);
-  dlnkfdT = -5.97 * invT + (9431.6893238447) * invT2;
+  {
+    const amrex::Real logp[5] = {
+      6.92091826550842, 9.22350335850246, 11.5260884514965, 13.8286735444906,
+      16.1312586374846};
+    const int off[6] = {0, 1, 2, 3, 4, 5};
+    const amrex::Real a[5] = {3.55e-90, 32100, 1.97e+26, 16000000000, 3.45e+17};
+    const amrex::Real b[5] = {27.5, -0.342, -5.97, -0.444, -2.82};
+    const amrex::Real ea[5] = {
+      -17641.3671858662, 2183.58529634385, 9431.74307246067, 8822.34421739366,
+      10859.0246353232};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[10] * sc[56];
   Kc = refC * (kc_fast ? (ge[10] * inv_ge[57] * ge[56])
@@ -72468,8 +76071,19 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[6] * sc[57];
-  k_f = 7.46999999999997e+30 * exp(-7.85 * logT - (3383.80498670397) * invT);
-  dlnkfdT = -7.85 * invT + (3383.80498670397) * invT2;
+  {
+    const amrex::Real logp[5] = {
+      6.92091826550842, 9.22350335850246, 11.5260884514965, 13.8286735444906,
+      16.1312586374846};
+    const int off[6] = {0, 1, 2, 3, 4, 5};
+    const amrex::Real a[5] = {
+      2.95e+36, 4.3e+36, 7.47e+30, 2.18e+21, 1460000000000};
+    const amrex::Real b[5] = {-10.2, -9.88, -7.85, -4.75, -1.85};
+    const amrex::Real ea[5] = {
+      2950.05406440182, 3787.66297791052, 3383.82427008243, 2026.04738918673,
+      506.158335574399};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[58];
   Kc = refCinv * (kc_fast ? (inv_ge[6] * ge[58] * inv_ge[57])
@@ -72508,8 +76122,18 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[6] * sc[57];
-  k_f = 3.70000000000001e+21 * exp(-5.03 * logT - (4355.05340904034) * invT);
-  dlnkfdT = -5.03 * invT + (4355.05340904034) * invT2;
+  {
+    const amrex::Real logp[5] = {
+      6.92091826550842, 9.22350335850246, 11.5260884514965, 13.8286735444906,
+      16.1312586374846};
+    const int off[6] = {0, 1, 2, 3, 4, 5};
+    const amrex::Real a[5] = {6.2e+24, 2.42e+26, 3.7e+21, 3580000000, 6.32e-06};
+    const amrex::Real b[5] = {-6.23, -6.58, -5.03, -1.36, 3.02};
+    const amrex::Real ea[5] = {
+      2637.65034581046, 4098.58219887807, 4355.07822729772, 3012.13625824957,
+      817.766967302839};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // rate of progress
   q = k_f * phi_f;
   dqdT = dlnkfdT * k_f * phi_f;
@@ -72540,8 +76164,16 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[58];
-  k_f = 1.5e+19 * exp(-2.88 * logT - (10466.9066487382) * invT);
-  dlnkfdT = -2.88 * invT + (10466.9066487382) * invT2;
+  {
+    const amrex::Real logp[3] = {
+      11.5260884514965, 13.8286735444906, 16.1312586374846};
+    const int off[4] = {0, 1, 2, 3};
+    const amrex::Real a[3] = {1.5e+19, 803000000000, 301000};
+    const amrex::Real b[3] = {-2.88, -0.538, 1.48};
+    const amrex::Real ea[3] = {
+      10466.9662967743, 9259.23941637729, 8152.15644268001};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[4] * sc[60];
   Kc = refC * (kc_fast ? (ge[4] * inv_ge[58] * ge[60])
@@ -72580,8 +76212,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[54];
-  k_f = 187200000 * exp(1.25 * logT - (14895.2133078197) * invT);
-  dlnkfdT = 1.25 * invT + (14895.2133078197) * invT2;
+  k_f = 187200000 * exp(1.25 * logT - (14895.2981915635) * invT);
+  dlnkfdT = 1.25 * invT + (14895.2981915635) * invT2;
   // reverse
   phi_r = sc[10] * sc[56];
   Kc = refC * (kc_fast ? (ge[10] * inv_ge[54] * ge[56])
@@ -72620,8 +76252,18 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[60];
-  k_f = 1.07000000000001e+54 * exp(-12.1 * logT - (28111.0919585159) * invT);
-  dlnkfdT = -12.1 * invT + (28111.0919585159) * invT2;
+  {
+    const amrex::Real logp[5] = {
+      6.92091826550842, 9.22350335850246, 11.5260884514965, 13.8286735444906,
+      16.1312586374846};
+    const int off[6] = {0, 1, 2, 3, 4, 5};
+    const amrex::Real a[5] = {3.41e+64, 1.97e+61, 1.07e+54, 5.29e+43, 4.06e+33};
+    const amrex::Real b[5] = {-15.9, -14.6, -12.1, -8.74, -5.54};
+    const amrex::Real ea[5] = {
+      28714.4110887865, 28840.2662941145, 28111.2521559349, 26604.4619067795,
+      25173.7584510892};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[4] * sc[59];
   Kc = refC * (kc_fast ? (ge[4] * ge[59] * inv_ge[60])
@@ -72660,8 +76302,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[59];
-  k_f = 49400000000 * exp(0.857 * logT - (2923.28625499278) * invT);
-  dlnkfdT = 0.857 * invT + (2923.28625499278) * invT2;
+  k_f = 49400000000 * exp(0.857 * logT - (2923.30291400103) * invT);
+  dlnkfdT = 0.857 * invT + (2923.30291400103) * invT2;
   // reverse
   phi_r = sc[33] * sc[41];
   Kc = refC * (kc_fast ? (ge[41] * inv_ge[59] * ge[33])
@@ -72700,8 +76342,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[4] * sc[60];
-  k_f = 0.639 * exp(2 * logT - (-1682.6709836178) * invT);
-  dlnkfdT = 2 * invT + (-1682.6709836178) * invT2;
+  k_f = 0.639 * exp(2 * logT - (-1682.68057269918) * invT);
+  dlnkfdT = 2 * invT + (-1682.68057269918) * invT2;
   // rate of progress
   q = k_f * phi_f;
   dqdT = dlnkfdT * k_f * phi_f;
@@ -72732,8 +76374,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[4] * sc[60];
-  k_f = 0.1598 * exp(2 * logT - (-1682.6709836178) * invT);
-  dlnkfdT = 2 * invT + (-1682.6709836178) * invT2;
+  k_f = 0.1598 * exp(2 * logT - (-1682.68057269918) * invT);
+  dlnkfdT = 2 * invT + (-1682.68057269918) * invT2;
   // rate of progress
   q = k_f * phi_f;
   dqdT = dlnkfdT * k_f * phi_f;
@@ -72972,8 +76614,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[34] * sc[55];
-  k_f = 26500 * exp(-(3320.22356097954) * invT);
-  dlnkfdT = (3320.22356097954) * invT2;
+  k_f = 26500 * exp(-(3320.24248202486) * invT);
+  dlnkfdT = (3320.24248202486) * invT2;
   // reverse
   phi_r = sc[38] * sc[56];
   Kc =
@@ -73064,8 +76706,22 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[56];
-  k_f = 6.69999999999996e+54 * exp(-11.8 * logT - (57286.1852352093) * invT);
-  dlnkfdT = -11.8 * invT + (57286.1852352093) * invT2;
+  {
+    const amrex::Real logp[5] = {
+      6.92091826550842, 9.22350335850246, 11.5260884514965, 13.8286735444906,
+      16.1312586374846};
+    const int off[6] = {0, 2, 4, 6, 8, 10};
+    const amrex::Real a[10] = {1.88e+78, 1.69e+59, 8.73e+76, 2e+60,
+                               5.8e+75,  6.7e+54,  8.12e+71, 1.06e+47,
+                               2.15e+64, 7.29e+38};
+    const amrex::Real b[10] = {-18.7, -13.6, -17.9, -13.7, -17.2,
+                               -11.8, -15.8, -9.27, -13.4, -6.7};
+    const amrex::Real ea[10] = {
+      65418.5393548396, 57009.7409500752, 66424.9784218371, 57814.8922036732,
+      67431.4174888346, 57286.5116934995, 68437.8565558321, 56114.0101804474,
+      67934.6370223334, 54720.0920726558};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[28] * sc[40];
   Kc = refC * (kc_fast ? (ge[28] * inv_ge[56] * ge[40])
@@ -73104,8 +76760,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[56];
-  k_f = 924 * exp(1.2 * logT - (-119.916531461265) * invT);
-  dlnkfdT = 1.2 * invT + (-119.916531461265) * invT2;
+  k_f = 924 * exp(1.2 * logT - (-119.917214832756) * invT);
+  dlnkfdT = 1.2 * invT + (-119.917214832756) * invT2;
   // reverse
   phi_r = sc[28] * sc[41];
   Kc =
@@ -73156,8 +76812,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[56];
-  k_f = 6230 * exp(0.79 * logT - (-73.9728498732938) * invT);
-  dlnkfdT = 0.79 * invT + (-73.9728498732938) * invT2;
+  k_f = 6230 * exp(0.79 * logT - (-73.9732714243186) * invT);
+  dlnkfdT = 0.79 * invT + (-73.9732714243186) * invT2;
   // reverse
   phi_r = sc[32] * sc[38];
   Kc =
@@ -73208,8 +76864,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[56];
-  k_f = 0.146 * exp(2.365 * logT - (-418.726587616107) * invT);
-  dlnkfdT = 2.365 * invT + (-418.726587616107) * invT2;
+  k_f = 0.146 * exp(2.365 * logT - (-418.728973824323) * invT);
+  dlnkfdT = 2.365 * invT + (-418.728973824323) * invT2;
   // reverse
   phi_r = sc[33] * sc[34];
   Kc =
@@ -73260,8 +76916,19 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[2] * sc[56];
-  k_f = 1.25000000000001e+29 * exp(-7.36 * logT - (4522.91139225282) * invT);
-  dlnkfdT = -7.36 * invT + (4522.91139225282) * invT2;
+  {
+    const amrex::Real logp[6] = {6.92091826550842, 9.22350335850246,
+                                 11.5260884514965, 13.8286735444906,
+                                 16.1312586374846, 18.4338437304786};
+    const int off[7] = {0, 1, 2, 3, 4, 5, 6};
+    const amrex::Real a[6] = {5.63e+32, 3.08e+33,        1.25e+29,
+                              1.38e+21, 150000000000000, 1530000000};
+    const amrex::Real b[6] = {-9.36, -9.12, -7.36, -4.6, -2.27, -0.63};
+    const amrex::Real ea[6] = {4007.64036478417, 4612.00702451619,
+                               4522.93716708691, 3744.45654876432,
+                               2927.22802636232, 2278.07482814891};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[51];
   Kc = refCinv * (kc_fast ? (inv_ge[56] * ge[51] * inv_ge[2])
@@ -73300,8 +76967,22 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[2] * sc[56];
-  k_f = 1e-16;
-  dlnkfdT = 0.0;
+  {
+    const amrex::Real logp[5] = {
+      4.88069743698186, 8.30721262662831, 11.5260884514965, 13.8286735444906,
+      16.1312586374846};
+    const int off[6] = {0, 2, 4, 6, 8, 10};
+    const amrex::Real a[10] = {1540,  1e-16,    78800, 1e-16,    2670000,
+                               1e-16, 9.25e+16, 0.124, 1.32e+17, 0.00251};
+    const amrex::Real b[10] = {1.35, 0,    0.87, 0,     0.47,
+                               0,    -2.6, 2.52, -2.42, 2.91};
+    const amrex::Real ea[10] = {1279.18405415386, 0,
+                                1811.38903278216, 0,
+                                2733.03560838515, 0,
+                                6490.52554306708, 1851.39498569531,
+                                8303.12230272964, 2003.26664090524};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[28] * sc[34];
   Kc =
@@ -73352,8 +77033,19 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[2] * sc[56];
-  k_f = 1.34e+22 * exp(-4.72 * logT - (3338.33936094851) * invT);
-  dlnkfdT = -4.72 * invT + (3338.33936094851) * invT2;
+  {
+    const amrex::Real logp[6] = {6.92091826550842, 9.22350335850246,
+                                 11.5260884514965, 13.8286735444906,
+                                 16.1312586374846, 18.4338437304786};
+    const int off[7] = {0, 1, 2, 3, 4, 5, 6};
+    const amrex::Real a[6] = {9.14e+32, 1.56e+27,     1.34e+22,
+                              1.15e+15, 196000000000, 2400000};
+    const amrex::Real b[6] = {-8.49, -6.46, -4.72, -2.41, -1.17, 0.38};
+    const amrex::Real ea[6] = {4355.36506243182, 3845.60367499757,
+                               3338.35838523081, 2405.8925896576,
+                               1919.78252029779, 1162.43712238215};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[55];
   Kc = refCinv * (kc_fast ? (inv_ge[56] * ge[55] * inv_ge[2])
@@ -73392,8 +77084,19 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[51];
-  k_f = 4.17999999999999e+31 * exp(-5.91 * logT - (18151.0251355762) * invT);
-  dlnkfdT = -5.91 * invT + (18151.0251355762) * invT2;
+  {
+    const amrex::Real logp[6] = {6.92091826550842, 9.22350335850246,
+                                 11.5260884514965, 13.8286735444906,
+                                 16.1312586374846, 18.4338437304786};
+    const int off[7] = {0, 1, 2, 3, 4, 5, 6};
+    const amrex::Real a[6] = {1.16e+41, 3.97e+37, 4.18e+31,
+                              3.25e+24, 2.18e+19, 7.8e+15};
+    const amrex::Real b[6] = {-9.4, -8.02, -5.91, -3.52, -1.8, -0.67};
+    const amrex::Real ea[6] = {18729.8310368241, 18664.4124974692,
+                               18151.1285733005, 17335.9129290325,
+                               16701.856316824,  16248.9587366751};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[28] * sc[34];
   Kc = refC * (kc_fast ? (ge[34] * inv_ge[51] * ge[28])
@@ -73432,8 +77135,19 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[33] * sc[40];
-  k_f = 14200 * exp(0.209 * logT - (1979.75500660893) * invT);
-  dlnkfdT = 0.209 * invT + (1979.75500660893) * invT2;
+  {
+    const amrex::Real logp[7] = {
+      4.61833317251437, 6.92091826550842, 9.22350335850246, 11.5260884514965,
+      13.8286735444906, 16.1312586374846, 18.4338437304786};
+    const int off[8] = {0, 1, 2, 3, 4, 5, 6, 7};
+    const amrex::Real a[7] = {11.1,     24.7,      247,     14200,
+                              34500000, 331000000, 1.65e-05};
+    const amrex::Real b[7] = {1.09, 0.993, 0.704, 0.209, -0.726, -0.866, 3.17};
+    const amrex::Real ea[7] = {
+      909.418340938969, 1003.87264737669, 1306.4585528695, 1979.76628869084,
+      3494.50740647548, 5518.15443848742, 4730.1629709817};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[32] * sc[34];
   Kc =
@@ -73484,8 +77198,22 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[4] * sc[56];
-  k_f = 3.16e-10 * exp(4.05 * logT - (-575.679865680599) * invT);
-  dlnkfdT = 4.05 * invT + (-575.679865680599) * invT2;
+  {
+    const amrex::Real logp[9] = {
+      4.88069743698186, 6.92091826550842, 7.18328252997591,
+      7.83720899738257, 9.22350335850246, 9.49734002413219,
+      11.5260884514965, 13.8286735444906, 16.1312586374846};
+    const int off[10] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9};
+    const amrex::Real a[9] = {0.693,    0.00594,  0.0011,   0.000107, 7.83e-07,
+                              3.07e-07, 3.16e-10, 7.59e-12, 5.45e-11};
+    const amrex::Real b[9] = {1.49, 2.01, 2.22, 2.5, 3.1,
+                              3.22, 4.05, 4.49, 4.22};
+    const amrex::Real ea[9] = {
+      -269.725669955338, -281.802938759309, -342.189282779161,
+      -381.943625925563, -462.458751285366, -476.045678689832,
+      -575.683146322588, -342.189282779161, 574.173487722092};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[28] * sc[48];
   Kc =
@@ -73536,8 +77264,16 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[32] * sc[43];
-  k_f = 4.01000000000004e+55 * exp(-14.55 * logT - (24544.896091291) * invT);
-  dlnkfdT = -14.55 * invT + (24544.896091291) * invT2;
+  {
+    const amrex::Real logp[4] = {
+      8.01953055417653, 9.22350335850246, 11.5260884514965, 13.8286735444906};
+    const int off[5] = {0, 1, 2, 3, 4};
+    const amrex::Real a[4] = {0.00014, 9.3e-55, 4.01e+55, 5.88e-40};
+    const amrex::Real b[4] = {2.43, 16.21, -14.55, 12.44};
+    const amrex::Real ea[4] = {
+      6938.39092788098, -15210.8168390672, 24545.0359659358, -4764.98576269981};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[26] * sc[40];
   Kc =
@@ -73588,8 +77324,19 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[34] * sc[38];
-  k_f = 217000000 * exp(-0.54 * logT - (11589.0798134827) * invT);
-  dlnkfdT = -0.54 * invT + (11589.0798134827) * invT2;
+  {
+    const amrex::Real logp[6] = {6.92091826550842, 9.22350335850246,
+                                 11.5260884514965, 13.8286735444906,
+                                 16.1312586374846, 18.4338437304786};
+    const int off[7] = {0, 1, 2, 3, 4, 5, 6};
+    const amrex::Real a[6] = {0.00272, 5340,     217000000,
+                              1430000, 4.57e-07, 6.33e-27};
+    const amrex::Real b[6] = {2.47, 0.7, -0.54, 0.25, 4.07, 9.94};
+    const amrex::Real ea[6] = {7075.26664099265, 9284.40039305223,
+                               11589.1458564766, 12872.3556668984,
+                               12213.138078015,  9928.52139593065};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[28] * sc[56];
   Kc =
@@ -73640,8 +77387,22 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[34] * sc[40];
-  k_f = 126 * exp(0.78 * logT - (10980.187647859) * invT);
-  dlnkfdT = 0.78 * invT + (10980.187647859) * invT2;
+  {
+    const amrex::Real logp[5] = {
+      6.92091826550842, 9.22350335850246, 11.5260884514965, 13.8286735444906,
+      16.1312586374846};
+    const int off[6] = {0, 2, 4, 6, 8, 10};
+    const amrex::Real a[10] = {9960000,  45,      15500000000, 5.52e+22,
+                               1.94e+28, 126,     9.39e+27,    1.8e-05,
+                               0.00756,  3.38e-09};
+    const amrex::Real b[10] = {-1.1, 0.85,  -1.8, -4.75, -7.03,
+                               0.78, -6.52, 2.8,  2.51,  0.44};
+    const amrex::Real ea[10] = {
+      8353.44425607951, 10114.7126233252, 10512.2560547892, 22846.166820844,
+      16671.6631448141, 10980.2502209431, 20033.1696285859, 11654.5643958314,
+      15861.4796958811, 7135.6529850125};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[38] * sc[43];
   Kc =
@@ -73692,8 +77453,19 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[34] * sc[51];
-  k_f = 3.00999999999998e+34 * exp(-8.18 * logT - (16255.2569904901) * invT);
-  dlnkfdT = -8.18 * invT + (16255.2569904901) * invT2;
+  {
+    const amrex::Real logp[6] = {6.92091826550842, 9.22350335850246,
+                                 11.5260884514965, 13.8286735444906,
+                                 16.1312586374846, 18.4338437304786};
+    const int off[7] = {0, 1, 2, 3, 4, 5, 6};
+    const amrex::Real a[6] = {6.88e+21, 4.6e+31, 3.01e+34,
+                              1.29e+20, 0.00134, 1.34e-35};
+    const amrex::Real b[6] = {-4.89, -7.61, -8.18, -3.65, 3.21, 12.49};
+    const amrex::Real ea[6] = {8964.55405756041, 12994.4367257252,
+                               16255.3496247506, 15992.8199941243,
+                               13171.7712893302, 7383.63957112069};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[38] * sc[56];
   Kc =
@@ -73744,8 +77516,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[2] * sc[11];
-  k_f = 2.89 * exp(2.23 * logT - (5233.45332436908) * invT);
-  dlnkfdT = 2.23 * invT + (5233.45332436908) * invT2;
+  k_f = 2.89 * exp(2.23 * logT - (5233.48314838716) * invT);
+  dlnkfdT = 2.23 * invT + (5233.48314838716) * invT2;
   // reverse
   phi_r = sc[1] * sc[12];
   Kc =
@@ -73796,8 +77568,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[11];
-  k_f = 9.33e-05 * exp(3.29 * logT - (1846.80516350332) * invT);
-  dlnkfdT = 3.29 * invT + (1846.80516350332) * invT2;
+  k_f = 9.33e-05 * exp(3.29 * logT - (1846.81568794047) * invT);
+  dlnkfdT = 3.29 * invT + (1846.81568794047) * invT2;
   // reverse
   phi_r = sc[4] * sc[12];
   Kc =
@@ -73848,8 +77620,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[4] * sc[11];
-  k_f = 0.109 * exp(2.37 * logT - (-91.0822165106543) * invT);
-  dlnkfdT = 2.37 * invT + (-91.0822165106543) * invT2;
+  k_f = 0.109 * exp(2.37 * logT - (-91.0827355632766) * invT);
+  dlnkfdT = 2.37 * invT + (-91.0827355632766) * invT2;
   // reverse
   phi_r = sc[5] * sc[12];
   Kc =
@@ -73900,8 +77672,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[10] * sc[11];
-  k_f = 1.173e-06 * exp(3.839 * logT - (8685.51965178946) * invT);
-  dlnkfdT = 3.839 * invT + (8685.51965178946) * invT2;
+  k_f = 1.173e-06 * exp(3.839 * logT - (8685.5691481887) * invT);
+  dlnkfdT = 3.839 * invT + (8685.5691481887) * invT2;
   // reverse
   phi_r = sc[9] * sc[12];
   Kc =
@@ -73952,8 +77724,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[11] * sc[13];
-  k_f = 4.23562e-16 * exp(6.48 * logT - (13590.6744233875) * invT);
-  dlnkfdT = 6.48 * invT + (13590.6744233875) * invT2;
+  k_f = 4.23562e-16 * exp(6.48 * logT - (13590.7518729213) * invT);
+  dlnkfdT = 6.48 * invT + (13590.7518729213) * invT2;
   // reverse
   phi_r = sc[12] * sc[14];
   Kc =
@@ -74004,8 +77776,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[11] * sc[13];
-  k_f = 2.68376e-07 * exp(4.02 * logT - (11700.0390882926) * invT);
-  dlnkfdT = 4.02 * invT + (11700.0390882926) * invT2;
+  k_f = 2.68376e-07 * exp(4.02 * logT - (11700.1057636131) * invT);
+  dlnkfdT = 4.02 * invT + (11700.1057636131) * invT2;
   // reverse
   phi_r = sc[12] * sc[14];
   Kc =
@@ -74056,8 +77828,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[2] * sc[12];
-  k_f = 0.109 * exp(2.59 * logT - (910.822165106543) * invT);
-  dlnkfdT = 2.59 * invT + (910.822165106543) * invT2;
+  k_f = 0.109 * exp(2.59 * logT - (910.827355632766) * invT);
+  dlnkfdT = 2.59 * invT + (910.827355632766) * invT2;
   // reverse
   phi_r = sc[1] * sc[15];
   Kc =
@@ -74108,8 +77880,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[12];
-  k_f = 0.00309 * exp(2.84 * logT - (-1398.94233093712) * invT);
-  dlnkfdT = 2.84 * invT + (-1398.94233093712) * invT2;
+  k_f = 0.00309 * exp(2.84 * logT - (-1398.95030312657) * invT);
+  dlnkfdT = 2.84 * invT + (-1398.95030312657) * invT2;
   // reverse
   phi_r = sc[4] * sc[15];
   Kc =
@@ -74160,8 +77932,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[4] * sc[12];
-  k_f = 3.3 * exp(1.949 * logT - (-109.198016479624) * invT);
-  dlnkfdT = 1.949 * invT + (-109.198016479624) * invT2;
+  k_f = 3.3 * exp(1.949 * logT - (-109.198638769232) * invT);
+  dlnkfdT = 1.949 * invT + (-109.198638769232) * invT2;
   // reverse
   phi_r = sc[5] * sc[15];
   Kc =
@@ -74212,8 +77984,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = (sc[12] * sc[12]);
-  k_f = 5.636e-06 * exp(3.53 * logT - (278.077529523688) * invT);
-  dlnkfdT = 3.53 * invT + (278.077529523688) * invT2;
+  k_f = 5.636e-06 * exp(3.53 * logT - (278.079114211418) * invT);
+  dlnkfdT = 3.53 * invT + (278.079114211418) * invT2;
   // reverse
   phi_r = sc[11] * sc[15];
   Kc =
@@ -74253,8 +78025,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = (sc[15] * sc[15]);
-  k_f = 5.66e-07 * exp(3.88 * logT - (172.100099705214) * invT);
-  dlnkfdT = 3.88 * invT + (172.100099705214) * invT2;
+  k_f = 5.66e-07 * exp(3.88 * logT - (172.101080456578) * invT);
+  dlnkfdT = 3.88 * invT + (172.101080456578) * invT2;
   // reverse
   phi_r = sc[12] * sc[16];
   Kc =
@@ -74294,8 +78066,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[12];
-  k_f = 27800000 * exp(-0.065 * logT - (-94.6047331712873) * invT);
-  dlnkfdT = -0.065 * invT + (-94.6047331712873) * invT2;
+  k_f = 27800000 * exp(-0.065 * logT - (-94.605272297768) * invT);
+  dlnkfdT = -0.065 * invT + (-94.605272297768) * invT2;
   // reverse
   phi_r = sc[2] * sc[17];
   Kc =
@@ -74346,8 +78118,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[12];
-  k_f = 2380000 * exp(0.112 * logT - (-174.616183034238) * invT);
-  dlnkfdT = 0.112 * invT + (-174.616183034238) * invT2;
+  k_f = 2380000 * exp(0.112 * logT - (-174.617178124072) * invT);
+  dlnkfdT = 0.112 * invT + (-174.617178124072) * invT2;
   // reverse
   phi_r = sc[1] * sc[18];
   Kc =
@@ -74398,8 +78170,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[4] * sc[12];
-  k_f = 63812000 * exp(-(9272.92446578331) * invT);
-  dlnkfdT = (9272.92446578331) * invT2;
+  k_f = 63812000 * exp(-(9272.97730964181) * invT);
+  dlnkfdT = (9272.97730964181) * invT2;
   // reverse
   phi_r = sc[2] * sc[19];
   Kc =
@@ -74450,8 +78222,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[6] * sc[12];
-  k_f = 2.9e-08 * exp(3.764 * logT - (9150.99506765883) * invT);
-  dlnkfdT = 3.764 * invT + (9150.99506765883) * invT2;
+  k_f = 2.9e-08 * exp(3.764 * logT - (9151.04721667506) * invT);
+  dlnkfdT = 3.764 * invT + (9151.04721667506) * invT2;
   // reverse
   phi_r = sc[4] * sc[17];
   Kc =
@@ -74502,8 +78274,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[6] * sc[12];
-  k_f = 30000000 * exp(-(14995.8566409806) * invT);
-  dlnkfdT = (14995.8566409806) * invT2;
+  k_f = 30000000 * exp(-(14995.9420982632) * invT);
+  dlnkfdT = (14995.9420982632) * invT2;
   // reverse
   phi_r = sc[3] * sc[19];
   Kc =
@@ -74554,8 +78326,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[10] * sc[12];
-  k_f = 6040000000000 * exp(-1.91 * logT - (153.984299736244) * invT);
-  dlnkfdT = -1.91 * invT + (153.984299736244) * invT2;
+  k_f = 6040000000000 * exp(-1.91 * logT - (153.985177250622) * invT);
+  dlnkfdT = -1.91 * invT + (153.985177250622) * invT2;
   // reverse
   phi_r = sc[6] * sc[11];
   Kc =
@@ -74606,8 +78378,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[10] * sc[12];
-  k_f = 59.1 * exp(1.59 * logT - (-690.91648214988) * invT);
-  dlnkfdT = 1.59 * invT + (-690.91648214988) * invT2;
+  k_f = 59.1 * exp(1.59 * logT - (-690.920419493805) * invT);
+  dlnkfdT = 1.59 * invT + (-690.920419493805) * invT2;
   // reverse
   phi_r = sc[6] * sc[11];
   Kc =
@@ -74658,8 +78430,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[10] * sc[12];
-  k_f = 2550000 * exp(0.166 * logT - (-472.017232524827) * invT);
-  dlnkfdT = 0.166 * invT + (-472.017232524827) * invT2;
+  k_f = 2550000 * exp(0.166 * logT - (-472.019922421842) * invT);
+  dlnkfdT = 0.166 * invT + (-472.019922421842) * invT2;
   // reverse
   phi_r = sc[4] * sc[19];
   Kc =
@@ -74710,8 +78482,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[10] * sc[12];
-  k_f = 2190 * exp(0.791 * logT - (-718.59339876914) * invT);
-  dlnkfdT = 0.791 * invT + (-718.59339876914) * invT2;
+  k_f = 2190 * exp(0.791 * logT - (-718.597493836238) * invT);
+  dlnkfdT = 0.791 * invT + (-718.597493836238) * invT2;
   // reverse
   phi_r = sc[5] * sc[17];
   Kc =
@@ -74762,8 +78534,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[12] * sc[18];
-  k_f = 43000 * exp(0.294 * logT - (-435.785632586887) * invT);
-  dlnkfdT = 0.294 * invT + (-435.785632586887) * invT2;
+  k_f = 43000 * exp(0.294 * logT - (-435.788116009931) * invT);
+  dlnkfdT = 0.294 * invT + (-435.788116009931) * invT2;
   // reverse
   phi_r = sc[4] * sc[20];
   Kc =
@@ -74814,8 +78586,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[12] * sc[18];
-  k_f = 26000000000000 * exp(-2.369 * logT - (437.798499250106) * invT);
-  dlnkfdT = -2.369 * invT + (437.798499250106) * invT2;
+  k_f = 26000000000000 * exp(-2.369 * logT - (437.800994143926) * invT);
+  dlnkfdT = -2.369 * invT + (437.800994143926) * invT2;
   // reverse
   phi_r = sc[5] * sc[7];
   Kc =
@@ -74866,8 +78638,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[12] * sc[13];
-  k_f = 818000 * exp(0.032 * logT - (-759.857165365127) * invT);
-  dlnkfdT = 0.032 * invT + (-759.857165365127) * invT2;
+  k_f = 818000 * exp(0.032 * logT - (-759.861495583136) * invT);
+  dlnkfdT = 0.032 * invT + (-759.861495583136) * invT2;
   // reverse
   phi_r = sc[18] * sc[19];
   Kc =
@@ -74918,8 +78690,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[12] * sc[13];
-  k_f = 2600000000000 * exp(-2.19 * logT - (228.963582941147) * invT);
-  dlnkfdT = -2.19 * invT + (228.963582941147) * invT2;
+  k_f = 2600000000000 * exp(-2.19 * logT - (228.964887741938) * invT);
+  dlnkfdT = -2.19 * invT + (228.964887741938) * invT2;
   // reverse
   phi_r = sc[5] * sc[21];
   Kc =
@@ -75106,8 +78878,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = (sc[12] * sc[12]);
-  k_f = 174 * exp(1.02 * logT - (5929.40197317701) * invT);
-  dlnkfdT = 1.02 * invT + (5929.40197317701) * invT2;
+  k_f = 174 * exp(1.02 * logT - (5929.43576321596) * invT);
+  dlnkfdT = 1.02 * invT + (5929.43576321596) * invT2;
   // reverse
   phi_r = sc[1] * sc[22];
   Kc =
@@ -75147,8 +78919,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[11] * sc[12];
-  k_f = 15000000 * exp(-(29639.461615898) * invT);
-  dlnkfdT = (29639.461615898) * invT2;
+  k_f = 15000000 * exp(-(29639.6305230773) * invT);
+  dlnkfdT = (29639.6305230773) * invT2;
   // reverse
   phi_r = sc[1] * sc[23];
   Kc =
@@ -75199,8 +78971,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[2] * sc[15];
-  k_f = 165000 * exp(0.71 * logT - (468.494715864194) * invT);
-  dlnkfdT = 0.71 * invT + (468.494715864194) * invT2;
+  k_f = 165000 * exp(0.71 * logT - (468.497385687351) * invT);
+  dlnkfdT = 0.71 * invT + (468.497385687351) * invT2;
   // reverse
   phi_r = sc[1] * sc[16];
   Kc =
@@ -75251,8 +79023,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[15];
-  k_f = 20700 * exp(0.622 * logT - (-180.15156635809) * invT);
-  dlnkfdT = 0.622 * invT + (-180.15156635809) * invT2;
+  k_f = 20700 * exp(0.622 * logT - (-180.152592992558) * invT);
+  dlnkfdT = 0.622 * invT + (-180.152592992558) * invT2;
   // reverse
   phi_r = sc[4] * sc[16];
   Kc =
@@ -75303,8 +79075,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[4] * sc[15];
-  k_f = 26.1 * exp(1.66 * logT - (-475.53974918546) * invT);
-  dlnkfdT = 1.66 * invT + (-475.53974918546) * invT2;
+  k_f = 26.1 * exp(1.66 * logT - (-475.542459156334) * invT);
+  dlnkfdT = 1.66 * invT + (-475.542459156334) * invT2;
   // reverse
   phi_r = sc[5] * sc[16];
   Kc =
@@ -75355,8 +79127,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[12] * sc[15];
-  k_f = 0.00957 * exp(2.46 * logT - (53.844183241105) * invT);
-  dlnkfdT = 2.46 * invT + (53.844183241105) * invT2;
+  k_f = 0.00957 * exp(2.46 * logT - (53.8444900843679) * invT);
+  dlnkfdT = 2.46 * invT + (53.8444900843679) * invT2;
   // reverse
   phi_r = sc[11] * sc[16];
   Kc =
@@ -75407,8 +79179,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[15];
-  k_f = 141000000 * exp(-0.216 * logT - (23.3358677300286) * invT);
-  dlnkfdT = -0.216 * invT + (23.3358677300286) * invT2;
+  k_f = 141000000 * exp(-0.216 * logT - (23.3360007147517) * invT);
+  dlnkfdT = -0.216 * invT + (23.3360007147517) * invT2;
   // reverse
   phi_r = sc[2] * sc[18];
   Kc =
@@ -75459,8 +79231,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[4] * sc[15];
-  k_f = 151000000 * exp(-0.314 * logT - (-154.990733067854) * invT);
-  dlnkfdT = -0.314 * invT + (-154.990733067854) * invT2;
+  k_f = 151000000 * exp(-0.314 * logT - (-154.99161631762) * invT);
+  dlnkfdT = -0.314 * invT + (-154.99161631762) * invT2;
   // reverse
   phi_r = sc[2] * sc[17];
   Kc =
@@ -75511,8 +79283,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[4] * sc[15];
-  k_f = 34300000 * exp(-0.303 * logT - (-169.080799710386) * invT);
-  dlnkfdT = -0.303 * invT + (-169.080799710386) * invT2;
+  k_f = 34300000 * exp(-0.303 * logT - (-169.081763255585) * invT);
+  dlnkfdT = -0.303 * invT + (-169.081763255585) * invT2;
   // reverse
   phi_r = sc[1] * sc[18];
   Kc =
@@ -75563,8 +79335,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[6] * sc[15];
-  k_f = 3320 * exp(1.034 * logT - (5746.7343234899) * invT);
-  dlnkfdT = 1.034 * invT + (5746.7343234899) * invT2;
+  k_f = 3320 * exp(1.034 * logT - (5746.76707255591) * invT);
+  dlnkfdT = 1.034 * invT + (5746.76707255591) * invT2;
   // reverse
   phi_r = sc[3] * sc[17];
   Kc =
@@ -75615,8 +79387,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[6] * sc[15];
-  k_f = 450 * exp(0.79 * logT - (601.34391563664) * invT);
-  dlnkfdT = 0.79 * invT + (601.34391563664) * invT2;
+  k_f = 450 * exp(0.79 * logT - (601.347342531025) * invT);
+  dlnkfdT = 0.79 * invT + (601.347342531025) * invT2;
   // reverse
   phi_r = sc[4] * sc[18];
   Kc =
@@ -75667,8 +79439,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = (sc[15] * sc[15]);
-  k_f = 6260000 * exp(-0.036 * logT - (-80.9675615279794) * invT);
-  dlnkfdT = -0.036 * invT + (-80.9675615279794) * invT2;
+  k_f = 6260000 * exp(-0.036 * logT - (-80.9680229399514) * invT);
+  dlnkfdT = -0.036 * invT + (-80.9680229399514) * invT2;
   // rate of progress
   q = k_f * phi_f;
   dqdT = dlnkfdT * k_f * phi_f;
@@ -75690,8 +79462,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = (sc[15] * sc[15]);
-  k_f = 56340000 * exp(-0.036 * logT - (-80.9675615279794) * invT);
-  dlnkfdT = -0.036 * invT + (-80.9675615279794) * invT2;
+  k_f = 56340000 * exp(-0.036 * logT - (-80.9680229399514) * invT);
+  dlnkfdT = -0.036 * invT + (-80.9680229399514) * invT2;
   // rate of progress
   q = k_f * phi_f;
   dqdT = dlnkfdT * k_f * phi_f;
@@ -75713,8 +79485,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[15] * sc[16];
-  k_f = 642000 * exp(0.51 * logT - (9.61143831687015) * invT);
-  dlnkfdT = 0.51 * invT + (9.61143831687015) * invT2;
+  k_f = 642000 * exp(0.51 * logT - (9.61149308982643) * invT);
+  dlnkfdT = 0.51 * invT + (9.61149308982643) * invT2;
   // reverse
   phi_r = sc[2] * sc[7];
   Kc =
@@ -75765,8 +79537,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[15] * sc[18];
-  k_f = 2250000000 * exp(-0.78 * logT - (10.0643333160944) * invT);
-  dlnkfdT = -0.78 * invT + (10.0643333160944) * invT2;
+  k_f = 2250000000 * exp(-0.78 * logT - (10.0643906699753) * invT);
+  dlnkfdT = -0.78 * invT + (10.0643906699753) * invT2;
   // reverse
   phi_r = sc[2] * sc[21];
   Kc =
@@ -75817,8 +79589,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[15] * sc[18];
-  k_f = 680000000 * exp(-0.78 * logT - (10.0643333160944) * invT);
-  dlnkfdT = -0.78 * invT + (10.0643333160944) * invT2;
+  k_f = 680000000 * exp(-0.78 * logT - (10.0643906699753) * invT);
+  dlnkfdT = -0.78 * invT + (10.0643906699753) * invT2;
   // reverse
   phi_r = sc[4] * sc[7];
   Kc =
@@ -75973,8 +79745,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[4] * sc[16];
-  k_f = 185000000 * exp(-0.3094 * logT - (2.00645065072987) * invT);
-  dlnkfdT = -0.3094 * invT + (2.00645065072987) * invT2;
+  k_f = 185000000 * exp(-0.3094 * logT - (2.00646208494295) * invT);
+  dlnkfdT = -0.3094 * invT + (2.00646208494295) * invT2;
   // reverse
   phi_r = sc[2] * sc[18];
   Kc =
@@ -76025,8 +79797,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[6] * sc[16];
-  k_f = 5840 * exp(1.01 * logT - (3119.94332798926) * invT);
-  dlnkfdT = 1.01 * invT + (3119.94332798926) * invT2;
+  k_f = 5840 * exp(1.01 * logT - (3119.96110769235) * invT);
+  dlnkfdT = 1.01 * invT + (3119.96110769235) * invT2;
   // reverse
   phi_r = sc[3] * sc[18];
   Kc =
@@ -76077,8 +79849,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[16] * sc[18];
-  k_f = 70300000 * exp(-0.0505 * logT - (122.471865690221) * invT);
-  dlnkfdT = -0.0505 * invT + (122.471865690221) * invT2;
+  k_f = 70300000 * exp(-0.0505 * logT - (122.472563623863) * invT);
+  dlnkfdT = -0.0505 * invT + (122.472563623863) * invT2;
   // reverse
   phi_r = sc[3] * sc[7];
   Kc =
@@ -76129,8 +79901,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[16] * sc[18];
-  k_f = -65500000000 * exp(-1.0436 * logT - (750.301080881495) * invT);
-  dlnkfdT = -1.0436 * invT + (750.301080881495) * invT2;
+  k_f = -65500000000 * exp(-1.0436 * logT - (750.305356641995) * invT);
+  dlnkfdT = -1.0436 * invT + (750.305356641995) * invT2;
   // reverse
   phi_r = sc[3] * sc[7];
   Kc =
@@ -76181,8 +79953,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[2] * sc[24];
-  k_f = 0.276 * exp(2.56 * logT - (613.924332281758) * invT);
-  dlnkfdT = 2.56 * invT + (613.924332281758) * invT2;
+  k_f = 0.276 * exp(2.56 * logT - (613.927830868494) * invT);
+  dlnkfdT = 2.56 * invT + (613.927830868494) * invT2;
   // reverse
   phi_r = sc[1] * sc[23];
   Kc =
@@ -76233,8 +80005,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[24];
-  k_f = 450000 * exp(-(-639.085165571994) * invT);
-  dlnkfdT = (-639.085165571994) * invT2;
+  k_f = 450000 * exp(-(-639.088807543433) * invT);
+  dlnkfdT = (-639.088807543433) * invT2;
   // reverse
   phi_r = sc[4] * sc[23];
   Kc =
@@ -76285,8 +80057,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[4] * sc[24];
-  k_f = 151 * exp(1.6491 * logT - (-756.817736703666) * invT);
-  dlnkfdT = 1.6491 * invT + (-756.817736703666) * invT2;
+  k_f = 151 * exp(1.6491 * logT - (-756.822049600804) * invT);
+  dlnkfdT = 1.6491 * invT + (-756.822049600804) * invT2;
   // reverse
   phi_r = sc[5] * sc[23];
   Kc =
@@ -76337,8 +80109,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[6] * sc[24];
-  k_f = 5050000 * exp(-(16153.2549723315) * invT);
-  dlnkfdT = (16153.2549723315) * invT2;
+  k_f = 5050000 * exp(-(16153.3470253104) * invT);
+  dlnkfdT = (16153.3470253104) * invT2;
   // reverse
   phi_r = sc[10] * sc[23];
   Kc =
@@ -76389,8 +80161,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[12] * sc[24];
-  k_f = 3.8e-05 * exp(3.44 * logT - (-288.846366171909) * invT);
-  dlnkfdT = 3.44 * invT + (-288.846366171909) * invT2;
+  k_f = 3.8e-05 * exp(3.44 * logT - (-288.848012228292) * invT);
+  dlnkfdT = 3.44 * invT + (-288.848012228292) * invT2;
   // reverse
   phi_r = sc[11] * sc[23];
   Kc =
@@ -76441,8 +80213,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[15] * sc[24];
-  k_f = 6.09e-05 * exp(3.61 * logT - (2922.60188032728) * invT);
-  dlnkfdT = 3.61 * invT + (2922.60188032728) * invT2;
+  k_f = 6.09e-05 * exp(3.61 * logT - (2922.61853543547) * invT);
+  dlnkfdT = 3.61 * invT + (2922.61853543547) * invT2;
   // reverse
   phi_r = sc[12] * sc[23];
   Kc =
@@ -76493,8 +80265,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[16] * sc[24];
-  k_f = 10000 * exp(1 * logT - (1006.43333160944) * invT);
-  dlnkfdT = 1 * invT + (1006.43333160944) * invT2;
+  k_f = 10000 * exp(1 * logT - (1006.43906699753) * invT);
+  dlnkfdT = 1 * invT + (1006.43906699753) * invT2;
   // reverse
   phi_r = sc[15] * sc[23];
   Kc =
@@ -76545,8 +80317,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[18] * sc[24];
-  k_f = 6e-05 * exp(3.16 * logT - (15521.7180567466) * invT);
-  dlnkfdT = 3.16 * invT + (15521.7180567466) * invT2;
+  k_f = 6e-05 * exp(3.16 * logT - (15521.8065107694) * invT);
+  dlnkfdT = 3.16 * invT + (15521.8065107694) * invT2;
   // reverse
   phi_r = sc[17] * sc[23];
   Kc =
@@ -76597,8 +80369,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[13] * sc[24];
-  k_f = 8.2e-05 * exp(3.13 * logT - (4458.49965902982) * invT);
-  dlnkfdT = 3.13 * invT + (4458.49965902982) * invT2;
+  k_f = 8.2e-05 * exp(3.13 * logT - (4458.52506679906) * invT);
+  dlnkfdT = 3.13 * invT + (4458.52506679906) * invT2;
   // reverse
   phi_r = sc[14] * sc[23];
   Kc =
@@ -76649,8 +80421,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[24];
-  k_f = 290000 * exp(-(-639.085165571994) * invT);
-  dlnkfdT = (-639.085165571994) * invT2;
+  k_f = 290000 * exp(-(-639.088807543433) * invT);
+  dlnkfdT = (-639.088807543433) * invT2;
   // reverse
   phi_r = sc[5] * sc[22];
   Kc =
@@ -76701,8 +80473,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[2] * sc[24];
-  k_f = 2400 * exp(-(1559.97166399463) * invT);
-  dlnkfdT = (1559.97166399463) * invT2;
+  k_f = 2400 * exp(-(1559.98055384617) * invT);
+  dlnkfdT = (1559.98055384617) * invT2;
   // reverse
   phi_r = sc[11] * sc[12];
   Kc =
@@ -76753,8 +80525,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[2] * sc[23];
-  k_f = 0.007476 * exp(2.796 * logT - (2355.05399596609) * invT);
-  dlnkfdT = 2.796 * invT + (2355.05399596609) * invT2;
+  k_f = 0.007476 * exp(2.796 * logT - (2355.06741677422) * invT);
+  dlnkfdT = 2.796 * invT + (2355.06741677422) * invT2;
   // reverse
   phi_r = sc[1] * sc[22];
   Kc =
@@ -76805,8 +80577,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[23];
-  k_f = 170 * exp(1.5 * logT - (-325.077966109849) * invT);
-  dlnkfdT = 1.5 * invT + (-325.077966109849) * invT2;
+  k_f = 170 * exp(1.5 * logT - (-325.079818640203) * invT);
+  dlnkfdT = 1.5 * invT + (-325.079818640203) * invT2;
   // reverse
   phi_r = sc[4] * sc[22];
   Kc =
@@ -76857,8 +80629,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[4] * sc[23];
-  k_f = 1.2 * exp(2 * logT - (-599.834265639226) * invT);
-  dlnkfdT = 2 * invT + (-599.834265639226) * invT2;
+  k_f = 1.2 * exp(2 * logT - (-599.837683930529) * invT);
+  dlnkfdT = 2 * invT + (-599.837683930529) * invT2;
   // reverse
   phi_r = sc[5] * sc[22];
   Kc =
@@ -76909,8 +80681,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[10] * sc[23];
-  k_f = 0.028 * exp(2.69 * logT - (-805.146665287552) * invT);
-  dlnkfdT = 2.69 * invT + (-805.146665287552) * invT2;
+  k_f = 0.028 * exp(2.69 * logT - (-805.151253598025) * invT);
+  dlnkfdT = 2.69 * invT + (-805.151253598025) * invT2;
   // reverse
   phi_r = sc[9] * sc[22];
   Kc =
@@ -77013,8 +80785,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[12] * sc[23];
-  k_f = 6.08e-07 * exp(3.574 * logT - (598.827832307616) * invT);
-  dlnkfdT = 3.574 * invT + (598.827832307616) * invT2;
+  k_f = 6.08e-07 * exp(3.574 * logT - (598.831244863531) * invT);
+  dlnkfdT = 3.574 * invT + (598.831244863531) * invT2;
   // reverse
   phi_r = sc[11] * sc[22];
   Kc =
@@ -77205,8 +80977,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[4] * sc[23];
-  k_f = 1000000 * exp(-(7548.2499870708) * invT);
-  dlnkfdT = (7548.2499870708) * invT2;
+  k_f = 1000000 * exp(-(7548.29300248149) * invT);
+  dlnkfdT = (7548.29300248149) * invT2;
   // reverse
   phi_r = sc[11] * sc[17];
   Kc =
@@ -77257,8 +81029,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[2] * sc[22];
-  k_f = 434 * exp(1.76 * logT - (1378.81366430493) * invT);
-  dlnkfdT = 1.76 * invT + (1378.81366430493) * invT2;
+  k_f = 434 * exp(1.76 * logT - (1378.82152178662) * invT);
+  dlnkfdT = 1.76 * invT + (1378.82152178662) * invT2;
   // reverse
   phi_r = sc[1] * sc[20];
   Kc =
@@ -77309,8 +81081,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[22];
-  k_f = 111 * exp(1.62 * logT - (404.996824106291) * invT);
-  dlnkfdT = 1.62 * invT + (404.996824106291) * invT2;
+  k_f = 111 * exp(1.62 * logT - (404.999132072343) * invT);
+  dlnkfdT = 1.62 * invT + (404.999132072343) * invT2;
   // reverse
   phi_r = sc[4] * sc[20];
   Kc =
@@ -77361,8 +81133,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[4] * sc[22];
-  k_f = 0.00674 * exp(2.8 * logT - (-255.130849562993) * invT);
-  dlnkfdT = 2.8 * invT + (-255.130849562993) * invT2;
+  k_f = 0.00674 * exp(2.8 * logT - (-255.132303483874) * invT);
+  dlnkfdT = 2.8 * invT + (-255.132303483874) * invT2;
   // reverse
   phi_r = sc[5] * sc[20];
   Kc =
@@ -77413,8 +81185,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[15] * sc[22];
-  k_f = 2.4 * exp(2 * logT - (-599.834265639226) * invT);
-  dlnkfdT = 2 * invT + (-599.834265639226) * invT2;
+  k_f = 2.4 * exp(2 * logT - (-599.837683930529) * invT);
+  dlnkfdT = 2 * invT + (-599.837683930529) * invT2;
   // reverse
   phi_r = sc[12] * sc[20];
   Kc =
@@ -77465,8 +81237,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[12] * sc[22];
-  k_f = 0.271 * exp(2.226 * logT - (-518.313165778861) * invT);
-  dlnkfdT = 2.226 * invT + (-518.313165778861) * invT2;
+  k_f = 0.271 * exp(2.226 * logT - (-518.316119503729) * invT);
+  dlnkfdT = 2.226 * invT + (-518.316119503729) * invT2;
   // reverse
   phi_r = sc[11] * sc[20];
   Kc =
@@ -77517,8 +81289,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[18] * sc[22];
-  k_f = 4000000 * exp(-(5999.34908972387) * invT);
-  dlnkfdT = (5999.34908972387) * invT2;
+  k_f = 4000000 * exp(-(5999.38327837229) * invT);
+  dlnkfdT = (5999.38327837229) * invT2;
   // reverse
   phi_r = sc[12] * sc[21];
   Kc =
@@ -77609,8 +81381,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[20];
-  k_f = 12000000 * exp(0.145 * logT - (-109.198016479624) * invT);
-  dlnkfdT = 0.145 * invT + (-109.198016479624) * invT2;
+  k_f = 12000000 * exp(0.145 * logT - (-109.198638769232) * invT);
+  dlnkfdT = 0.145 * invT + (-109.198638769232) * invT2;
   // reverse
   phi_r = sc[4] * sc[7];
   Kc =
@@ -77661,8 +81433,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[6] * sc[20];
-  k_f = 560000000 * exp(-0.385 * logT - (-6.54181665546136) * invT);
-  dlnkfdT = -0.385 * invT + (-6.54181665546136) * invT2;
+  k_f = 560000000 * exp(-0.385 * logT - (-6.54185393548396) * invT);
+  dlnkfdT = -0.385 * invT + (-6.54185393548396) * invT2;
   // reverse
   phi_r = sc[7] * sc[10];
   Kc =
@@ -77713,8 +81485,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[10] * sc[20];
-  k_f = 0.014 * exp(2.69 * logT - (-804.915185621281) * invT);
-  dlnkfdT = 2.69 * invT + (-804.915185621281) * invT2;
+  k_f = 0.014 * exp(2.69 * logT - (-804.919772612616) * invT);
+  dlnkfdT = 2.69 * invT + (-804.919772612616) * invT2;
   // reverse
   phi_r = sc[7] * sc[9];
   Kc =
@@ -78025,8 +81797,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[20];
-  k_f = 780000 * exp(0.381 * logT - (-205.81561631413) * invT);
-  dlnkfdT = 0.381 * invT + (-205.81561631413) * invT2;
+  k_f = 780000 * exp(0.381 * logT - (-205.816789200995) * invT);
+  dlnkfdT = 0.381 * invT + (-205.816789200995) * invT2;
   // reverse
   phi_r = sc[15] * sc[18];
   Kc =
@@ -78077,8 +81849,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[20];
-  k_f = 190000000 * exp(-0.274 * logT - (-11.0707666477038) * invT);
-  dlnkfdT = -0.274 * invT + (-11.0707666477038) * invT2;
+  k_f = 190000000 * exp(-0.274 * logT - (-11.0708297369728) * invT);
+  dlnkfdT = -0.274 * invT + (-11.0708297369728) * invT2;
   // reverse
   phi_r = sc[2] * sc[21];
   Kc =
@@ -78129,8 +81901,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[10] * sc[18];
-  k_f = 2100000 * exp(-(-250.098682904946) * invT);
-  dlnkfdT = (-250.098682904946) * invT2;
+  k_f = 2100000 * exp(-(-250.100108148887) * invT);
+  dlnkfdT = (-250.100108148887) * invT2;
   // reverse
   phi_r = sc[4] * sc[13];
   Kc =
@@ -78181,8 +81953,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[2] * sc[13];
-  k_f = 230000 * exp(0.84 * logT - (-532.403232421393) * invT);
-  dlnkfdT = 0.84 * invT + (-532.403232421393) * invT2;
+  k_f = 230000 * exp(0.84 * logT - (-532.406266441694) * invT);
+  dlnkfdT = 0.84 * invT + (-532.406266441694) * invT2;
   // reverse
   phi_r = sc[4] * sc[18];
   Kc =
@@ -78233,8 +82005,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[13];
-  k_f = 5180000000 * exp(-1.035 * logT - (27.1693722901289) * invT);
-  dlnkfdT = -1.035 * invT + (27.1693722901289) * invT2;
+  k_f = 5180000000 * exp(-1.035 * logT - (27.1695271209453) * invT);
+  dlnkfdT = -1.035 * invT + (27.1695271209453) * invT2;
   // reverse
   phi_r = sc[6] * sc[18];
   Kc =
@@ -78285,8 +82057,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[13];
-  k_f = 84800000000 * exp(-0.861 * logT - (6121.17784451519) * invT);
-  dlnkfdT = -0.861 * invT + (6121.17784451519) * invT2;
+  k_f = 84800000000 * exp(-0.861 * logT - (6121.21272743234) * invT);
+  dlnkfdT = -0.861 * invT + (6121.21272743234) * invT2;
   // reverse
   phi_r = sc[6] * sc[18];
   Kc =
@@ -78337,8 +82109,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = (sc[13] * sc[13]);
-  k_f = 4500000 * exp(-(13888.2767595445) * invT);
-  dlnkfdT = (13888.2767595445) * invT2;
+  k_f = 4500000 * exp(-(13888.3559050324) * invT);
+  dlnkfdT = (13888.3559050324) * invT2;
   // reverse
   phi_r = sc[6] * (sc[18] * sc[18]);
   Kc = refC * (kc_fast
@@ -78379,8 +82151,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[1] * sc[13];
-  k_f = 1.155e-06 * exp(3.886 * logT - (13073.5689776066) * invT);
-  dlnkfdT = 3.886 * invT + (13073.5689776066) * invT2;
+  k_f = 1.155e-06 * exp(3.886 * logT - (13073.6434802979) * invT);
+  dlnkfdT = 3.886 * invT + (13073.6434802979) * invT2;
   // reverse
   phi_r = sc[2] * sc[14];
   Kc =
@@ -78431,8 +82203,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[10] * sc[13];
-  k_f = 1.9e-06 * exp(3.32 * logT - (1531.79153070957) * invT);
-  dlnkfdT = 3.32 * invT + (1531.79153070957) * invT2;
+  k_f = 1.9e-06 * exp(3.32 * logT - (1531.80025997024) * invT);
+  dlnkfdT = 3.32 * invT + (1531.80025997024) * invT2;
   // reverse
   phi_r = sc[6] * sc[14];
   Kc =
@@ -78483,8 +82255,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[2] * sc[21];
-  k_f = 67000 * exp(-(2712.33782868744) * invT);
-  dlnkfdT = (2712.33782868744) * invT2;
+  k_f = 67000 * exp(-(2712.35328555835) * invT);
+  dlnkfdT = (2712.35328555835) * invT2;
   // reverse
   phi_r = sc[4] * sc[7];
   Kc =
@@ -78535,8 +82307,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[2] * sc[21];
-  k_f = 440000000 * exp(-(9510.7949837092) * invT);
-  dlnkfdT = (9510.7949837092) * invT2;
+  k_f = 440000000 * exp(-(9510.84918312667) * invT);
+  dlnkfdT = (9510.84918312667) * invT2;
   // reverse
   phi_r = sc[4] * sc[7];
   Kc =
@@ -78587,8 +82359,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[21];
-  k_f = 17480000000 * exp(-0.557 * logT - (14115.2274758224) * invT);
-  dlnkfdT = -0.557 * invT + (14115.2274758224) * invT2;
+  k_f = 17480000000 * exp(-0.557 * logT - (14115.3079146404) * invT);
+  dlnkfdT = -0.557 * invT + (14115.3079146404) * invT2;
   // reverse
   phi_r = (sc[18] * sc[18]);
   Kc =
@@ -78628,8 +82400,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[21];
-  k_f = 3690000 * exp(-(8019.26078626401) * invT);
-  dlnkfdT = (8019.26078626401) * invT2;
+  k_f = 3690000 * exp(-(8019.30648583633) * invT);
+  dlnkfdT = (8019.30648583633) * invT2;
   // reverse
   phi_r = sc[6] * sc[7];
   Kc =
@@ -78680,8 +82452,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[4] * sc[21];
-  k_f = 1.3e-08 * exp(4.72 * logT - (18397.6013018206) * invT);
-  dlnkfdT = 4.72 * invT + (18397.6013018206) * invT2;
+  k_f = 1.3e-08 * exp(4.72 * logT - (18397.7061447149) * invT);
+  dlnkfdT = 4.72 * invT + (18397.7061447149) * invT2;
   // reverse
   phi_r = sc[7] * sc[10];
   Kc =
@@ -78732,8 +82504,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[4] * sc[21];
-  k_f = 1.2e-10 * exp(4.33 * logT - (12620.6739783824) * invT);
-  dlnkfdT = 4.33 * invT + (12620.6739783824) * invT2;
+  k_f = 1.2e-10 * exp(4.33 * logT - (12620.745900149) * invT);
+  dlnkfdT = 4.33 * invT + (12620.745900149) * invT2;
   // reverse
   phi_r = sc[17] * sc[18];
   Kc =
@@ -78784,8 +82556,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[18] * sc[21];
-  k_f = 0.53 * exp(2.23 * logT - (23289.3705101082) * invT);
-  dlnkfdT = 2.23 * invT + (23289.3705101082) * invT2;
+  k_f = 0.53 * exp(2.23 * logT - (23289.5032298564) * invT);
+  dlnkfdT = 2.23 * invT + (23289.5032298564) * invT2;
   // reverse
   phi_r = sc[7] * sc[13];
   Kc =
@@ -78836,8 +82608,19 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[17];
-  k_f = 1.82590000000001e+20 * exp(-3.008 * logT - (24094.01395873) * invT);
-  dlnkfdT = -3.008 * invT + (24094.01395873) * invT2;
+  {
+    const amrex::Real logp[5] = {
+      9.22350335850246, 11.5260884514965, 13.8286735444906, 16.1312586374846,
+      18.4338437304786};
+    const int off[6] = {0, 1, 2, 3, 4, 5};
+    const amrex::Real a[5] = {
+      2.0121e+19, 1.8259e+20, 1.2762e+21, 5.6445e+21, 9.7111e+21};
+    const amrex::Real b[5] = {-3.021, -3.008, -2.959, -2.855, -2.642};
+    const amrex::Real ea[5] = {
+      24049.867944973, 24094.1512639209, 24204.8595612906, 24385.5153738167,
+      24627.5639694296};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[2] * sc[18];
   Kc = refC * (kc_fast ? (ge[18] * inv_ge[17] * ge[2])
@@ -78876,8 +82659,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[2] * sc[17];
-  k_f = 16600 * exp(1.18 * logT - (-224.434632948905) * invT);
-  dlnkfdT = 1.18 * invT + (-224.434632948905) * invT2;
+  k_f = 16600 * exp(1.18 * logT - (-224.43591194045) * invT);
+  dlnkfdT = 1.18 * invT + (-224.43591194045) * invT2;
   // reverse
   phi_r = sc[1] * sc[18];
   Kc =
@@ -78928,8 +82711,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[11] * sc[18];
-  k_f = 0.0014583 * exp(3.12 * logT - (27421.9367346963) * invT);
-  dlnkfdT = 3.12 * invT + (27421.9367346963) * invT2;
+  k_f = 0.0014583 * exp(3.12 * logT - (27422.0930048083) * invT);
+  dlnkfdT = 3.12 * invT + (27422.0930048083) * invT2;
   // reverse
   phi_r = sc[12] * sc[17];
   Kc =
@@ -79032,8 +82815,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[4] * sc[17];
-  k_f = 1200 * exp(1.189 * logT - (168.074366378776) * invT);
-  dlnkfdT = 1.189 * invT + (168.074366378776) * invT2;
+  k_f = 1200 * exp(1.189 * logT - (168.075324188588) * invT);
+  dlnkfdT = 1.189 * invT + (168.075324188588) * invT2;
   // reverse
   phi_r = sc[5] * sc[18];
   Kc =
@@ -79084,8 +82867,19 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[4] * sc[17];
-  k_f = 63000 * exp(0.39 * logT - (1903.16543007345) * invT);
-  dlnkfdT = 0.39 * invT + (1903.16543007345) * invT2;
+  {
+    const amrex::Real logp[8] = {
+      6.92091826550842, 9.22350335850246, 10.3740753861013, 11.5260884514965,
+      12.6766604790953, 13.8286735444906, 14.9792455720894, 16.1312586374846};
+    const int off[9] = {0, 1, 2, 3, 4, 5, 6, 7, 8};
+    const amrex::Real a[8] = {58200, 58500,  59200,  63000,
+                              95300, 260000, 383000, 41800};
+    const amrex::Real b[8] = {0.4, 0.4, 0.4, 0.39, 0.34, 0.23, 0.2, 0.51};
+    const amrex::Real ea[8] = {
+      1893.11188502236, 1893.61510455586, 1894.11832408935, 1903.17627569233,
+      1978.15598618365, 2220.70780133005, 2565.91640131021, 2783.81045931517};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[5] * sc[18];
   Kc =
@@ -79136,8 +82930,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[6] * sc[17];
-  k_f = 20000000 * exp(-(7045.03332126608) * invT);
-  dlnkfdT = (7045.03332126608) * invT2;
+  k_f = 20000000 * exp(-(7045.07346898272) * invT);
+  dlnkfdT = (7045.07346898272) * invT2;
   // reverse
   phi_r = sc[10] * sc[18];
   Kc =
@@ -79188,8 +82982,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[13] * sc[17];
-  k_f = 0.044 * exp(2.6 * logT - (2032.99532985107) * invT);
-  dlnkfdT = 2.6 * invT + (2032.99532985107) * invT2;
+  k_f = 0.044 * exp(2.6 * logT - (2033.00691533501) * invT);
+  dlnkfdT = 2.6 * invT + (2033.00691533501) * invT2;
   // reverse
   phi_r = sc[14] * sc[18];
   Kc =
@@ -79240,8 +83034,19 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[4] * sc[17];
-  k_f = 0.00148 * exp(2.72 * logT - (2291.64869607469) * invT);
-  dlnkfdT = 2.72 * invT + (2291.64869607469) * invT2;
+  {
+    const amrex::Real logp[8] = {
+      6.92091826550842, 9.22350335850246, 10.3740753861013, 11.5260884514965,
+      12.6766604790953, 13.8286735444906, 14.9792455720894, 16.1312586374846};
+    const int off[9] = {0, 1, 2, 3, 4, 5, 6, 7, 8};
+    const amrex::Real a[8] = {0.00106, 0.00109, 0.00118, 0.00148,
+                              0.00271, 0.00967, 0.0531,  0.103};
+    const amrex::Real b[8] = {2.76, 2.75, 2.74, 2.72, 2.64, 2.49, 2.29, 2.24};
+    const amrex::Real ea[8] = {
+      2233.79150920102, 2239.32692406951, 2252.41063194048, 2291.66175555338,
+      2399.35073572212, 2643.41220946902, 3051.02003160302, 3497.87897734992};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[2] * sc[14];
   Kc =
@@ -79292,8 +83097,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = (sc[17] * sc[17]);
-  k_f = 900 * exp(-(1559.97166399463) * invT);
-  dlnkfdT = (1559.97166399463) * invT2;
+  k_f = 900 * exp(-(1559.98055384617) * invT);
+  dlnkfdT = (1559.98055384617) * invT2;
   // reverse
   phi_r = sc[5] * sc[21];
   Kc =
@@ -79333,8 +83138,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[2] * sc[19];
-  k_f = 480 * exp(1.5 * logT - (784.917355322202) * invT);
-  dlnkfdT = 1.5 * invT + (784.917355322202) * invT2;
+  k_f = 480 * exp(1.5 * logT - (784.921828351375) * invT);
+  dlnkfdT = 1.5 * invT + (784.921828351375) * invT2;
   // reverse
   phi_r = sc[1] * sc[17];
   Kc =
@@ -79385,8 +83190,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[19];
-  k_f = 330 * exp(1.5 * logT - (244.965872913738) * invT);
-  dlnkfdT = 1.5 * invT + (244.965872913738) * invT2;
+  k_f = 330 * exp(1.5 * logT - (244.967268907199) * invT);
+  dlnkfdT = 1.5 * invT + (244.967268907199) * invT2;
   // reverse
   phi_r = sc[4] * sc[17];
   Kc =
@@ -79437,8 +83242,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[4] * sc[19];
-  k_f = 2.4 * exp(2 * logT - (599.934908972387) * invT);
-  dlnkfdT = 2 * invT + (599.934908972387) * invT2;
+  k_f = 2.4 * exp(2 * logT - (599.938327837228) * invT);
+  dlnkfdT = 2 * invT + (599.938327837228) * invT2;
   // reverse
   phi_r = sc[5] * sc[17];
   Kc =
@@ -79489,8 +83294,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[6] * sc[19];
-  k_f = 0.173 * exp(2.19 * logT - (9057.89998448495) * invT);
-  dlnkfdT = 2.19 * invT + (9057.89998448495) * invT2;
+  k_f = 0.173 * exp(2.19 * logT - (9057.95160297778) * invT);
+  dlnkfdT = 2.19 * invT + (9057.95160297778) * invT2;
   // reverse
   phi_r = sc[10] * sc[17];
   Kc =
@@ -79541,8 +83346,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[10] * sc[19];
-  k_f = 0.1082 * exp(2.16 * logT - (-1810.07034689958) * invT);
-  dlnkfdT = 2.16 * invT + (-1810.07034689958) * invT2;
+  k_f = 0.1082 * exp(2.16 * logT - (-1810.08066199506) * invT);
+  dlnkfdT = 2.16 * invT + (-1810.08066199506) * invT2;
   // reverse
   phi_r = sc[9] * sc[17];
   Kc =
@@ -79593,8 +83398,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[13] * sc[19];
-  k_f = 300000 * exp(-(1006.43333160944) * invT);
-  dlnkfdT = (1006.43333160944) * invT2;
+  k_f = 300000 * exp(-(1006.43906699753) * invT);
+  dlnkfdT = (1006.43906699753) * invT2;
   // reverse
   phi_r = sc[14] * sc[17];
   Kc =
@@ -79645,8 +83450,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[12] * sc[19];
-  k_f = 0.9 * exp(1.94 * logT - (-291.865666166737) * invT);
-  dlnkfdT = 1.94 * invT + (-291.865666166737) * invT2;
+  k_f = 0.9 * exp(1.94 * logT - (-291.867329429284) * invT);
+  dlnkfdT = 1.94 * invT + (-291.867329429284) * invT2;
   // reverse
   phi_r = sc[11] * sc[17];
   Kc =
@@ -79697,8 +83502,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[18] * sc[19];
-  k_f = 0.02 * exp(2 * logT - (6541.81665546136) * invT);
-  dlnkfdT = 2 * invT + (6541.81665546136) * invT2;
+  k_f = 0.02 * exp(2 * logT - (6541.85393548396) * invT);
+  dlnkfdT = 2 * invT + (6541.85393548396) * invT2;
   // reverse
   phi_r = (sc[17] * sc[17]);
   Kc =
@@ -79738,8 +83543,20 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[4] * sc[18];
-  k_f = 3.09e+17 * exp(-4.17 * logT - (815.714215269451) * invT);
-  dlnkfdT = -4.17 * invT + (815.714215269451) * invT2;
+  {
+    const amrex::Real logp[8] = {
+      6.92091826550842, 9.22350335850246, 10.3740753861013, 11.5260884514965,
+      12.6766604790953, 13.8286735444906, 14.9792455720894, 16.1312586374846};
+    const int off[9] = {0, 1, 2, 3, 4, 5, 6, 7, 8};
+    const amrex::Real a[8] = {5.02e+15, 5.31e+16, 1.38e+17, 3.09e+17,
+                              5.45e+17, 6.35e+17, 3.68e+17, 7.29e+16};
+    const amrex::Real b[8] = {-4.24, -4.24, -4.22, -4.17,
+                              -4.09, -3.97, -3.75, -3.41};
+    const amrex::Real ea[8] = {
+      452.344038662041, 595.811927662539, 692.430078094302, 815.718863801499,
+      961.652528516142, 1118.15380343426, 1258.55205328041, 1338.56395910672};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[14];
   Kc = refCinv * (kc_fast ? (inv_ge[4] * inv_ge[18] * ge[14])
@@ -79778,8 +83595,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[14];
-  k_f = 12000000 * exp(-(2999.17132819613) * invT);
-  dlnkfdT = (2999.17132819613) * invT2;
+  k_f = 12000000 * exp(-(2999.18841965264) * invT);
+  dlnkfdT = (2999.18841965264) * invT2;
   // reverse
   phi_r = sc[4] * sc[13];
   Kc =
@@ -79830,8 +83647,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[4] * sc[14];
-  k_f = 1700000 * exp(-(-261.672666218454) * invT);
-  dlnkfdT = (-261.672666218454) * invT2;
+  k_f = 1700000 * exp(-(-261.674157419358) * invT);
+  dlnkfdT = (-261.674157419358) * invT2;
   // reverse
   phi_r = sc[5] * sc[13];
   Kc =
@@ -79882,8 +83699,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = (sc[14] * sc[14]);
-  k_f = 3.5e-07 * exp(3.64 * logT - (6109.0503228693) * invT);
-  dlnkfdT = 3.64 * invT + (6109.0503228693) * invT2;
+  k_f = 3.5e-07 * exp(3.64 * logT - (6109.08513667502) * invT);
+  dlnkfdT = 3.64 * invT + (6109.08513667502) * invT2;
   // reverse
   phi_r = sc[5] * sc[13] * sc[18];
   Kc = refC * (kc_fast
@@ -79935,8 +83752,19 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction (PLOG)
   // forward
   phi_f = sc[2] * sc[14];
-  k_f = 4300 * exp(0.98 * logT - (2048.09182982521) * invT);
-  dlnkfdT = 0.98 * invT + (2048.09182982521) * invT2;
+  {
+    const amrex::Real logp[8] = {
+      6.92091826550842, 9.22350335850246, 10.3740753861013, 11.5260884514965,
+      12.6766604790953, 13.8286735444906, 14.9792455720894, 16.1312586374846};
+    const int off[9] = {0, 1, 2, 3, 4, 5, 6, 7, 8};
+    const amrex::Real a[8] = {3910, 3930,  3970,  4300,
+                              7040, 26000, 79100, 27900};
+    const amrex::Real b[8] = {0.99, 0.99, 0.99, 0.98, 0.92, 0.76, 0.64, 0.8};
+    const amrex::Real ea[8] = {
+      2037.5358911365,  2037.5358911365,  2038.5423302035,  2048.10350133998,
+      2126.10252903229, 2383.24771065015, 2777.26860537969, 3092.78725288341};
+    k_f = plog_rate(logP, logT, invT, logp, off, a, b, ea, dlnkfdT, dlnkfdlnP);
+  }
   // reverse
   phi_r = sc[5] * sc[18];
   Kc =
@@ -79987,8 +83815,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[13] * sc[26];
-  k_f = 90000000 * exp(-(17008.7233041995) * invT);
-  dlnkfdT = (17008.7233041995) * invT2;
+  k_f = 90000000 * exp(-(17008.8202322583) * invT);
+  dlnkfdT = (17008.8202322583) * invT2;
   // reverse
   phi_r = sc[18] * sc[25];
   Kc =
@@ -80039,8 +83867,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[21] * sc[26];
-  k_f = 270000 * exp(-(10183.5956658901) * invT);
-  dlnkfdT = (10183.5956658901) * invT2;
+  k_f = 270000 * exp(-(10183.6536994145) * invT);
+  dlnkfdT = (10183.6536994145) * invT2;
   // reverse
   phi_r = sc[7] * sc[25];
   Kc =
@@ -80143,8 +83971,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[17] * sc[32];
-  k_f = 5.8e-07 * exp(3.84 * logT - (57.8699165675428) * invT);
-  dlnkfdT = 3.84 * invT + (57.8699165675428) * invT2;
+  k_f = 5.8e-07 * exp(3.84 * logT - (57.8702463523581) * invT);
+  dlnkfdT = 3.84 * invT + (57.8702463523581) * invT2;
   // reverse
   phi_r = sc[18] * sc[33];
   Kc =
@@ -80379,8 +84207,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[12] * sc[27];
-  k_f = 0.0015 * exp(3.01 * logT - (5001.97365809891) * invT);
-  dlnkfdT = 3.01 * invT + (5001.97365809891) * invT2;
+  k_f = 0.0015 * exp(3.01 * logT - (5002.00216297773) * invT);
+  dlnkfdT = 3.01 * invT + (5002.00216297773) * invT2;
   // reverse
   phi_r = sc[11] * sc[28];
   Kc =
@@ -80431,8 +84259,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[13] * sc[27];
-  k_f = 1.1e-07 * exp(4.28 * logT - (13234.5983106641) * invT);
-  dlnkfdT = 4.28 * invT + (13234.5983106641) * invT2;
+  k_f = 1.1e-07 * exp(4.28 * logT - (13234.6737310175) * invT);
+  dlnkfdT = 4.28 * invT + (13234.6737310175) * invT2;
   // reverse
   phi_r = sc[14] * sc[28];
   Kc =
@@ -80483,8 +84311,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[13] * sc[27];
-  k_f = 7.4e-05 * exp(3.42 * logT - (16656.4716381362) * invT);
-  dlnkfdT = 3.42 * invT + (16656.4716381362) * invT2;
+  k_f = 7.4e-05 * exp(3.42 * logT - (16656.5665588091) * invT);
+  dlnkfdT = 3.42 * invT + (16656.5665588091) * invT2;
   // reverse
   phi_r = sc[14] * sc[28];
   Kc =
@@ -80535,8 +84363,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[12] * sc[28];
-  k_f = 2.8 * exp(1.94 * logT - (4634.62549206147) * invT);
-  dlnkfdT = 1.94 * invT + (4634.62549206147) * invT2;
+  k_f = 2.8 * exp(1.94 * logT - (4634.65190352363) * invT);
+  dlnkfdT = 1.94 * invT + (4634.65190352363) * invT2;
   // reverse
   phi_r = sc[15] * sc[27];
   Kc =
@@ -80587,8 +84415,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[12] * sc[28];
-  k_f = 1.6 * exp(1.87 * logT - (3809.35016014173) * invT);
-  dlnkfdT = 1.87 * invT + (3809.35016014173) * invT2;
+  k_f = 1.6 * exp(1.87 * logT - (3809.37186858566) * invT);
+  dlnkfdT = 1.87 * invT + (3809.37186858566) * invT2;
   // reverse
   phi_r = sc[11] * sc[31];
   Kc =
@@ -80691,8 +84519,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[19] * sc[28];
-  k_f = 1.6 * exp(1.87 * logT - (1490.02454744777) * invT);
-  dlnkfdT = 1.87 * invT + (1490.02454744777) * invT2;
+  k_f = 1.6 * exp(1.87 * logT - (1490.03303868985) * invT);
+  dlnkfdT = 1.87 * invT + (1490.03303868985) * invT2;
   // reverse
   phi_r = sc[17] * sc[27];
   Kc =
@@ -80743,8 +84571,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[17] * sc[28];
-  k_f = 150000 * exp(0.76 * logT - (175.119399700042) * invT);
-  dlnkfdT = 0.76 * invT + (175.119399700042) * invT2;
+  k_f = 150000 * exp(0.76 * logT - (175.12039765757) * invT);
+  dlnkfdT = 0.76 * invT + (175.12039765757) * invT2;
   // reverse
   phi_r = sc[18] * sc[27];
   Kc =
@@ -80795,8 +84623,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[18] * sc[28];
-  k_f = 1.5e-07 * exp(3.52 * logT - (1987.70582992864) * invT);
-  dlnkfdT = 3.52 * invT + (1987.70582992864) * invT2;
+  k_f = 1.5e-07 * exp(3.52 * logT - (1987.71715732012) * invT);
+  dlnkfdT = 3.52 * invT + (1987.71715732012) * invT2;
   // reverse
   phi_r = sc[4] * sc[52];
   Kc =
@@ -80951,8 +84779,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[18] * sc[35];
-  k_f = 7500000 * exp(-(1014.98801492812) * invT);
-  dlnkfdT = (1014.98801492812) * invT2;
+  k_f = 7500000 * exp(-(1014.99379906701) * invT);
+  dlnkfdT = (1014.99379906701) * invT2;
   // reverse
   phi_r = sc[17] * sc[33];
   Kc =
@@ -81055,8 +84883,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[13] * sc[35];
-  k_f = 6000000 * exp(-(1149.85008136378) * invT);
-  dlnkfdT = (1149.85008136378) * invT2;
+  k_f = 6000000 * exp(-(1149.85663404468) * invT);
+  dlnkfdT = (1149.85663404468) * invT2;
   // reverse
   phi_r = sc[14] * sc[33];
   Kc =
@@ -81159,8 +84987,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[18] * sc[29];
-  k_f = 1400000 * exp(-(-359.799916050375) * invT);
-  dlnkfdT = (-359.799916050375) * invT2;
+  k_f = 1400000 * exp(-(-359.801966451618) * invT);
+  dlnkfdT = (-359.801966451618) * invT2;
   // reverse
   phi_r = sc[13] * sc[35];
   Kc =
@@ -81211,8 +85039,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[53];
-  k_f = 1.299e+57 * exp(-13.41 * logT - (37016.6179365952) * invT);
-  dlnkfdT = -13.41 * invT + (37016.6179365952) * invT2;
+  k_f = 1.299e+57 * exp(-13.41 * logT - (37016.8288841692) * invT);
+  dlnkfdT = -13.41 * invT + (37016.8288841692) * invT2;
   // reverse
   phi_r = sc[18] * sc[35];
   Kc = refC * (kc_fast ? (ge[18] * ge[35] * inv_ge[53])
@@ -81251,8 +85079,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[12] * sc[37];
-  k_f = 2.4669e-06 * exp(3.564 * logT - (2080.0712489371) * invT);
-  dlnkfdT = 3.564 * invT + (2080.0712489371) * invT2;
+  k_f = 2.4669e-06 * exp(3.564 * logT - (2080.08310269382) * invT);
+  dlnkfdT = 3.564 * invT + (2080.08310269382) * invT2;
   // reverse
   phi_r = sc[11] * sc[35];
   Kc =
@@ -81303,8 +85131,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[12] * sc[37];
-  k_f = 3.55145e-06 * exp(3.7243 * logT - (2016.15266804658) * invT);
-  dlnkfdT = 3.7243 * invT + (2016.15266804658) * invT2;
+  k_f = 3.55145e-06 * exp(3.7243 * logT - (2016.16415754881) * invT);
+  dlnkfdT = 3.7243 * invT + (2016.16415754881) * invT2;
   // reverse
   phi_r = sc[11] * sc[44];
   Kc =
@@ -81355,8 +85183,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[12] * sc[44];
-  k_f = 1.3 * exp(1.94 * logT - (578.699165675428) * invT);
-  dlnkfdT = 1.94 * invT + (578.699165675428) * invT2;
+  k_f = 1.3 * exp(1.94 * logT - (578.702463523581) * invT);
+  dlnkfdT = 1.94 * invT + (578.702463523581) * invT2;
   // reverse
   phi_r = sc[11] * sc[33];
   Kc =
@@ -81407,8 +85235,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[12] * sc[44];
-  k_f = 5.6 * exp(1.94 * logT - (7333.37647077218) * invT);
-  dlnkfdT = 1.94 * invT + (7333.37647077218) * invT2;
+  k_f = 5.6 * exp(1.94 * logT - (7333.41826167751) * invT);
+  dlnkfdT = 1.94 * invT + (7333.41826167751) * invT2;
   // reverse
   phi_r = sc[15] * sc[37];
   Kc =
@@ -81459,8 +85287,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[12] * sc[35];
-  k_f = 3.3 * exp(1.94 * logT - (-578.699165675428) * invT);
-  dlnkfdT = 1.94 * invT + (-578.699165675428) * invT2;
+  k_f = 3.3 * exp(1.94 * logT - (-578.702463523581) * invT);
+  dlnkfdT = 1.94 * invT + (-578.702463523581) * invT2;
   // reverse
   phi_r = sc[11] * sc[33];
   Kc =
@@ -81511,8 +85339,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[6] * sc[52];
-  k_f = 3000000 * exp(-(2999.67454486193) * invT);
-  dlnkfdT = (2999.67454486193) * invT2;
+  k_f = 3000000 * exp(-(2999.69163918614) * invT);
+  dlnkfdT = (2999.69163918614) * invT2;
   // reverse
   phi_r = sc[18] * sc[33];
   Kc =
@@ -81563,8 +85391,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[13] * sc[39];
-  k_f = 3.3e-06 * exp(3.84 * logT - (12026.8783127328) * invT);
-  dlnkfdT = 3.84 * invT + (12026.8783127328) * invT2;
+  k_f = 3.3e-06 * exp(3.84 * logT - (12026.9468506205) * invT);
+  dlnkfdT = 3.84 * invT + (12026.9468506205) * invT2;
   // reverse
   phi_r = sc[14] * sc[38];
   Kc =
@@ -81615,8 +85443,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[13] * sc[39];
-  k_f = 8.5e-05 * exp(3.45 * logT - (16102.933305751) * invT);
-  dlnkfdT = 3.45 * invT + (16102.933305751) * invT2;
+  k_f = 8.5e-05 * exp(3.45 * logT - (16103.0250719605) * invT);
+  dlnkfdT = 3.45 * invT + (16103.0250719605) * invT2;
   // reverse
   phi_r = sc[14] * sc[38];
   Kc =
@@ -81823,8 +85651,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[13] * sc[41];
-  k_f = 2000000000 * exp(-0.68 * logT - (719.599832100749) * invT);
-  dlnkfdT = -0.68 * invT + (719.599832100749) * invT2;
+  k_f = 2000000000 * exp(-0.68 * logT - (719.603932903235) * invT);
+  dlnkfdT = -0.68 * invT + (719.603932903235) * invT2;
   // reverse
   phi_r = sc[14] * sc[42];
   Kc =
@@ -81875,8 +85703,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[18] * sc[45];
-  k_f = 1400000 * exp(-(-359.799916050375) * invT);
-  dlnkfdT = (-359.799916050375) * invT2;
+  k_f = 1400000 * exp(-(-359.801966451618) * invT);
+  dlnkfdT = (-359.801966451618) * invT2;
   // reverse
   phi_r = sc[13] * sc[47];
   Kc =
@@ -81927,8 +85755,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[13] * sc[34];
-  k_f = 3.1698e-05 * exp(3.7653 * logT - (16010.3917609095) * invT);
-  dlnkfdT = 3.7653 * invT + (16010.3917609095) * invT2;
+  k_f = 3.1698e-05 * exp(3.7653 * logT - (16010.4829997501) * invT);
+  dlnkfdT = 3.7653 * invT + (16010.4829997501) * invT2;
   // reverse
   phi_r = sc[14] * sc[40];
   Kc =
@@ -81979,8 +85807,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[13] * sc[42];
-  k_f = 3.1698e-05 * exp(3.7653 * logT - (16010.3917609095) * invT);
-  dlnkfdT = 3.7653 * invT + (16010.3917609095) * invT2;
+  k_f = 3.1698e-05 * exp(3.7653 * logT - (16010.4829997501) * invT);
+  dlnkfdT = 3.7653 * invT + (16010.4829997501) * invT2;
   // reverse
   phi_r = sc[14] * sc[49];
   Kc =
@@ -82031,8 +85859,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[13] * sc[33];
-  k_f = 0.0016 * exp(2.77 * logT - (6909.1648214988) * invT);
-  dlnkfdT = 2.77 * invT + (6909.1648214988) * invT2;
+  k_f = 0.0016 * exp(2.77 * logT - (6909.20419493805) * invT);
+  dlnkfdT = 2.77 * invT + (6909.20419493805) * invT2;
   // reverse
   phi_r = sc[14] * sc[32];
   Kc =
@@ -82135,8 +85963,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[13] * sc[50];
-  k_f = 6.175e-06 * exp(3.83 * logT - (12127.5216458937) * invT);
-  dlnkfdT = 3.83 * invT + (12127.5216458937) * invT2;
+  k_f = 6.175e-06 * exp(3.83 * logT - (12127.5907573203) * invT);
+  dlnkfdT = 3.83 * invT + (12127.5907573203) * invT2;
   // reverse
   phi_r = sc[14] * sc[51];
   Kc =
@@ -82187,8 +86015,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[13] * sc[50];
-  k_f = 0.0001225 * exp(3.5 * logT - (16404.8633052339) * invT);
-  dlnkfdT = 3.5 * invT + (16404.8633052339) * invT2;
+  k_f = 0.0001225 * exp(3.5 * logT - (16404.9567920598) * invT);
+  dlnkfdT = 3.5 * invT + (16404.9567920598) * invT2;
   // reverse
   phi_r = sc[14] * sc[51];
   Kc =
@@ -82239,8 +86067,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[13] * sc[50];
-  k_f = 4.125e-06 * exp(3.69 * logT - (10617.8716484796) * invT);
-  dlnkfdT = 3.69 * invT + (10617.8716484796) * invT2;
+  k_f = 4.125e-06 * exp(3.69 * logT - (10617.932156824) * invT);
+  dlnkfdT = 3.69 * invT + (10617.932156824) * invT2;
   // reverse
   phi_r = sc[14] * sc[55];
   Kc =
@@ -82291,8 +86119,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[13] * sc[50];
-  k_f = 4.5e-05 * exp(3.38 * logT - (14995.8566409806) * invT);
-  dlnkfdT = 3.38 * invT + (14995.8566409806) * invT2;
+  k_f = 4.5e-05 * exp(3.38 * logT - (14995.9420982632) * invT);
+  dlnkfdT = 3.38 * invT + (14995.9420982632) * invT2;
   // reverse
   phi_r = sc[14] * sc[55];
   Kc =
@@ -82343,8 +86171,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[17] * sc[51];
-  k_f = 150000 * exp(0.76 * logT - (175.119399700042) * invT);
-  dlnkfdT = 0.76 * invT + (175.119399700042) * invT2;
+  k_f = 150000 * exp(0.76 * logT - (175.12039765757) * invT);
+  dlnkfdT = 0.76 * invT + (175.12039765757) * invT2;
   // reverse
   phi_r = sc[18] * sc[50];
   Kc =
@@ -82395,8 +86223,8 @@ aJacobian(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[17] * sc[55];
-  k_f = 150000 * exp(0.76 * logT - (175.119399700042) * invT);
-  dlnkfdT = 0.76 * invT + (175.119399700042) * invT2;
+  k_f = 150000 * exp(0.76 * logT - (175.12039765757) * invT);
+  dlnkfdT = 0.76 * invT + (175.12039765757) * invT2;
   // reverse
   phi_r = sc[18] * sc[50];
   Kc =
