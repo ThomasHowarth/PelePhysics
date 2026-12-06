@@ -2,7 +2,7 @@
 
 import copy
 from collections import Counter
-from math import exp, isclose, log
+from math import isclose, log
 
 import numpy as np
 
@@ -581,41 +581,166 @@ def enhancement_d(mechanism, species_info, reaction, syms=None):
         return " + ".join(alpha).replace("+ -", "- ")
 
 
-def evaluate_plog(rates, plog_pressure):
-    """Evaluate rate constants for a PLOG reaction."""
-    if plog_pressure <= rates[0][0]:
-        # Case 1: plog_pressure <= lower bound -> take lower bound:
-        plog_reaction = rates[0][1]
-        pef = plog_reaction.pre_exponential_factor
-        beta = plog_reaction.temperature_exponent
-        ae = plog_reaction.activation_energy
-        return pef, beta, ae
-    elif plog_pressure >= rates[-1][0]:
-        # Case 2: plog_pressure >= upper bound -> take upper bound:
-        plog_reaction = rates[-1][1]
-        pef = plog_reaction.pre_exponential_factor
-        beta = plog_reaction.temperature_exponent
-        ae = plog_reaction.activation_energy
-        return pef, beta, ae
+def is_plog(reaction):
+    """Return whether the reaction has a PLOG rate, with or without M."""
+    return reaction.reaction_type in (
+        "pressure-dependent-Arrhenius",
+        "three-body-pressure-dependent-Arrhenius",
+    )
+
+
+def plog_terms(reaction, ctuc, aeuc):
+    """Return a PLOG rate's pressures (Pa), ascending, with their terms.
+
+    Each pressure has its Arrhenius terms (A in the generated code's units,
+    beta, Ea/R in K). Cantera sums the terms given at the same pressure (they may have negative
+    A), so a pressure can have several.
+    """
+    terms = {}
+    for pressure, rate in reaction.rate.rates:
+        ae = (rate.activation_energy * cc.ureg.joule / cc.ureg.kmol).to(aeuc)
+        terms.setdefault(pressure, []).append(
+            (
+                (rate.pre_exponential_factor * ctuc).to_base_units().m,
+                rate.temperature_exponent,
+                (1.0 / cc.Rc / cc.ureg.kelvin * ae).m,
+            )
+        )
+    return sorted(terms.items())
+
+
+def write_plog_rate_function(fstream):
+    """Write plog_rate, which evaluates a PLOG rate at the runtime pressure."""
+    cw.writer(
+        fstream,
+        cw.comment(
+            "A PLOG rate at ln P: ln k interpolated linearly in ln P between the"
+            " tabulated pressures (logp), and the value at the nearer end"
+            " outside them, as Cantera's PlogRate; k at a tabulated pressure is"
+            " the sum of its Arrhenius terms off[i] to off[i + 1] - 1 (a, b,"
+            " ea = Ea/R). Also d ln k/dT at fixed P and d ln k/d ln P, for the"
+            " Jacobian."
+        ),
+    )
+    cw.writer(fstream, "template <int NP, int NT>")
+    cw.writer(
+        fstream,
+        "AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE amrex::Real plog_rate("
+        "const amrex::Real logP, const amrex::Real logT, const amrex::Real invT,"
+        " const amrex::Real (&logp)[NP], const int (&off)[NP + 1],"
+        " const amrex::Real (&a)[NT], const amrex::Real (&b)[NT],"
+        " const amrex::Real (&ea)[NT], amrex::Real& dlnkdT, amrex::Real& dlnkdlnP)",
+    )
+    cw.writer(fstream, "{")
+    cw.writer(fstream, cw.comment("k and dk/dT at the tabulated pressure i"))
+    cw.writer(
+        fstream,
+        "auto k_at = [&](const int i, amrex::Real& dkdT) {",
+    )
+    cw.writer(fstream, "amrex::Real k = 0.0;")
+    cw.writer(fstream, "dkdT = 0.0;")
+    cw.writer(fstream, "for (int t = off[i]; t < off[i + 1]; ++t) {")
+    cw.writer(fstream, "const amrex::Real kt = a[t] * exp(b[t] * logT - ea[t] * invT);")
+    cw.writer(fstream, "k += kt;")
+    cw.writer(fstream, "dkdT += kt * (b[t] + ea[t] * invT) * invT;")
+    cw.writer(fstream, "}")
+    cw.writer(fstream, "return k;")
+    cw.writer(fstream, "};")
+    cw.writer(fstream, "amrex::Real dk0dT, dk1dT;")
+    cw.writer(fstream, "if (NP == 1 || logP <= logp[0]) {")
+    cw.writer(fstream, "const amrex::Real k = k_at(0, dk0dT);")
+    cw.writer(fstream, "dlnkdT = dk0dT / k;")
+    cw.writer(fstream, "dlnkdlnP = 0.0;")
+    cw.writer(fstream, "return k;")
+    cw.writer(fstream, "}")
+    cw.writer(fstream, "if (logP >= logp[NP - 1]) {")
+    cw.writer(fstream, "const amrex::Real k = k_at(NP - 1, dk0dT);")
+    cw.writer(fstream, "dlnkdT = dk0dT / k;")
+    cw.writer(fstream, "dlnkdlnP = 0.0;")
+    cw.writer(fstream, "return k;")
+    cw.writer(fstream, "}")
+    cw.writer(fstream, "int i = 0;")
+    cw.writer(fstream, "while (logP >= logp[i + 1]) {")
+    cw.writer(fstream, "++i;")
+    cw.writer(fstream, "}")
+    cw.writer(fstream, "const amrex::Real k0 = k_at(i, dk0dT);")
+    cw.writer(fstream, "const amrex::Real k1 = k_at(i + 1, dk1dT);")
+    cw.writer(fstream, "const amrex::Real lnk0 = log(k0);")
+    cw.writer(fstream, "const amrex::Real lnk1 = log(k1);")
+    cw.writer(fstream, "dlnkdlnP = (lnk1 - lnk0) / (logp[i + 1] - logp[i]);")
+    cw.writer(
+        fstream, "const amrex::Real f = (logP - logp[i]) / (logp[i + 1] - logp[i]);"
+    )
+    cw.writer(fstream, "dlnkdT = (1.0 - f) * dk0dT / k0 + f * dk1dT / k1;")
+    cw.writer(fstream, "return exp(lnk0 + f * (lnk1 - lnk0));")
+    cw.writer(fstream, "}")
+    cw.writer(fstream)
+
+
+def write_log_pressure(fstream, plog_pressure=None):
+    """Write logP, the ln of the pressure (Pa) for the PLOG rates.
+
+    The given pressure, or else the ideal-gas pressure of the concentrations
+    (mixture, in mol/m^3) and T, so that the rates need nothing from the
+    caller: bounded below, so that concentrations of zero (or slightly
+    negative, during a solve) give the lowest tabulated pressure rather than
+    a NaN.
+    """
+    if plog_pressure is not None:
+        cw.writer(
+            fstream,
+            cw.comment(f"ln of the pressure for the PLOG rates: {plog_pressure:g} Pa"),
+        )
+        cw.writer(fstream, f"const amrex::Real logP = {log(plog_pressure):.15g};")
+        return
+    r_si = cc.R.to(cc.ureg.joule / (cc.ureg.mole / cc.ureg.kelvin)).m
+    cw.writer(
+        fstream,
+        cw.comment("ln of the (ideal-gas) pressure in Pa, for the PLOG rates"),
+    )
+    cw.writer(
+        fstream,
+        f"const amrex::Real logP = log(amrex::max(mixture * {r_si:.15g} * T,"
+        " amrex::Real(1e-30)));",
+    )
+
+
+def write_plog_rate(fstream, reaction, ctuc, aeuc, k_f="k_f", derivatives=None):
+    """Write k_f = plog_rate(...) for a PLOG reaction at the runtime pressure.
+
+    derivatives: the names to store d ln k/dT and d ln k/d ln P in (declared
+    by the caller), or None to drop them.
+    """
+    terms = plog_terms(reaction, ctuc, aeuc)
+    flat = [t for _, ts in terms for t in ts]
+    offsets = [0]
+    for _, ts in terms:
+        offsets.append(offsets[-1] + len(ts))
+
+    def join(values):
+        return ", ".join(f"{v:.15g}" for v in values)
+
+    cw.writer(fstream, "{")
+    cw.writer(
+        fstream,
+        f"const amrex::Real logp[{len(terms)}] = {{{join(log(p) for p, _ in terms)}}};",
+    )
+    cw.writer(
+        fstream,
+        f"const int off[{len(offsets)}] = {{{', '.join(str(o) for o in offsets)}}};",
+    )
+    for name, column in (("a", 0), ("b", 1), ("ea", 2)):
+        cw.writer(
+            fstream,
+            f"const amrex::Real {name}[{len(flat)}] = {{{join(t[column] for t in flat)}}};",
+        )
+    if derivatives is None:
+        cw.writer(fstream, "amrex::Real dlnkdT_plog, dlnkdlnP_plog;")
+        dlnkdt, dlnkdlnp = "dlnkdT_plog", "dlnkdlnP_plog"
     else:
-        # Case 3: lower bound < plog_pressure < upper bound -> logarithmic interpolation:
-        for plog_p_i in range(len(rates) - 1):
-            if rates[plog_p_i][0] <= plog_pressure < rates[plog_p_i + 1][0]:
-                rate_low = rates[plog_p_i][1]
-                rate_high = rates[plog_p_i + 1][1]
-                interp_fac = (log(plog_pressure) - log(rates[plog_p_i][0])) / (
-                    log(rates[plog_p_i + 1][0]) - log(rates[plog_p_i][0])
-                )
-                pef = exp(
-                    log(rate_low.pre_exponential_factor) * (1 - interp_fac)
-                    + log(rate_high.pre_exponential_factor) * interp_fac
-                )
-                beta = (
-                    rate_low.temperature_exponent * (1 - interp_fac)
-                    + rate_high.temperature_exponent * interp_fac
-                )
-                ae = (
-                    rate_low.activation_energy * (1 - interp_fac)
-                    + rate_high.activation_energy * interp_fac
-                )
-                return pef, beta, ae
+        dlnkdt, dlnkdlnp = derivatives
+    cw.writer(
+        fstream,
+        f"{k_f} = plog_rate(logP, logT, invT, logp, off, a, b, ea, {dlnkdt}, {dlnkdlnp});",
+    )
+    cw.writer(fstream, "}")

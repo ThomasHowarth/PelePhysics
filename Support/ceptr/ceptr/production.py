@@ -37,6 +37,10 @@ def production_rate(
     # nsimple = isimple[1] - isimple[0]
     # nspecial = ispecial[1] - ispecial[0]
 
+    if reaction_info.has_plog_reactions:
+        cw.writer(fstream)
+        cu.write_plog_rate_function(fstream)
+
     # qdot
     cw.writer(fstream)
     cw.writer(
@@ -136,6 +140,9 @@ def production_rate(
             cw.writer(fstream, "mixture += sc_qss[i];")
             cw.writer(fstream, "}")
             cw.writer(fstream)
+        if reaction_info.has_plog_reactions:
+            cu.write_log_pressure(fstream, reaction_info.plog_pressure)
+            cw.writer(fstream)
 
         # Kc stuff
         cw.writer(fstream, cw.comment("compute the Gibbs free energy"))
@@ -223,21 +230,13 @@ def production_rate(
             elif not third_body and not falloff and plog:
                 # Case 4 PLOG
                 ctuc = cu.prefactor_units(cc.ureg("kmol/m**3"), 1 - dim)
-                plog_pef, plog_beta, plog_ae = cu.evaluate_plog(
-                    reaction.rate.rates, mechanism.P
-                )
-                pef = (plog_pef * ctuc).to_base_units()
-                beta = plog_beta
-                ae = (plog_ae * cc.ureg.joule / cc.ureg.kmol).to(aeuc)
+                # written by write_plog_rate
+                pef, beta, ae = None, 0.0, 0.0 * aeuc
             elif third_body and not falloff and plog:
                 # Case 5 third body PLOG
                 ctuc = cu.prefactor_units(cc.ureg("kmol/m**3"), -dim)
-                plog_pef, plog_beta, plog_ae = cu.evaluate_plog(
-                    reaction.rate.rates, mechanism.P
-                )
-                pef = (plog_pef * ctuc).to_base_units()
-                beta = plog_beta
-                ae = (plog_ae * cc.ureg.joule / cc.ureg.kmol).to(aeuc)
+                # written by write_plog_rate
+                pef, beta, ae = None, 0.0, 0.0 * aeuc
             else:
                 # Case 1 PD, TB
                 ctuc = cu.prefactor_units(cc.ureg("kmol/m**3"), 1 - dim)
@@ -278,26 +277,29 @@ def production_rate(
                 fstream,
                 cw.comment(f"reaction {orig_idx}:  {reaction.equation}"),
             )
-            cw.writer(fstream, f"k_f = {pef.m:.15g}")
-            if (beta == 0) and (ae == 0):
-                cw.writer(fstream, "           ;")
+            if plog:
+                cu.write_plog_rate(fstream, reaction, ctuc, aeuc)
             else:
-                if ae == 0:
-                    cw.writer(fstream, f"           * exp(({beta:.15g}) * logT);")
-                elif beta == 0:
-                    cw.writer(
-                        fstream,
-                        "           *"
-                        f" exp(-({(1.0 / cc.Rc / cc.ureg.kelvin * ae).m:.15g})"
-                        " * invT);",
-                    )
+                cw.writer(fstream, f"k_f = {pef.m:.15g}")
+                if (beta == 0) and (ae == 0):
+                    cw.writer(fstream, "           ;")
                 else:
-                    cw.writer(
-                        fstream,
-                        f"           * exp(({beta:.15g}) * logT -"
-                        f" ({(1.0 / cc.Rc / cc.ureg.kelvin * ae).m:.15g})"
-                        " * invT);",
-                    )
+                    if ae == 0:
+                        cw.writer(fstream, f"           * exp(({beta:.15g}) * logT);")
+                    elif beta == 0:
+                        cw.writer(
+                            fstream,
+                            "           *"
+                            f" exp(-({(1.0 / cc.Rc / cc.ureg.kelvin * ae).m:.15g})"
+                            " * invT);",
+                        )
+                    else:
+                        cw.writer(
+                            fstream,
+                            f"           * exp(({beta:.15g}) * logT -"
+                            f" ({(1.0 / cc.Rc / cc.ureg.kelvin * ae).m:.15g})"
+                            " * invT);",
+                        )
 
             alpha = None
             if not third_body and not falloff:
@@ -514,6 +516,9 @@ def production_rate(
         cw.writer(fstream, "mixture += sc[i];")
         cw.writer(fstream, "}")
         cw.writer(fstream)
+        if reaction_info.has_plog_reactions:
+            cu.write_log_pressure(fstream, reaction_info.plog_pressure)
+            cw.writer(fstream)
 
         # Kc stuff
         cw.writer(fstream, cw.comment("compute the Gibbs free energy"))
@@ -618,21 +623,13 @@ def production_rate(
             elif not third_body and not falloff and plog:
                 # Case 4 PLOG
                 ctuc = cu.prefactor_units(cc.ureg("kmol/m**3"), 1 - dim)
-                plog_pef, plog_beta, plog_ae = cu.evaluate_plog(
-                    reaction.rate.rates, mechanism.P
-                )
-                pef = (plog_pef * ctuc).to_base_units()
-                beta = plog_beta
-                ae = (plog_ae * cc.ureg.joule / cc.ureg.kmol).to(aeuc)
+                # written by write_plog_rate
+                pef, beta, ae = None, 0.0, 0.0 * aeuc
             elif third_body and not falloff and plog:
                 # Case 5 third body PLOG
                 ctuc = cu.prefactor_units(cc.ureg("kmol/m**3"), -dim)
-                plog_pef, plog_beta, plog_ae = cu.evaluate_plog(
-                    reaction.rate.rates, mechanism.P
-                )
-                pef = (plog_pef * ctuc).to_base_units()
-                beta = plog_beta
-                ae = (plog_ae * cc.ureg.joule / cc.ureg.kmol).to(aeuc)
+                # written by write_plog_rate
+                pef, beta, ae = None, 0.0, 0.0 * aeuc
             else:
                 # Case 1 PD, TB, !PLOG
                 ctuc = cu.prefactor_units(cc.ureg("kmol/m**3"), 1 - dim)
@@ -677,34 +674,40 @@ def production_rate(
                 fstream,
                 cw.comment(f"reaction {orig_idx}:  {reaction.equation}"),
             )
-            cw.writer(fstream, f"const amrex::Real k_f = {pef.m:.15g}")
-
-            k_f_smp = pef.m
-
-            if (beta == 0) and (ae == 0):
-                cw.writer(fstream, "           ;")
+            if plog:
+                cw.writer(fstream, "amrex::Real k_f;")
+                cu.write_plog_rate(fstream, reaction, ctuc, aeuc)
+                # QSS mechanisms, whose symbolic Jacobian would need it, stop in the converter
+                k_f_smp = sme.Symbol(f"k_f_plog_{orig_idx}")
             else:
-                if ae == 0:
-                    cw.writer(fstream, f"           * exp(({beta:.15g}) * logT);")
-                    k_f_smp *= sme.exp(beta * syms.logT_smp)
-                elif beta == 0:
-                    cw.writer(
-                        fstream,
-                        "           *"
-                        f" exp(-({(1.0 / cc.Rc / cc.ureg.kelvin * ae).m:.15g})"
-                        " * invT);",
-                    )
-                    coeff = ((1.0 / cc.Rc / cc.ureg.kelvin) * ae).magnitude
-                    k_f_smp *= sme.exp(-coeff * syms.invT_smp)
+                cw.writer(fstream, f"const amrex::Real k_f = {pef.m:.15g}")
+
+                k_f_smp = pef.m
+
+                if (beta == 0) and (ae == 0):
+                    cw.writer(fstream, "           ;")
                 else:
-                    cw.writer(
-                        fstream,
-                        f"           * exp(({beta:.15g}) * logT -"
-                        f" ({(1.0 / cc.Rc / cc.ureg.kelvin * ae).m:.15g})"
-                        " * invT);",
-                    )
-                    coeff = (1.0 / cc.Rc / cc.ureg.kelvin) * ae
-                    k_f_smp *= sme.exp(beta * syms.logT_smp - coeff * syms.invT_smp)
+                    if ae == 0:
+                        cw.writer(fstream, f"           * exp(({beta:.15g}) * logT);")
+                        k_f_smp *= sme.exp(beta * syms.logT_smp)
+                    elif beta == 0:
+                        cw.writer(
+                            fstream,
+                            "           *"
+                            f" exp(-({(1.0 / cc.Rc / cc.ureg.kelvin * ae).m:.15g})"
+                            " * invT);",
+                        )
+                        coeff = ((1.0 / cc.Rc / cc.ureg.kelvin) * ae).magnitude
+                        k_f_smp *= sme.exp(-coeff * syms.invT_smp)
+                    else:
+                        cw.writer(
+                            fstream,
+                            f"           * exp(({beta:.15g}) * logT -"
+                            f" ({(1.0 / cc.Rc / cc.ureg.kelvin * ae).m:.15g})"
+                            " * invT);",
+                        )
+                        coeff = (1.0 / cc.Rc / cc.ureg.kelvin) * ae
+                        k_f_smp *= sme.exp(beta * syms.logT_smp - coeff * syms.invT_smp)
 
             alpha = None
             if not third_body and not falloff:

@@ -123,6 +123,10 @@ def ajac(
             cw.writer(fstream, "}")
 
             cw.writer(fstream)
+            if reaction_info.has_plog_reactions:
+                cu.write_log_pressure(fstream, reaction_info.plog_pressure)
+                cw.writer(fstream, "amrex::Real dlnkfdlnP;")
+                cw.writer(fstream)
 
             cw.writer(fstream, cw.comment("compute the Gibbs free energy"))
             cw.writer(fstream, f"amrex::Real g_RT[{n_species}];")
@@ -603,21 +607,13 @@ def ajac_reaction_d(
             cw.comment("a non-third-body and non-pressure-fall-off reaction (PLOG)"),
         )
         ctuc = cu.prefactor_units(cc.ureg("kmol/m**3"), 1 - dim)
-        plog_pef, plog_beta, plog_ae = cu.evaluate_plog(
-            reaction.rate.rates, mechanism.P
-        )
-        pef = (plog_pef * ctuc).to_base_units()
-        beta = plog_beta
-        ae = (plog_ae * cc.ureg.joule / cc.ureg.kmol).to(aeuc)
+        # written by write_plog_rate
+        pef, beta, ae = None, 0.0, 0.0 * aeuc
     elif third_body and not falloff and plog:
         # Case 5 third body PLOG
         ctuc = cu.prefactor_units(cc.ureg("kmol/m**3"), -dim)
-        plog_pef, plog_beta, plog_ae = cu.evaluate_plog(
-            reaction.rate.rates, mechanism.P
-        )
-        pef = (plog_pef * ctuc).to_base_units()
-        beta = plog_beta
-        ae = (plog_ae * cc.ureg.joule / cc.ureg.kmol).to(aeuc)
+        # written by write_plog_rate
+        pef, beta, ae = None, 0.0, 0.0 * aeuc
     else:
         # Case 1 PD, TB
         cw.writer(
@@ -797,58 +793,75 @@ def ajac_reaction_d(
         fstream,
         f"phi_f = {qss_ps};",
     )
-    cw.writer(fstream, f"k_f = {pef.m:.15g}")
-    if (ae.m == 0) and (beta == 0):
-        cw.writer(fstream, "           ;")
-    elif ae.m == 0:
-        cw.writer(
-            fstream,
-            f"            * exp({beta:.15g} * logT);",
+    if plog:
+        cu.write_plog_rate(
+            fstream, reaction, ctuc, aeuc, derivatives=("dlnkfdT", "dlnkfdlnP")
         )
-    elif beta == 0:
-        cw.writer(
-            fstream,
-            "            * exp(-"
-            f" ({(1.0 / cc.Rc / cc.ureg.kelvin * ae).m:.15g}) * invT);",
-        )
-    else:
-        cw.writer(
-            fstream,
-            f"            * exp({beta:.15g} * logT -"
-            f" ({(1.0 / cc.Rc / cc.ureg.kelvin * ae).m:.15g}) * invT);",
-        )
-    if remove_forward:
-        cw.writer(fstream, cw.comment("Remove forward reaction"))
-        cw.writer(
-            fstream,
-            cw.comment(
-                f"dlnkfdT = {beta:.15g} * invT +"
-                f" ({(1.0 / cc.Rc / cc.ureg.kelvin * ae).m:.15g}) * invT2;"
-            ),
-        )
-        cw.writer(fstream, "dlnkfdT = 0.0;")
-    else:
-        if (beta == 0) and (ae.m == 0):
+        if remove_forward:
+            cw.writer(fstream, cw.comment("Remove forward reaction"))
+            cw.writer(fstream, "dlnkfdT = 0.0;")
+        elif reaction_info.plog_pressure is None:
+            # At fixed concentrations, the (ideal-gas) pressure is
+            # proportional to T. Its dependence on the concentrations
+            # (d ln P/d C_j = 1/mixture) is not in the Jacobian yet.
             cw.writer(
                 fstream,
-                "dlnkfdT = 0.0;",
+                cw.comment("the pressure is proportional to T at fixed concentrations"),
             )
+            cw.writer(fstream, "dlnkfdT += dlnkfdlnP * invT;")
+    else:
+        cw.writer(fstream, f"k_f = {pef.m:.15g}")
+        if (ae.m == 0) and (beta == 0):
+            cw.writer(fstream, "           ;")
         elif ae.m == 0:
             cw.writer(
                 fstream,
-                f"dlnkfdT = {beta:.15g} * invT;",
+                f"            * exp({beta:.15g} * logT);",
             )
         elif beta == 0:
             cw.writer(
                 fstream,
-                f"dlnkfdT = ({(1.0 / cc.Rc / cc.ureg.kelvin * ae).m:.15g}) * invT2;",
+                "            * exp(-"
+                f" ({(1.0 / cc.Rc / cc.ureg.kelvin * ae).m:.15g}) * invT);",
             )
         else:
             cw.writer(
                 fstream,
-                f"dlnkfdT = {beta:.15g} * invT +"
-                f" ({(1.0 / cc.Rc / cc.ureg.kelvin * ae).m:.15g}) * invT2;",
+                f"            * exp({beta:.15g} * logT -"
+                f" ({(1.0 / cc.Rc / cc.ureg.kelvin * ae).m:.15g}) * invT);",
             )
+        if remove_forward:
+            cw.writer(fstream, cw.comment("Remove forward reaction"))
+            cw.writer(
+                fstream,
+                cw.comment(
+                    f"dlnkfdT = {beta:.15g} * invT +"
+                    f" ({(1.0 / cc.Rc / cc.ureg.kelvin * ae).m:.15g}) * invT2;"
+                ),
+            )
+            cw.writer(fstream, "dlnkfdT = 0.0;")
+        else:
+            if (beta == 0) and (ae.m == 0):
+                cw.writer(
+                    fstream,
+                    "dlnkfdT = 0.0;",
+                )
+            elif ae.m == 0:
+                cw.writer(
+                    fstream,
+                    f"dlnkfdT = {beta:.15g} * invT;",
+                )
+            elif beta == 0:
+                cw.writer(
+                    fstream,
+                    f"dlnkfdT = ({(1.0 / cc.Rc / cc.ureg.kelvin * ae).m:.15g}) * invT2;",
+                )
+            else:
+                cw.writer(
+                    fstream,
+                    f"dlnkfdT = {beta:.15g} * invT +"
+                    f" ({(1.0 / cc.Rc / cc.ureg.kelvin * ae).m:.15g}) * invT2;",
+                )
 
     if falloff:
         cw.writer(fstream, cw.comment("pressure-fall-off"))

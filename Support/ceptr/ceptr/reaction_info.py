@@ -36,6 +36,9 @@ class ReactionInfo:
             self.rs_unsorted += interface.reactions()
 
         self.has_plog_reactions = has_plog_reactions(self.rs_unsorted)
+        # The pressure (Pa) at which the converter evaluates the PLOG rates,
+        # or None to evaluate them at the runtime pressure
+        self.plog_pressure = None
 
         self.has_reactions = len(self.rs_unsorted) > 0
 

@@ -71,27 +71,29 @@ class Converter:
         # 6/7        /8
         self.reaction_info = cri.sort_reactions(self.mechanism, self.interface)
 
-        # Set up folder structure for PLOG reactions
-        if self.reaction_info.has_plog_reactions:
-            print(
-                "\nWARNING: Your mechanism contains at least one PLOG reaction.\n"
-                "WARNING: The compiled mechanism will only be valid for the given "
-                "constant pressure. It is not applicable for compressible solvers.\n\n"
+        # The QSS code (production_rate_light, the QSS reactions and the
+        # symbolic Jacobian) has no PLOG rates
+        if (
+            self.reaction_info.has_plog_reactions
+            and self.species_info.n_qssa_species > 0
+        ):
+            raise NotImplementedError(
+                "CEPTR does not support PLOG reactions in QSS mechanisms"
             )
-            # The pressure for the PLOG evaluation, from the command line
-            if plog_pressure is None:
-                raise ValueError(
-                    "The mechanism has PLOG reactions: give the pressure with"
-                    " -p/--plog_pressure, or with --plog= in a list file."
-                )
+
+        # PLOG reactions: at the runtime pressure, or, given a pressure, at that
+        # pressure only, in a folder of their own (e.g. 1_000atm)
+        if self.reaction_info.has_plog_reactions and plog_pressure is not None:
             print(
-                f"plog_pressure set to {plog_pressure} Pa /"
-                f" {plog_pressure / 1e5} bar /."
+                "\nWARNING: the PLOG reactions are evaluated at"
+                f" {plog_pressure} Pa ({plog_pressure / 1e5} bar) only: the"
+                " compiled mechanism is valid at that pressure only, and not"
+                " for compressible solvers.\n"
             )
-            mechanism.TP = mechanism.T, plog_pressure
             # To catch confusion about Pascal and bar/atm :
-            if mechanism.P < 1e3:
+            if plog_pressure < 1e3:
                 raise ValueError("Provided plog_pressure too low.")
+            self.reaction_info.plog_pressure = plog_pressure
 
             # Now, create the pressure-specific folder
             plog_folder = f"{plog_pressure / cc.Patm_pa:0.3f}atm".replace(".", "_")

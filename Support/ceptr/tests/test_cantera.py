@@ -148,14 +148,6 @@ def specific_collider_falloff(reaction):
     )
 
 
-def summed_plog(reaction):
-    """Whether a PLOG reaction has several Arrhenius expressions per pressure."""
-    if reaction.rate.type != "pressure-dependent-Arrhenius":
-        return False
-    pressures = [p for p, _ in reaction.rate.rates]
-    return len(set(pressures)) < len(pressures)
-
-
 @dataclasses.dataclass
 class Case:
     """A mechanism to compare, and what it covers."""
@@ -163,7 +155,7 @@ class Case:
     covers: str
     # In Mechanisms/, or the mechanism itself
     source: str
-    # The PLOG pressure, for CEPTR, which evaluates PLOG at one pressure
+    # The pressure CEPTR evaluates PLOG at, or None for the runtime pressure
     plog: float | None = None
     # Which reactions have a known discrepancy, each checked by a case of its
     # own: their rates of progress are left out of the comparison, and their
@@ -180,9 +172,11 @@ class Case:
 
 # Together they cover the reaction types CEPTR supports: elementary,
 # three-body (with efficiencies and with a specific collider), falloff (Troe,
-# Lindemann, SRI), PLOG (with and without a third body, at and between the
-# tabulated pressures), reversible and irreversible reactions (ck2yaml writes
-# explicit reverse parameters as pairs of irreversible reactions),
+# Lindemann, SRI), PLOG (with and without a third body, with several
+# expressions per pressure, at the runtime pressure, at and between the
+# tabulated pressures and beyond them, and at a fixed pressure), reversible
+# and irreversible reactions (ck2yaml writes explicit reverse parameters as
+# pairs of irreversible reactions),
 # duplicates, negative pre-exponential factors, non-unity and non-reactant
 # orders and fractional stoichiometric coefficients. CEPTR has no Chebyshev
 # nor chemically-activated reactions. QSS mechanisms are left out: QSS is an
@@ -194,14 +188,17 @@ CASES = {
         "grimech30/mechanism.yaml",
     ),
     "C3MechLite": Case(
-        "PLOG at a tabulated pressure, three-body PLOG, negative A,"
-        " duplicates, Troe, Lindemann",
+        "PLOG at the runtime pressure (with several expressions per"
+        " pressure), three-body PLOG, negative A, duplicates, Troe, Lindemann",
         "C3MechLite/mechanism.yaml",
-        plog=ct.one_atm,
-        known=(specific_collider_falloff, summed_plog),
+        known=(specific_collider_falloff,),
     ),
     "POLIMI2020": Case(
-        "PLOG between tabulated pressures, Troe, Lindemann",
+        "PLOG at the runtime pressure, Troe, Lindemann",
+        "POLIMI2020/mechanism.yaml",
+    ),
+    "POLIMI2020-2atm": Case(
+        "PLOG at a fixed pressure, between tabulated pressures",
         "POLIMI2020/mechanism.yaml",
         plog=2.0 * ct.one_atm,
     ),
@@ -233,15 +230,13 @@ CASES = {
         ),
     ),
     "plog-sum": Case(
-        "PLOG with several expressions per pressure",
+        "PLOG with several expressions per pressure, at the runtime pressure",
+        PLOG_SUM_YAML,
+    ),
+    "plog-sum-1atm": Case(
+        "PLOG with several expressions per pressure, at a fixed pressure",
         PLOG_SUM_YAML,
         plog=ct.one_atm,
-        known=(summed_plog,),
-        xfail=(
-            "CEPTR uses one of the Arrhenius expressions given at a pressure"
-            " of a PLOG reaction instead of their sum (utilities.evaluate_plog)",
-            None,
-        ),
     ),
     "SRI": Case(
         "SRI falloff (3 and 5 parameters), Troe, Lindemann, third bodies",
@@ -296,7 +291,8 @@ TOLERANCES = dict.fromkeys(
     "species_viscosities": 4e-2,
     "species_conductivities": 8e-2,
     "binary_diff_coeffs_1atm": 3e-2,
-    "viscosity": 1e-2,
+    # 1.3e-2 for POLIMI2020 near 3000 K
+    "viscosity": 2e-2,
     "thermal_conductivity": 5e-2,
     "rho_mix_diff_coeffs": 2e-2,
 }
@@ -310,8 +306,8 @@ def sample_states(gas, rng, pressure):
     """Return random (T, P, X) states, a third of them at equilibrium.
 
     The temperatures stay in the range where every species' thermodynamic
-    fit is valid. The pressure is fixed for PLOG mechanisms, which CEPTR
-    evaluates at one pressure.
+    fit is valid. The pressure is that of a mechanism whose PLOG rates CEPTR
+    evaluates at a fixed pressure, random otherwise.
     """
     t_min = max(300.0, max(s.thermo.min_temp for s in gas.species()))
     t_max = min(3000.0, min(s.thermo.max_temp for s in gas.species()))

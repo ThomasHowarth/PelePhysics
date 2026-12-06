@@ -96,12 +96,15 @@ There are three ways to use CEPTR to generate C++ mechanism files for a given ch
 
    .. note:: CEPTR interpretations of heterogeneous mechanisms is currently a work in progress.
 
-   .. note:: CEPTR offers only partial support for mechanisms with pressure-dependent Arrhenius (PLOG) reactions.
-             These reactions are fixed to a constant pressure, specified with the ``--plog_pressure`` argument,
-             in the CEPTR-generated source code. Mechanisms with PLOG reactions generated in this way are limited
-             in validity to that specific pressure and would not be suitable for compressible flows with significant
-             pressure variation. For that reason, source code for these mechanisms is saved in pressure-specific directories, for
-             example ``${PELE_PHYSICS_HOME}/Mechanisms/POLIMI2020/1_000atm/``.
+   .. note:: CEPTR evaluates pressure-dependent Arrhenius (PLOG) reactions at the runtime pressure: the generated code
+             interpolates ln k linearly in ln P between the tabulated pressures (the values at the nearer end outside
+             them), as Cantera does, summing the Arrhenius expressions given at the same pressure. The pressure is the
+             ideal-gas pressure of the concentrations and temperature the rates are evaluated at, so the codes pass
+             nothing more. With ``--plog_pressure``, the reactions are evaluated at that pressure only instead, and the
+             source code is saved in a pressure-specific directory, for example
+             ``${PELE_PHYSICS_HOME}/Mechanisms/POLIMI2020/1_000atm/``. QSS mechanisms with PLOG reactions are not
+             supported, and the analytic Jacobian does not yet include the dependence of the PLOG rates on the
+             concentrations through the pressure.
 
 
 2. Using a helper script in the directory containing the ``mechanism.yaml`` file::
@@ -159,9 +162,9 @@ For non-reduced chemistries, CEPTR can take a file with a list of ``mechanism.ya
   $ cd ${PELE_PHYSICS_HOME}/Support/ceptr
   $ uv run convert -l ${PELE_PHYSICS_HOME}/Mechanisms/list_mech
 
-The list files take one mechanism per line; blank lines and lines starting with ``#`` are skipped. A mechanism with PLOG
-reactions needs its pressure in Pa, given on its line as ``mechanism.yaml --plog=101325.0``; for the lines without it,
-``--plog_pressure`` gives the pressure for the whole list.
+The list files take one mechanism per line; blank lines and lines starting with ``#`` are skipped. The PLOG reactions of
+a mechanism are evaluated at a fixed pressure (Pa) given on its line as ``mechanism.yaml --plog=101325.0``, or for the
+lines without it by ``--plog_pressure``, and at the runtime pressure otherwise.
 
 For reduced chemistries, CEPTR can take a file with a list of ``qssa.yaml`` and ``qssa_input.toml`` to convert::
 
