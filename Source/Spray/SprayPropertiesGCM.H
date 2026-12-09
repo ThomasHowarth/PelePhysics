@@ -58,8 +58,8 @@ struct GCMLiqProps : public BaseLiqProps
   amrex::Real lambda_i(const amrex::Real T, const int spf) const
   {
     // Uses Latini et al. method (Poling equation 10-9.1)
-    const amrex::Real alpha = 1.2;
-    const amrex::Real gamma = 0.167;
+    constexpr amrex::Real alpha = 1.2;
+    constexpr amrex::Real gamma = 0.167;
 
     // Default values for saturated hydrocarbons
     amrex::Real Astar = 0.00350;

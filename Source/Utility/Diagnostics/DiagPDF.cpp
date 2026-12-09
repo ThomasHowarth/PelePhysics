@@ -81,8 +81,8 @@ DiagPDF::writePDFToFile(
     return;
   }
   std::ofstream pdfFile(outputName(a_nstep, a_time) + ".dat", std::ios::out);
-  const int prec = 8;
-  const int width = 16;
+  constexpr int prec = 8;
+  constexpr int width = 16;
   const int width0 =
     amrex::max<int>(width, static_cast<int>(m_fieldName.length()) + 1);
   const int width1 =

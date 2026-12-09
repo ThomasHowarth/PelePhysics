@@ -1,7 +1,17 @@
 #include "AMReX_Reduce.H"
 #include "ReactorRK64.H"
 
+#include <algorithm>
+#include <limits>
+
 namespace pele::physics::reactions {
+
+namespace {
+// The error estimate's floor: 1e-50, or float's smallest normal value
+// (1e-50 is 0 in float, and the step change divides by it)
+constexpr auto tinyval = static_cast<amrex::Real>(std::max(
+  1e-50, static_cast<double>(std::numeric_limits<amrex::Real>::min())));
+} // namespace
 
 int
 ReactorRK64::init(int reactor_type, int /*ncells*/)
@@ -38,7 +48,6 @@ ReactorRK64::react(
 
   amrex::Real time_init = time;
   amrex::Real time_out = time + dt_react;
-  const amrex::Real tinyval = 1e-50;
 
   // Copy to device
   amrex::Gpu::DeviceVector<amrex::Real> rY(ncells * (NUM_SPECIES + 1), 0);
@@ -65,7 +74,7 @@ ReactorRK64::react(
   const int captured_nsubsteps_max = rk64_nsubsteps_max;
   const amrex::Real captured_abstol = absTol;
   const auto* leosparm = m_d_eosparm;
-  RK64Params rkp;
+  constexpr RK64Params rkp;
 
   amrex::Gpu::DeviceVector<int> v_nsteps(ncells, 0);
   int* d_nsteps = v_nsteps.data();
@@ -185,7 +194,6 @@ ReactorRK64::react(
 
   amrex::Real time_init = time;
   amrex::Real time_out = time + dt_react;
-  const amrex::Real tinyval = 1e-50;
 
   // capture reactor type
   const int captured_reactor_type = m_reactor_type;
@@ -194,7 +202,7 @@ ReactorRK64::react(
   const int captured_nsubsteps_max = rk64_nsubsteps_max;
   const amrex::Real captured_abstol = absTol;
   const auto* leosparm = m_d_eosparm;
-  RK64Params rkp;
+  constexpr RK64Params rkp;
 
   int ncells = static_cast<int>(box.numPts());
   const auto len = amrex::length(box);

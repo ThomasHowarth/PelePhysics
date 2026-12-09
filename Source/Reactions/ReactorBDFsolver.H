@@ -1,12 +1,9 @@
 #include "AMReX_Reduce.H"
 #include <ReactorBDF.H>
-#define NEQNS (NUM_SPECIES + 1)
-#define NEQNS2 NEQNS* NEQNS
-#define KSPSIZE NEQNS
-#define NOPC 0
-#define GJPC 1
-#define SGSPC 2
-#define NEARZERO 1e-15
+
+// The system's size (species and energy) and the largest Krylov space
+inline constexpr int NEQNS = NUM_SPECIES + 1;
+inline constexpr int KSPSIZE = NEQNS;
 
 //==============================================================
 AMREX_GPU_DEVICE AMREX_FORCE_INLINE void
@@ -81,14 +78,14 @@ precond(
   amrex::Real MinvX[NEQNS],
   amrex::Real A[NEQNS][NEQNS],
   const amrex::Real X[NEQNS],
-  int type)
+  BDFPrecond type)
 {
-  if (type == GJPC) {
+  if (type == BDFPrecond::GaussJacobi) {
     GJprecond(MinvX, A, X);
-  } else if (type == SGSPC) {
+  } else if (type == BDFPrecond::SGS) {
     SGSprecond(MinvX, A, X);
   } else {
-    // NOPC: ReactorBDF::init refuses other types
+    // BDFPrecond::None: ReactorBDF::init refuses other values
     noprecond(MinvX, A, X);
   }
 }
@@ -259,7 +256,7 @@ arnoldi(
   amrex::Real mat[NEQNS][NEQNS],
   amrex::Real kspvectors[KSPSIZE + 1][NEQNS],
   amrex::Real Hessmat[KSPSIZE + 1][KSPSIZE],
-  int precond_type,
+  BDFPrecond precond_type,
   amrex::Real tol,
   bool& nanflag)
 {
@@ -385,7 +382,7 @@ performgmres(
   amrex::Real b[NEQNS],
   amrex::Real x0[NEQNS], // initial soln for GMRES
   amrex::Real x[NEQNS],  // current solution for GMRES
-  int precond_type,
+  BDFPrecond precond_type,
   int restart_it,
   int kspiters,
   amrex::Real tol,

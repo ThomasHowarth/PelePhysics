@@ -1,16 +1,42 @@
 #ifndef REACTORBDF_H
 #define REACTORBDF_H
 
-#define BDF1SCHEME 0
-#define TRPZSCHEME 1
-#define BDF2SCHEME 2
-#define BDF3SCHEME 3
-
-#define NBDFSCHEMES 4
-#define NBDFSTENCIL 4
-
 #include "ReactorBase.H"
-// stages and coefficients for rk64
+
+// BDF time-stepping schemes. The values are ode.bdf_scheme's and the rows
+// of BDFParams' tables.
+enum class BDFScheme : int { BDF1 = 0, TRPZ = 1, BDF2 = 2, BDF3 = 3 };
+
+inline constexpr int NBDFSCHEMES = static_cast<int>(BDFScheme::BDF3) + 1;
+inline constexpr int NBDFSTENCIL = 4;
+
+// GMRES preconditioners. The values are ode.bdf_gmres_precond's.
+enum class BDFPrecond : int { None = 0, GaussJacobi = 1, SGS = 2 };
+
+// A scheme's row in BDFParams' tables (the clamp is for the analyzer)
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE constexpr int
+bdf_row(BDFScheme scheme) noexcept
+{
+  return amrex::Clamp(static_cast<int>(scheme), 0, NBDFSCHEMES - 1);
+}
+
+// The scheme step `step` uses: BDF2 starts with one trapezoidal step and
+// BDF3 with two, for the history they need
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE constexpr BDFScheme
+bdf_scheme_at_step(BDFScheme scheme, int step) noexcept
+{
+  const int nstart = (scheme == BDFScheme::BDF3)   ? 2
+                     : (scheme == BDFScheme::BDF2) ? 1
+                                                   : 0;
+  return (step < nstart) ? BDFScheme::TRPZ : scheme;
+}
+static_assert(bdf_scheme_at_step(BDFScheme::BDF1, 0) == BDFScheme::BDF1);
+static_assert(bdf_scheme_at_step(BDFScheme::BDF2, 0) == BDFScheme::TRPZ);
+static_assert(bdf_scheme_at_step(BDFScheme::BDF2, 1) == BDFScheme::BDF2);
+static_assert(bdf_scheme_at_step(BDFScheme::BDF3, 1) == BDFScheme::TRPZ);
+static_assert(bdf_scheme_at_step(BDFScheme::BDF3, 2) == BDFScheme::BDF3);
+
+// BDF stencil coefficients, a row per scheme
 struct BDFParams
 {
   // BDF1, TRPZ, BDF2, BDF3 (exact fractions: truncated values make the
@@ -124,9 +150,9 @@ private:
   int m_reactor_type{0};
   bool m_clean_init_massfrac{false};
   utils::FlattenOps<Ordering> flatten_ops;
-  int m_gmres_precond{2};
+  BDFPrecond m_gmres_precond{BDFPrecond::SGS};
   int m_gmres_kspiters{NUM_SPECIES + 1};
-  int m_tstepscheme{BDF3SCHEME};
+  BDFScheme m_tstepscheme{BDFScheme::BDF3};
 };
 } // namespace pele::physics::reactions
 #endif

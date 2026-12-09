@@ -35,8 +35,8 @@ public:
   amrex::Vector<amrex::MultiFab> const& robin_b_;
   amrex::Vector<amrex::MultiFab> const& robin_f_;
 
-  amrex::Real const ascalar_ = 1.0;
-  amrex::Real const bscalar_ = 1.0 / 3.0;
+  static constexpr amrex::Real ascalar_ = 1.0;
+  static constexpr amrex::Real bscalar_ = 1.0 / 3.0;
 
   POneMultiLevbyLev() = delete;
 
@@ -77,7 +77,7 @@ public:
 
   void solve()
   {
-    int const solver_level = 0;
+    constexpr int solver_level = 0;
     int const nlevels = numLevelsWithGrids(grids_);
     auto const tol_rel = mlmgpp_.reltol_;
     auto const tol_abs = mlmgpp_.abstol_;

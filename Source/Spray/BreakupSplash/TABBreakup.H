@@ -21,14 +21,14 @@ updateBreakupTAB(
   SprayParticleContainer::ParticleType& p)
 {
   // Model constants
-  const amrex::Real C_k = 8.;
+  constexpr amrex::Real C_k = 8.;
   // The original paper misprints this value as 5
-  const amrex::Real C_d = 10.;
-  const amrex::Real C_b = 0.5;
-  const amrex::Real C_F = 1. / 3.;
+  constexpr amrex::Real C_d = 10.;
+  constexpr amrex::Real C_b = 0.5;
+  constexpr amrex::Real C_F = 1. / 3.;
   // Constants for ETAB
-  const amrex::Real Wet = 80.;
-  const amrex::Real k2 = 2. / 9.;
+  constexpr amrex::Real Wet = 80.;
+  constexpr amrex::Real k2 = 2. / 9.;
 
   // Retrieve particle data
   amrex::RealVect vel_part(AMREX_D_DECL(

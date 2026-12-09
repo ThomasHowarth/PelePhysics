@@ -39,7 +39,7 @@ get_bdf_matrix_and_rhs(
   const amrex::Real soln_nm1[NUM_SPECIES + 1],
   const amrex::Real soln_nm2[NUM_SPECIES + 1],
   int reactor_type,
-  int tstepscheme,
+  BDFScheme tstepscheme,
   amrex::Real dt,
   amrex::Real rhoe_init[1],
   amrex::Real rhoesrc_ext[1],
@@ -50,7 +50,8 @@ get_bdf_matrix_and_rhs(
   amrex::Real rhs[NUM_SPECIES + 1])
 {
 #if !defined(AMREX_USE_GPU) || (NUM_SPECIES < 55)
-  BDFParams bdfp;
+  constexpr BDFParams bdfp;
+  const int row = bdf_row(tstepscheme);
 
   const int consP = (reactor_type == ReactorTypes::h_reactor_type) ? 1 : 0;
 
@@ -67,40 +68,39 @@ get_bdf_matrix_and_rhs(
   eos.RTY2JAC(rho, soln[NUM_SPECIES], massfrac, Jmat1d, consP);
   for (int ii = 0; ii < NUM_SPECIES; ii++) {
     for (int jj = 0; jj < NUM_SPECIES; jj++) {
-      Jmat2d[ii][jj] = -bdfp.FCOEFFMAT[tstepscheme][0] *
+      Jmat2d[ii][jj] = -bdfp.FCOEFFMAT[row][0] *
                        Jmat1d[jj * (NUM_SPECIES + 1) + ii] * mw(ii) * imw(jj);
     }
-    Jmat2d[ii][NUM_SPECIES] = -bdfp.FCOEFFMAT[tstepscheme][0] *
+    Jmat2d[ii][NUM_SPECIES] = -bdfp.FCOEFFMAT[row][0] *
                               Jmat1d[NUM_SPECIES * (NUM_SPECIES + 1) + ii] *
                               mw(ii);
-    Jmat2d[NUM_SPECIES][ii] = -bdfp.FCOEFFMAT[tstepscheme][0] *
+    Jmat2d[NUM_SPECIES][ii] = -bdfp.FCOEFFMAT[row][0] *
                               Jmat1d[ii * (NUM_SPECIES + 1) + NUM_SPECIES] *
                               imw(ii);
   }
   Jmat2d[NUM_SPECIES][NUM_SPECIES] =
-    -bdfp.FCOEFFMAT[tstepscheme][0] *
-    Jmat1d[(NUM_SPECIES + 1) * (NUM_SPECIES + 1) - 1];
+    -bdfp.FCOEFFMAT[row][0] * Jmat1d[(NUM_SPECIES + 1) * (NUM_SPECIES + 1) - 1];
 
   utils::fKernelSpec<ReactorBDF::Ordering>(
     0, 1, current_time - time_init, reactor_type, soln, ydot, rhoe_init,
     rhoesrc_ext, rYsrc_ext);
 
-  if (tstepscheme == TRPZSCHEME) {
+  if (tstepscheme == BDFScheme::TRPZ) {
     utils::fKernelSpec<ReactorBDF::Ordering>(
       0, 1, current_time - time_init, reactor_type, soln_n, ydot_n, rhoe_init,
       rhoesrc_ext, rYsrc_ext);
   }
 
   for (int ii = 0; ii < (NUM_SPECIES + 1); ii++) {
-    Jmat2d[ii][ii] += bdfp.TCOEFFMAT[tstepscheme][0] * dt_inv;
+    Jmat2d[ii][ii] += bdfp.TCOEFFMAT[row][0] * dt_inv;
 
-    rhs[ii] = -bdfp.TCOEFFMAT[tstepscheme][0] * soln[ii] * dt_inv;
-    rhs[ii] += -bdfp.TCOEFFMAT[tstepscheme][1] * soln_n[ii] * dt_inv;
-    rhs[ii] += -bdfp.TCOEFFMAT[tstepscheme][2] * soln_nm1[ii] * dt_inv;
-    rhs[ii] += -bdfp.TCOEFFMAT[tstepscheme][3] * soln_nm2[ii] * dt_inv;
+    rhs[ii] = -bdfp.TCOEFFMAT[row][0] * soln[ii] * dt_inv;
+    rhs[ii] += -bdfp.TCOEFFMAT[row][1] * soln_n[ii] * dt_inv;
+    rhs[ii] += -bdfp.TCOEFFMAT[row][2] * soln_nm1[ii] * dt_inv;
+    rhs[ii] += -bdfp.TCOEFFMAT[row][3] * soln_nm2[ii] * dt_inv;
 
-    rhs[ii] += bdfp.FCOEFFMAT[tstepscheme][0] * ydot[ii];
-    rhs[ii] += bdfp.FCOEFFMAT[tstepscheme][1] * ydot_n[ii];
+    rhs[ii] += bdfp.FCOEFFMAT[row][0] * ydot[ii];
+    rhs[ii] += bdfp.FCOEFFMAT[row][1] * ydot_n[ii];
   }
 #else
   amrex::Abort(
@@ -122,19 +122,28 @@ ReactorBDF::init(int reactor_type, int /*ncells*/)
   pp.query("bdf_gmres_restarts", m_gmres_restarts);
   pp.query("bdf_gmres_kspiters", m_gmres_kspiters);
   pp.query("bdf_gmres_tol", m_gmres_tol);
-  pp.query("bdf_gmres_precond", m_gmres_precond);
+  int precond = static_cast<int>(m_gmres_precond);
+  pp.query("bdf_gmres_precond", precond);
   pp.query("clean_init_massfrac", m_clean_init_massfrac);
-  pp.query("bdf_scheme", m_tstepscheme);
-  if (m_tstepscheme < BDF1SCHEME || m_tstepscheme > BDF3SCHEME) {
+  int scheme = static_cast<int>(m_tstepscheme);
+  pp.query("bdf_scheme", scheme);
+  // Out of range aborts; the clamped values (Abort may return, for the
+  // analyzer) are cast to the enums
+  const int scheme_in = amrex::Clamp(scheme, 0, NBDFSCHEMES - 1);
+  if (scheme_in != scheme) {
     amrex::Abort(
       "ReactorBDF: bdf_scheme must be 0 (BDF1), 1 (trapezoidal), 2 (BDF2) or 3 "
       "(BDF3)");
   }
-  if (m_gmres_precond < NOPC || m_gmres_precond > SGSPC) {
+  m_tstepscheme = static_cast<BDFScheme>(scheme_in);
+  const int precond_in =
+    amrex::Clamp(precond, 0, static_cast<int>(BDFPrecond::SGS));
+  if (precond_in != precond) {
     amrex::Abort(
       "ReactorBDF: bdf_gmres_precond must be 0 (none), 1 (Gauss-Jacobi) or 2 "
       "(symmetric Gauss-Seidel)");
   }
+  m_gmres_precond = static_cast<BDFPrecond>(precond_in);
   if (m_gmres_kspiters < 1 || m_gmres_kspiters > KSPSIZE) {
     amrex::Abort(
       "ReactorBDF: bdf_gmres_kspiters must be between 1 and the number of "
@@ -193,9 +202,7 @@ ReactorBDF::react(
     amrex::Gpu::hostToDevice, rX_src_in, rX_src_in + ncells, d_rX_src);
 
   // capture variables
-  // Checked in init; the clamp lets the analyzer see the bound
-  const int captured_tstepscheme =
-    amrex::Clamp(m_tstepscheme, BDF1SCHEME, BDF3SCHEME);
+  const BDFScheme captured_tstepscheme = m_tstepscheme;
   const int captured_reactor_type = m_reactor_type;
   const int captured_nsubsteps = m_nsubsteps;
   const amrex::Real captured_nonlin_tol = m_nonlin_tol;
@@ -205,7 +212,7 @@ ReactorBDF::react(
   const int captured_gmres_kspiters =
     amrex::Clamp(m_gmres_kspiters, 1, KSPSIZE);
   const int captured_nonlinear_iters = m_nonlinear_iters;
-  const int captured_gmres_precond = m_gmres_precond;
+  const BDFPrecond captured_gmres_precond = m_gmres_precond;
 
   amrex::Gpu::DeviceVector<int> v_nsteps(ncells, 0);
   int* d_nsteps = v_nsteps.data();
@@ -247,17 +254,11 @@ ReactorBDF::react(
     }
 
     bool printflag = false;
-    // if BDF2 use trapz or BDF1 for first step
-    int first_tstepscheme =
-      (captured_tstepscheme >= BDF2SCHEME) ? TRPZSCHEME : captured_tstepscheme;
-    int schemechangestep = captured_tstepscheme - 2; // 0 for BDF2 and 1 for
-                                                     // BDF3
     amrex::Real rhs[(NUM_SPECIES + 1)] = {0.0};
     amrex::Real Jmat2d[NUM_SPECIES + 1][NUM_SPECIES + 1] = {{0.0}};
     for (int nsteps = 0; nsteps < captured_nsubsteps; nsteps++) {
-      // shift to BDF2 after first step
-      int tstepscheme =
-        (nsteps > schemechangestep) ? captured_tstepscheme : first_tstepscheme;
+      const BDFScheme tstepscheme =
+        bdf_scheme_at_step(captured_tstepscheme, nsteps);
 
       for (amrex::Real& ds : dsoln0) {
         ds = 0.0;
@@ -359,9 +360,7 @@ ReactorBDF::react(
 #endif
 
   // capture variables
-  // Checked in init; the clamp lets the analyzer see the bound
-  const int captured_tstepscheme =
-    amrex::Clamp(m_tstepscheme, BDF1SCHEME, BDF3SCHEME);
+  const BDFScheme captured_tstepscheme = m_tstepscheme;
   const int captured_reactor_type = m_reactor_type;
   const int captured_nsubsteps = m_nsubsteps;
   const amrex::Real captured_nonlin_tol = m_nonlin_tol;
@@ -371,7 +370,7 @@ ReactorBDF::react(
   const int captured_gmres_kspiters =
     amrex::Clamp(m_gmres_kspiters, 1, KSPSIZE);
   const int captured_nonlinear_iters = m_nonlinear_iters;
-  const int captured_gmres_precond = m_gmres_precond;
+  const BDFPrecond captured_gmres_precond = m_gmres_precond;
 
   int ncells = static_cast<int>(box.numPts());
   const auto len = amrex::length(box);
@@ -426,17 +425,11 @@ ReactorBDF::react(
 
     // begin timestepping
     bool printflag = false;
-    // if BDF2 use trapz or BDF1 for first step
-    int first_tstepscheme =
-      (captured_tstepscheme >= BDF2SCHEME) ? TRPZSCHEME : captured_tstepscheme;
-    int schemechangestep = captured_tstepscheme - 2; // 0 for BDF2 and 1 for
-                                                     // BDF3
     amrex::Real rhs[(NUM_SPECIES + 1)] = {0.0};
     amrex::Real Jmat2d[NUM_SPECIES + 1][NUM_SPECIES + 1] = {{0.0}};
     for (int nsteps = 0; nsteps < captured_nsubsteps; nsteps++) {
-      // shift to BDF2 after first step
-      int tstepscheme =
-        (nsteps > schemechangestep) ? captured_tstepscheme : first_tstepscheme;
+      const BDFScheme tstepscheme =
+        bdf_scheme_at_step(captured_tstepscheme, nsteps);
 
       for (amrex::Real& ds : dsoln0) {
         ds = 0.0;

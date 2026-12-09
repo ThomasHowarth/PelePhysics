@@ -78,7 +78,7 @@ SprayParticleContainer::CreateSBDroplets(
         get_splash_vels(
           U0norm, U0tan, Kv, del_film, uBeta_0, uBeta_half, uBeta_pi,
           uPsi_coeff, usNorm);
-        const int Nsint = 4;
+        constexpr int Nsint = 4;
         // Secondary mass for drops in each direction, -pi/2, 0, pi/2, and pi
         Real ms_thetas[Nsint];
         get_ms_theta(alpha, ms, del_film, ms_thetas);

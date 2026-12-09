@@ -37,7 +37,7 @@ SprayParticleContainer::computeDerivedVars(
     }
   }
   // Must correspond to order of m_sprayDeriveVars
-  const int mass_indx = 0;
+  constexpr int mass_indx = 0;
   const int dens_indx = mass_indx + 1;
   const int num_indx = dens_indx + 1;
   const int vol_indx = num_indx + 1;

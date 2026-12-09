@@ -57,7 +57,7 @@ DiagConditional::processDiag(
   // weights (condVol). The weight is the fluid volume, or 1 for Sum.
   const int nBins = m_bins.nBins;
   const int nFields = static_cast<int>(m_fieldNames.size());
-  const int condOff = 0;
+  constexpr int condOff = 0;
   const int condSqOff = nFields * nBins;
   const int condAbsOff = 2 * nFields * nBins;
   const int condVolOff = condAbsOff + nBins;
@@ -141,8 +141,8 @@ DiagConditional::writeAverageDataToFile(
     return;
   }
   std::ofstream condFile(a_file, std::ios::out);
-  const int prec = 8;
-  const int width = 16;
+  constexpr int prec = 8;
+  constexpr int width = 16;
   const int nFields = static_cast<int>(m_fieldNames.size());
   amrex::Vector<int> widths(3 + 2 * nFields, width);
 
@@ -190,8 +190,8 @@ DiagConditional::writeTotalDataToFile(
     return;
   }
   std::ofstream condFile(a_file, std::ios::out | std::ios::app);
-  const int prec = 8;
-  const int width = 16;
+  constexpr int prec = 8;
+  constexpr int width = 16;
   const int nFields = static_cast<int>(m_fieldNames.size());
   amrex::Vector<int> widths(1 + nFields, width);
 

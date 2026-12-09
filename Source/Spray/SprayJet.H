@@ -115,7 +115,7 @@ public:
 
   void set_final_injection_flow_time()
   {
-    const amrex::Real largenum = 1e8;
+    constexpr amrex::Real largenum = 1e8;
 
     if (is_dpm_periodic) {
       m_flow_time_final_injection = largenum;

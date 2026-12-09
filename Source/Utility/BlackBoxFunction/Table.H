@@ -1,7 +1,6 @@
 #ifndef TABLE_H
 #define TABLE_H
 
-#define MAXD_TABLE 5
 #include <iostream>
 #include <fstream>
 #include <AMReX_ParmParse.H>
@@ -9,6 +8,9 @@
 #include "Utilities.H"
 
 namespace pele::physics {
+
+// The most dimensions a table may have
+inline constexpr int MAXD_TABLE = 5;
 
 struct TabulatedFunctionData : BlackBoxFunctionData
 {

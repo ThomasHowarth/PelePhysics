@@ -1367,8 +1367,8 @@ ReactorCvode::react(
   N_Vector y = nullptr; // Solution vector
 
   // Perform integration one cell at a time
-  const int icell = 0;
-  const int ncells = 1;
+  constexpr int icell = 0;
+  constexpr int ncells = 1;
 
   int omp_thread = 0;
 #ifdef AMREX_USE_OMP

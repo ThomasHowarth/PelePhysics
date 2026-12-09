@@ -1,8 +1,8 @@
 #ifndef NEURAL_NET_MD_H
 #define NEURAL_NET_MD_H
 
-#define MAXD_NETWORK 100
-#define num_layers 7
+// The most inputs or neurons of a layer
+inline constexpr int MAXD_NETWORK = 100;
 
 #include <vector>
 #include <iostream>
@@ -82,6 +82,8 @@ read_fmt(
 
 class NNModel
 {
+  static constexpr int num_layers = 7;
+
 public:
   AMREX_GPU_HOST_DEVICE
   NNModel() = default;
@@ -152,9 +154,9 @@ public:
 
     file.close();
 
-    AMREX_ALWAYS_ASSERT(num_layers > 0);
+    static_assert(num_layers > 0);
     if (cmlm_net) {
-      AMREX_ALWAYS_ASSERT(num_layers == 7);
+      static_assert(num_layers == 7, "CMLM networks have 7 layers");
     }
   }
 

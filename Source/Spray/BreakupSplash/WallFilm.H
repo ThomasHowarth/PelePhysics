@@ -40,7 +40,7 @@ calculateFilmSource(
 {
   auto eos = pele::physics::PhysicsType::eos();
   const amrex::Real dt = flow_dt * fdat.dtmod;
-  const amrex::Real rule = 1. / 2.;
+  constexpr amrex::Real rule = 1. / 2.;
   amrex::Real C_eps = 1.E-15;
   amrex::Real min_height = 1.E-5 * SprayUnits::len_conv;
   bool get_xi = false;

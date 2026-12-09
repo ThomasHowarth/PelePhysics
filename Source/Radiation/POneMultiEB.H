@@ -35,8 +35,8 @@ public:
   amrex::Vector<amrex::MultiFab> const& robin_b_;
   amrex::Vector<amrex::MultiFab> const& robin_f_;
 
-  amrex::Real const ascalar_ = 1.0;
-  amrex::Real const bscalar_ = 1.0 / 3.0;
+  static constexpr amrex::Real ascalar_ = 1.0;
+  static constexpr amrex::Real bscalar_ = 1.0 / 3.0;
 
   // constructor
   POneMultiEB(

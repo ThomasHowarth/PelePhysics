@@ -246,7 +246,7 @@ struct SRK
       (2.0 * alpha * alpha * alpha - 9.0 * alpha * beta + 27.0 * gamma) / 54.0;
 
     // Multiple roots of cubic
-    const amrex::Real third = 1.0 / 3.0;
+    constexpr amrex::Real third = 1.0 / 3.0;
     if ((Q * Q * Q - R * R) > 0) {
       const amrex::Real sqrtQ = std::sqrt(Q);
       const amrex::Real theta = std::acos(R / (Q * sqrtQ));

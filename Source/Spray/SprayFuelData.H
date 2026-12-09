@@ -28,16 +28,16 @@
 // Spray flags and indices
 struct SprayComps
 {
-  static const int pstateVel = 0; // Particle indices
-  static const int pstateT = AMREX_SPACEDIM;
-  static const int pstateDia = pstateT + 1;
-  static const int pstateY = pstateDia + 1;
-  static const int pstateNumDens = pstateY + SPRAY_FUEL_NUM;
-  static const int pstateN0 = pstateNumDens + 1;
-  static const int pstateBM1 = pstateN0 + 1;  // Breakup model variables
-  static const int pstateBM2 = pstateBM1 + 1; // Breakup model variables
-  static const int pstateFilmHght = pstateBM2 + 1;
-  static const int pstateNum = pstateFilmHght + 1;
+  static constexpr int pstateVel = 0; // Particle indices
+  static constexpr int pstateT = AMREX_SPACEDIM;
+  static constexpr int pstateDia = pstateT + 1;
+  static constexpr int pstateY = pstateDia + 1;
+  static constexpr int pstateNumDens = pstateY + SPRAY_FUEL_NUM;
+  static constexpr int pstateN0 = pstateNumDens + 1;
+  static constexpr int pstateBM1 = pstateN0 + 1;  // Breakup model variables
+  static constexpr int pstateBM2 = pstateBM1 + 1; // Breakup model variables
+  static constexpr int pstateFilmHght = pstateBM2 + 1;
+  static constexpr int pstateNum = pstateFilmHght + 1;
   int rhoIndx; // Component indices for conservative variable data structure
   int momIndx;
   int engIndx;

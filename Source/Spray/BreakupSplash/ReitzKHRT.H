@@ -24,12 +24,12 @@ updateBreakupKHRT(
   const bool make_new_drops)
 {
   // Threshold to make new droplets normally
-  const amrex::Real mthresh_jet = 0.03;
+  constexpr amrex::Real mthresh_jet = 0.03;
   // Threshold for when shedding mass is too high
-  const amrex::Real mthresh_drop = 0.9;
-  const amrex::Real We_crit = 6.;
+  constexpr amrex::Real mthresh_drop = 0.9;
+  constexpr amrex::Real We_crit = 6.;
   // RT model constants
-  const amrex::Real A1 = 0.188;
+  constexpr amrex::Real A1 = 0.188;
   // Retrieve particle data
   amrex::RealVect vel_part(AMREX_D_DECL(
     p.rdata(SprayComps::pstateVel), p.rdata(SprayComps::pstateVel + 1),

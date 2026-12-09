@@ -16,7 +16,7 @@ calcHeatCoeff(
   if (B_M <= C_eps) {
     return 0.;
   }
-  const int maxIter = 100;
+  constexpr int maxIter = 100;
   const amrex::Real NU2 = Nu_0 - 2.;
   const amrex::Real BM1 = 1. + B_M;
   amrex::Real phi = ratio / Nu_0;
@@ -318,11 +318,11 @@ calculateSpraySource(
     pele::physics::TransportType> const* trans_parm)
 {
   auto eos = pele::physics::PhysicsType::eos(fdat.eosparm);
-  const amrex::Real rule = 1. / 3.;
-  const amrex::Real C_eps = 1.E-15;
-  const amrex::Real B_eps = 1.E-7;
+  constexpr amrex::Real rule = 1. / 3.;
+  constexpr amrex::Real C_eps = 1.E-15;
+  constexpr amrex::Real B_eps = 1.E-7;
   const amrex::Real min_mass = SprayUnits::min_mass;
-  const int nSubMax = 100;
+  constexpr int nSubMax = 100;
   bool get_xi = false;
   bool get_Ddiag = true;
   bool get_lambda = true;
@@ -427,7 +427,7 @@ calculateSpraySource(
     amrex::Real T_skin_predicted = 300.0;
     eos.HY2T(0.0, Y_skin.data(), T_skin_predicted);
     const amrex::Real temp_ratio = T_skin / T_skin_predicted;
-    const amrex::Real sutherland_temp = 110.4;
+    constexpr amrex::Real sutherland_temp = 110.4;
     const amrex::Real sutherland_ratio = std::sqrt(temp_ratio) * temp_ratio *
                                          (T_skin_predicted + sutherland_temp) /
                                          (T_skin + sutherland_temp);

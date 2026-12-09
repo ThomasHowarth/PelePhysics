@@ -8,10 +8,10 @@
 
 // Need components for velocity, diameter, temperature, mass fractions,
 // breakup model variables, and wall film volume
-#define NSR_SPR (SprayComps::pstateNum)
-#define NSI_SPR 0
-#define NAR_SPR 0
-#define NAI_SPR 0
+inline constexpr int NSR_SPR = SprayComps::pstateNum;
+inline constexpr int NSI_SPR = 0;
+inline constexpr int NAR_SPR = 0;
+inline constexpr int NAI_SPR = 0;
 
 // Forward declarations
 struct SBPtrs;
@@ -23,10 +23,10 @@ public:
 };
 
 class MyParConstIter
-  : public amrex::ParConstIter<NSR_SPR, NSI_SPR, NAR_SPR, NSI_SPR>
+  : public amrex::ParConstIter<NSR_SPR, NSI_SPR, NAR_SPR, NAI_SPR>
 {
 public:
-  using amrex::ParConstIter<NSR_SPR, NSI_SPR, NAR_SPR, NSI_SPR>::ParConstIter;
+  using amrex::ParConstIter<NSR_SPR, NSI_SPR, NAR_SPR, NAI_SPR>::ParConstIter;
 };
 
 class SprayParticleContainer

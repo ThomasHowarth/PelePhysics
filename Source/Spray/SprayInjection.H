@@ -35,7 +35,7 @@ SprayParticleContainer::sprayInjectionfromDPMFile(
 
   if (amrex::ParallelDescriptor::IOProcessor()) {
     amrex::Real dt = sim_dt;
-    const amrex::Real smallnum = 1e-15;
+    constexpr amrex::Real smallnum = 1e-15;
 
     while ((std::fabs(time - spray_jet->m_nxt_inj_flw_time) < smallnum ||
             time >= spray_jet->m_nxt_inj_flw_time) &&
@@ -52,7 +52,7 @@ SprayParticleContainer::sprayInjectionfromDPMFile(
       amrex::Real part_loc[3];
       amrex::Real part_vel[3];
       amrex::Real dia, temperature, parcel_mass, particle_mass, nppp;
-      const amrex::Real verysmallnum = 1.e-15;
+      constexpr amrex::Real verysmallnum = 1.e-15;
 
       long int dummy_line_no;
       std::ifstream is_dpm(spray_jet->m_FluentDPMFile, std::ios::in);

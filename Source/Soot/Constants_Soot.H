@@ -5,8 +5,8 @@
 
 // Note: These will change if a different soot surface chemistry model is
 // implemented Define the number of species involved in soot model
-#define NUM_SOOT_GS 8
-#define NUM_SOOT_REACT 7
+inline constexpr int NUM_SOOT_GS = 8;
+inline constexpr int NUM_SOOT_REACT = 7;
 
 struct SootComps
 {

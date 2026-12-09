@@ -19,17 +19,17 @@
 #include <sunlinsol/sunlinsol_klu.h>
 #endif
 
-#ifdef AMREX_USE_GPU
-#if defined(AMREX_USE_CUDA)
-#define CVODE_NB_THREADS 32
-#elif defined(AMREX_USE_HIP)
-#define CVODE_NB_THREADS 64
-#else
-#define CVODE_NB_THREADS 32
-#endif
-#endif
-
 namespace pele::physics::reactions {
+
+#ifdef AMREX_USE_GPU
+// Threads per block of CVODE's batched GPU kernels: a warp (CUDA) or
+// wavefront (HIP)
+#if defined(AMREX_USE_HIP)
+inline constexpr int CVODE_NB_THREADS = 64;
+#else
+inline constexpr int CVODE_NB_THREADS = 32;
+#endif
+#endif
 
 #ifdef AMREX_USE_CUDA
 // cuSolver batched QR has separate entry points per precision (S = float,

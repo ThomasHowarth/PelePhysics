@@ -62,7 +62,7 @@ mt19937::reload()
   unsigned long y;
   int kk;
 
-  const int M = 397;
+  constexpr int M = 397;
 
 #define MATRIX_A 0x9908B0DFUL   // Constant vector a
 #define UPPER_MASK 0x80000000UL // Most significant w-r bits
