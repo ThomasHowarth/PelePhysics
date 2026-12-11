@@ -101,3 +101,19 @@ $(BUILD)/bench_amrex_gpu: bench_amrex_gpu.cu production_kernel.H simd_math_amrex
                           $(BUILD)/mechanism_amrex.H $(BUILD)/gpu/AMReX_Config.H
 	$(NVCC) $(NVCCFLAGS) $(GPU_DEFINES) -I. -I$(BUILD)/gpu -I$(BUILD) \
 	  -I$(PELE_PHYSICS_HOME)/Source -I$(AMREX_HOME)/Src/Base $< -o $@ 2> $@.ptxas || (cat $@.ptxas; false)
+
+# The reactor's right-hand side and Jacobian (chem_kernels.H) on the same
+# templates.   make MECH=drm19 VIR_SIMD=... reactor reactor-gpu
+.PHONY: reactor reactor-gpu
+reactor: $(BUILD)/bench_reactor
+reactor-gpu: $(BUILD)/bench_reactor_gpu
+
+$(BUILD)/bench_reactor: bench_reactor.cpp chem_kernels.H reactor_data.H simd_math_amrex.H \
+                        $(BUILD)/mechanism_amrex.H $(BUILD)/mechanism_arrays.H $(BUILD)/simd/AMReX_Config.H
+	$(CXX) $(CXXFLAGS) $(SIMD_DEFINES) -I. -I$(BUILD)/simd -I$(BUILD) \
+	  -I$(PELE_PHYSICS_HOME)/Source -I$(AMREX_HOME)/Src/Base -I$(VIR_SIMD) $< -o $@ -lmvec
+
+$(BUILD)/bench_reactor_gpu: bench_reactor_gpu.cu chem_kernels.H reactor_data.H simd_math_amrex.H \
+                            $(BUILD)/mechanism_amrex.H $(BUILD)/mechanism_arrays.H $(BUILD)/gpu/AMReX_Config.H
+	$(NVCC) $(NVCCFLAGS) $(GPU_DEFINES) -I. -I$(BUILD)/gpu -I$(BUILD) \
+	  -I$(PELE_PHYSICS_HOME)/Source -I$(AMREX_HOME)/Src/Base $< -o $@ 2> $@.ptxas || (cat $@.ptxas; false)

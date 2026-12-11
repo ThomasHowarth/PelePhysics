@@ -1,7 +1,8 @@
-"""Turn a generated mechanism's gibbs and productionRate into templates over the value type.
+"""Turn a generated mechanism's per-cell functions into templates over the value type.
 
-Prototype: writes mechanism_simd.H, which defines pele_simd::gibbs<R> and
-pele_simd::productionRate<R> for R = double or a std::experimental::simd type.
+Prototype: writes mechanism_simd.H, which defines in pele_simd the species
+thermo functions (gibbs<R>, speciesEnthalpy<R>, ...), productionRate<R> and
+aJacobian<R> for R = double or a simd type.
 - amrex::Real becomes R;
 - exp/log/log10 become vexp/vlog/vlog10 (simd_math.H: libmvec for simd types);
 - the NASA midpoint branch evaluates both ranges and selects per lane;
@@ -20,18 +21,42 @@ def function(text, signature):
     return text[open_brace + 1 : end] + "\n"
 
 
-# An integer literal outside array indices, loop headers and exponents: simd
+# An integer literal, not part of a name, a decimal or an exponent: simd
 # arithmetic does not take a long (not value-preserving as a double)
-INT_LITERAL = re.compile(r"(?<![\w.\[+-])(\d+)(?![\w.\]])")
+INT_LITERAL = re.compile(r"(?<![\w.])(?<![eE][+-])(\d+)(?![\w.])")
+
+
+def doubles_outside_brackets(line):
+    """Write the integer literals of a line as doubles, except in [...] indices."""
+    out, depth, start = [], 0, 0
+    for i, ch in enumerate(line):
+        if ch == "[":
+            if depth == 0:
+                out.append(INT_LITERAL.sub(r"\1.0", line[start:i]))
+                start = i
+            depth += 1
+        elif ch == "]":
+            depth -= 1
+            if depth == 0:
+                out.append(line[start : i + 1])
+                start = i + 1
+    out.append(INT_LITERAL.sub(r"\1.0", line[start:]) if depth == 0 else line[start:])
+    return "".join(out)
 
 
 def doubles(body):
     """Write the integer literals of arithmetic as doubles."""
     return "\n".join(
-        line if "for (int" in line or line.lstrip().startswith("//")
-        else INT_LITERAL.sub(r"\1.0", line)
+        line
+        if "for (int" in line
+        or line.lstrip().startswith(("//", "#"))
+        or "consP" in line
+        else doubles_outside_brackets(line)
         for line in body.split("\n")
     )
+
+
+THERMO = ("gibbs", "speciesEnthalpy", "speciesInternalEnergy", "cp_R", "cv_R", "dcvpRdT")
 
 
 def common(body):
@@ -39,10 +64,12 @@ def common(body):
     body = re.sub(r"\blog10\(", "vlog10(", body)
     body = re.sub(r"\bexp\(", "vexp(", body)
     body = re.sub(r"\blog\(", "vlog(", body)
+    # Calls to the thermo functions: their templates
+    body = re.sub(rf"\b({'|'.join(THERMO)})\(", r"\1<R>(", body)
     return body
 
 
-def gibbs(body):
+def thermo(body):
     body = common(body)
     # One midpoint group per branch: evaluate both ranges, then select per lane
     out, n = [], 0
@@ -65,32 +92,36 @@ def gibbs(body):
         out.append("  }\n")
         pos, n = m.end(), n + 1
     out.append(body[pos:])
-    assert "if (" not in "".join(out), "unhandled branch in gibbs"
+    assert "if (" not in "".join(out), "unhandled branch in a thermo function"
     return "".join(out)
 
 
-def production_rate(body):
+def kinetics(body):
+    """productionRate or aJacobian: kc_fast holds when it holds for every lane."""
     body = common(body)
-    old = re.search(r"const bool kc_fast =\s*sizeof\(R\) == sizeof\(double\) && T >= ([\d.e+]+) && T <= ([\d.e+]+);", body)
+    old = re.search(r"const bool kc_fast =\s*sizeof\(R\) == sizeof\(double\) && T >= ([\d.e+]+) && T <= ([\d.e+]+)(?:\.0)*;", body)
     assert old, "kc_fast not found"
     body = body.replace(old.group(0), f"const bool kc_fast = all_in(T, {old.group(1)}, {old.group(2)});")
-    body = body.replace("gibbs(g_RT, T);", "gibbs<R>(g_RT, T);")
     return body
 
 
 def main(mechanism, output, math="simd_math.H"):
     text = open(mechanism).read()
-    g = gibbs(function(text, "gibbs(amrex::Real* species, const amrex::Real T)"))
-    p = production_rate(
-        function(text, "productionRate(amrex::Real* wdot, const amrex::Real* sc, const amrex::Real T)")
-    )
+    real = "amrex::Real"
+    parts = []
+    for name in THERMO:
+        body = thermo(function(text, f"{name}({real}* species, const {real} T)"))
+        parts.append(f"template <typename R>\nAMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void\n{name}(R* species, const R T)\n{{{body}\n}}\n")
+    body = kinetics(function(text, f"productionRate({real}* wdot, const {real}* sc, const {real} T)"))
+    parts.append(f"template <typename R>\nAMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void\nproductionRate(R* wdot, const R* sc, const R T)\n{{{body}\n}}\n")
+    body = kinetics(function(text, f"aJacobian(\n  {real}* J, const {real}* sc, const {real} T, const int consP)"))
+    parts.append(f"template <typename R>\nAMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void\naJacobian(R* J, const R* sc, const R T, const int consP)\n{{{body}\n}}\n")
     with open(output, "w") as f:
         f.write(
             "// Generated by make_template.py from a CEPTR mechanism.H: prototype\n"
             f"#pragma once\n#include \"{math}\"\n\nnamespace pele_simd {{\n\n"
-            f"template <typename R>\nAMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void\ngibbs(R* species, const R T)\n{{{g}\n}}\n\n"
-            f"template <typename R>\nAMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void\nproductionRate(R* wdot, const R* sc, const R T)\n{{{p}\n}}\n\n"
-            "} // namespace pele_simd\n"
+            + "\n".join(parts)
+            + "\n} // namespace pele_simd\n"
         )
 
 

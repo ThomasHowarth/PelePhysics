@@ -27,6 +27,8 @@ all_in(double x, double lo, double hi)
 {
   return x >= lo && x <= hi;
 }
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE double vabs(double x) { return fabs(x); }
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE bool all_true(bool m) { return m; }
 
 #ifdef AMREX_USE_SIMD
 namespace stdx = amrex::simd::stdx;
@@ -45,50 +47,82 @@ all_in(const V& x, double lo, double hi)
 {
   return stdx::all_of(x >= lo && x <= hi);
 }
-
-#if defined(__AVX512F__)
-using reg = __m512d;
-#define PELE_MVEC(f) _ZGVeN8v_##f
-#define PELE_LOAD _mm512_load_pd
-#define PELE_STORE _mm512_store_pd
-#elif defined(__AVX2__)
-using reg = __m256d;
-#define PELE_MVEC(f) _ZGVdN4v_##f
-#define PELE_LOAD _mm256_load_pd
-#define PELE_STORE _mm256_store_pd
-#else
-#error "simd_math_amrex.H: libmvec overloads for AVX-512 or AVX2 only"
-#endif
-extern "C" reg PELE_MVEC(exp)(reg);
-extern "C" reg PELE_MVEC(log)(reg);
-extern "C" reg PELE_MVEC(log10)(reg);
-constexpr int mvec_lanes = sizeof(reg) / sizeof(double);
-
-// Apply a libmvec function to a pack whose width is a multiple of the
-// register's, through an aligned buffer (the compiler keeps it in registers)
-template <typename V, typename F>
+template <typename V>
+requires stdx::is_simd_v<V>
 AMREX_FORCE_INLINE V
-map_mvec(const V& x, F f)
+vabs(const V& x)
 {
-  static_assert(V::size() % mvec_lanes == 0, "pack width: a multiple of the register's");
-  alignas(64) double buf[V::size()];
+  return stdx::abs(x);
+}
+template <typename M>
+requires stdx::is_simd_mask_v<M>
+AMREX_FORCE_INLINE bool
+all_true(const M& m)
+{
+  return stdx::all_of(m);
+}
+
+// libmvec's AVX2 (4 lanes) and AVX-512 (8 lanes) variants: the widest that
+// divides the pack, scalar calls otherwise
+#if !defined(__AVX2__)
+#error "simd_math_amrex.H: libmvec variants for AVX2 or AVX-512 only"
+#endif
+extern "C" __m256d _ZGVdN4v_exp(__m256d);
+extern "C" __m256d _ZGVdN4v_log(__m256d);
+extern "C" __m256d _ZGVdN4v_log10(__m256d);
+#if defined(__AVX512F__)
+extern "C" __m512d _ZGVeN8v_exp(__m512d);
+extern "C" __m512d _ZGVeN8v_log(__m512d);
+extern "C" __m512d _ZGVeN8v_log10(__m512d);
+#endif
+
+// Apply a function to a pack through an aligned buffer (the compiler keeps
+// it in registers)
+template <typename V, typename F8, typename F4, typename F1>
+AMREX_FORCE_INLINE V
+map_mvec(const V& x, F8 f8, F4 f4, F1 f1)
+{
+  constexpr int n = V::size();
+  alignas(64) double buf[n];
   x.copy_to(buf, stdx::vector_aligned);
-  for (int i = 0; i < int(V::size()); i += mvec_lanes) {
-    PELE_STORE(&buf[i], f(PELE_LOAD(&buf[i])));
+#if defined(__AVX512F__)
+  if constexpr (n % 8 == 0) {
+    for (int i = 0; i < n; i += 8) {
+      _mm512_store_pd(&buf[i], f8(_mm512_load_pd(&buf[i])));
+    }
+    return V(buf, stdx::vector_aligned);
+  }
+#endif
+  if constexpr (n % 4 == 0) {
+    for (int i = 0; i < n; i += 4) {
+      _mm256_store_pd(&buf[i], f4(_mm256_load_pd(&buf[i])));
+    }
+  } else {
+    for (int i = 0; i < n; ++i) {
+      buf[i] = f1(buf[i]);
+    }
   }
   return V(buf, stdx::vector_aligned);
 }
 
+#if defined(__AVX512F__)
+#define PELE_F8(f) [](__m512d r) { return _ZGVeN8v_##f(r); }
+#else
+#define PELE_F8(f) [](auto r) { return r; }
+#endif
 #define PELE_SIMD_FN(name, f)                                                  \
   template <typename V>                                                        \
   requires stdx::is_simd_v<V>                                                  \
   AMREX_FORCE_INLINE V name(const V& x)                                        \
   {                                                                            \
-    return map_mvec(x, [](reg r) { return PELE_MVEC(f)(r); });                 \
+    return map_mvec(                                                           \
+      x, PELE_F8(f), [](__m256d r) { return _ZGVdN4v_##f(r); },              \
+      [](double v) { return f(v); });                                          \
   }
 PELE_SIMD_FN(vexp, exp)
 PELE_SIMD_FN(vlog, log)
 PELE_SIMD_FN(vlog10, log10)
+#undef PELE_F8
 #undef PELE_SIMD_FN
 #endif
 
