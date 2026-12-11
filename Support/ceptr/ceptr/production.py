@@ -24,7 +24,7 @@ def troe_fcent(troe):
 
 
 def write_troe(fstream, troe):
-    """Declare F_troe, the Troe broadening factor, from redP.
+    """Declare F_troe, the Troe broadening factor, from lnPred = ln(redP).
 
     The blending is written in natural logarithms: with c = -0.4 - 0.67
     log10(Fcent) and n = 0.75 - 1.27 log10(Fcent), multiplying c, n and
@@ -32,7 +32,6 @@ def write_troe(fstream, troe):
     log10(Pr))) unchanged and turns 10^(log10(Fcent) / (1 + troe^2)) into
     exp(ln(Fcent) / (1 + troe^2)).
     """
-    cw.writer(fstream, "const amrex::Real lnPred = log(redP);")
     cw.writer(fstream, f"const amrex::Real lnFcent = log({troe_fcent(troe)});")
     cw.writer(
         fstream,
@@ -44,6 +43,33 @@ def write_troe(fstream, troe):
         " - 0.14 * troe_cp);",
     )
     cw.writer(fstream, "const amrex::Real F_troe = exp(lnFcent / (1.0 + troe * troe));")
+
+
+def write_falloff_collider(fstream, lhs, alpha, reaction, log_names, is_troe):
+    """Write the collider concentration alpha into Corr, if it is needed.
+
+    lhs declares or names Corr, as for cu.write_collider. A Troe falloff
+    whose collider concentration has its logarithm declared (see
+    cu.has_log_collider) needs only that, and Corr is then first set to the
+    falloff (see write_troe_falloff). Returns how to declare or name Corr
+    there.
+    """
+    if is_troe and cu.has_log_collider(alpha, reaction, log_names):
+        return lhs.strip().replace("amrex::Real", "const amrex::Real")
+    cu.write_collider(fstream, lhs, "Corr", alpha, reaction)
+    return "Corr"
+
+
+def write_troe_falloff(fstream, redp, f, corr, ln_pr, troe):
+    """Write Corr = F * F_troe, the Troe falloff, from ln_pr, the C++ ln(Pr).
+
+    redp, f and corr declare or name redP, F and Corr.
+    """
+    cw.writer(fstream, f"const amrex::Real lnPred = {ln_pr};")
+    cw.writer(fstream, f"{redp} = exp(lnPred);")
+    cw.writer(fstream, f"{f} = redP / (1.0 + redP);")
+    write_troe(fstream, troe)
+    cw.writer(fstream, f"{corr} = F * F_troe;")
 
 
 def production_rate(
@@ -178,7 +204,13 @@ def production_rate(
             reaction_info,
             lambda r: enhancement_d_with_qss(mechanism, species_info, r),
         )
-        cu.write_shared_enhancements(fstream, tb_names)
+        log_names = cu.log_enhancements(
+            mechanism,
+            reaction_info,
+            lambda r: enhancement_d_with_qss(mechanism, species_info, r),
+            tb_names,
+        )
+        cu.write_shared_enhancements(fstream, tb_names, log_names)
 
         # Kc stuff
         cw.writer(fstream, cw.comment("compute the Gibbs free energy"))
@@ -325,43 +357,53 @@ def production_rate(
                 # Falloff, TB
                 alpha = enhancement_d_with_qss(mechanism, species_info, reaction)
                 alpha = tb_names.get(alpha, alpha)
-                cu.write_collider(fstream, "Corr ", "Corr", alpha, reaction)
-                cw.writer(
-                    fstream,
-                    f"redP = Corr / k_f * {low_pef.m:.15g} ",
+                corr = write_falloff_collider(
+                    fstream, "Corr ", alpha, reaction, log_names, is_troe
                 )
-                if (low_beta == 0) and (low_ae.m == 0):
-                    cw.writer(
-                        fstream,
-                        "           ;",
+                if is_troe:
+                    ln_pr = cu.ln_reduced_pressure(
+                        cu.ln_collider(alpha, reaction, log_names),
+                        pef,
+                        beta,
+                        ae,
+                        low_pef.m,
+                        low_beta,
+                        low_ae,
                     )
-                elif low_ae.m == 0:
-                    cw.writer(
-                        fstream,
-                        f"           * exp({low_beta:.15g}  * logT);",
-                    )
-                elif low_beta == 0:
-                    cw.writer(
-                        fstream,
-                        "           * exp(-"
-                        f" ({(1.0 / cc.Rc / cc.ureg.kelvin * low_ae).m:.15g})"
-                        " *invT);",
-                    )
+                    cw.writer(fstream, "{")
+                    write_troe_falloff(fstream, "redP", "F", corr, ln_pr, troe)
+                    cw.writer(fstream, "}")
+                    cw.writer(fstream, f"qf[{idx}] *= Corr * k_f;")
                 else:
                     cw.writer(
                         fstream,
-                        f"           * exp({low_beta:.15g}  * logT -"
-                        f" ({(1.0 / cc.Rc / cc.ureg.kelvin * low_ae).m:.15g})"
-                        " *invT);",
+                        f"redP = Corr / k_f * {low_pef.m:.15g} ",
                     )
-                if is_troe:
-                    cw.writer(fstream, "F = redP / (1.0 + redP);")
-                    cw.writer(fstream, "{")
-                    write_troe(fstream, troe)
-                    cw.writer(fstream, "Corr = F * F_troe;")
-                    cw.writer(fstream, "}")
-                    cw.writer(fstream, f"qf[{idx}] *= Corr * k_f;")
-                elif is_sri:
+                    if (low_beta == 0) and (low_ae.m == 0):
+                        cw.writer(
+                            fstream,
+                            "           ;",
+                        )
+                    elif low_ae.m == 0:
+                        cw.writer(
+                            fstream,
+                            f"           * exp({low_beta:.15g}  * logT);",
+                        )
+                    elif low_beta == 0:
+                        cw.writer(
+                            fstream,
+                            "           * exp(-"
+                            f" ({(1.0 / cc.Rc / cc.ureg.kelvin * low_ae).m:.15g})"
+                            " *invT);",
+                        )
+                    else:
+                        cw.writer(
+                            fstream,
+                            f"           * exp({low_beta:.15g}  * logT -"
+                            f" ({(1.0 / cc.Rc / cc.ureg.kelvin * low_ae).m:.15g})"
+                            " *invT);",
+                        )
+                if is_sri:
                     cw.writer(fstream, "F = redP / (1.0 + redP);")
                     cw.writer(fstream, "logPred = log10(redP);")
                     cw.writer(fstream, "X = 1.0 / (1.0 + logPred*logPred);")
@@ -388,7 +430,7 @@ def production_rate(
                     )
                     cw.writer(fstream, "Corr = F * F_sri;")
                     cw.writer(fstream, f"qf[{idx}] *= Corr * k_f;")
-                elif nlindemann > 0:
+                elif is_lindemann:
                     cw.writer(fstream, "Corr = redP / (1. + redP);")
                     cw.writer(fstream, f"qf[{idx}] *= Corr * k_f;")
 
@@ -523,7 +565,13 @@ def production_rate(
             reaction_info,
             lambda r: enhancement_d_with_qss(mechanism, species_info, r),
         )
-        cu.write_shared_enhancements(fstream, tb_names)
+        log_names = cu.log_enhancements(
+            mechanism,
+            reaction_info,
+            lambda r: enhancement_d_with_qss(mechanism, species_info, r),
+            tb_names,
+        )
+        cu.write_shared_enhancements(fstream, tb_names, log_names)
 
         # Loop like you're going through them in the mech.Linp order
         for orig_idx, _ in reaction_info.idxmap.items():
@@ -665,44 +713,62 @@ def production_rate(
                     mechanism, species_info, reaction, syms
                 )
                 alpha = tb_names.get(alpha, alpha)
-                cu.write_collider(fstream, "amrex::Real Corr", "Corr", alpha, reaction)
-                corr_smp = alpha_smp
-                low_coeff = low_pef.m
-                cw.writer(
-                    fstream,
-                    f"const amrex::Real redP = Corr / k_f * {low_coeff:.15g} ",
+                corr = write_falloff_collider(
+                    fstream, "amrex::Real Corr", alpha, reaction, log_names, is_troe
                 )
-                redp_smp = corr_smp / k_f_smp * low_coeff
-                if (low_beta == 0) and (low_ae.m == 0):
-                    cw.writer(
-                        fstream,
-                        "           ;",
+                corr_smp = alpha_smp
+                redp_smp = corr_smp / k_f_smp * low_pef.m
+                coeff = (1.0 / cc.Rc / cc.ureg.kelvin * low_ae).magnitude
+                redp_smp *= sme.exp(low_beta * syms.logT_smp - coeff * syms.invT_smp)
+                if is_troe:
+                    ln_pr = cu.ln_reduced_pressure(
+                        cu.ln_collider(alpha, reaction, log_names),
+                        pef,
+                        beta,
+                        ae,
+                        low_pef.m,
+                        low_beta,
+                        low_ae,
                     )
-                elif low_ae.m == 0:
-                    cw.writer(
+                    write_troe_falloff(
                         fstream,
-                        f"           * exp({low_beta:.15g} * logT);",
-                    )
-                elif low_beta == 0:
-                    cw.writer(
-                        fstream,
-                        "           * exp(-"
-                        f" {(1.0 / cc.Rc / cc.ureg.kelvin * low_ae).m:.15g} *"
-                        " invT);",
+                        "const amrex::Real redP",
+                        "const amrex::Real F",
+                        corr,
+                        ln_pr,
+                        troe,
                     )
                 else:
                     cw.writer(
                         fstream,
-                        f"           * exp({low_beta:.15g} * logT -"
-                        f" {(1.0 / cc.Rc / cc.ureg.kelvin * low_ae).m:.15g} *"
-                        " invT);",
+                        f"const amrex::Real redP = Corr / k_f * {low_pef.m:.15g} ",
                     )
-                coeff = (1.0 / cc.Rc / cc.ureg.kelvin * low_ae).magnitude
-                redp_smp *= sme.exp(low_beta * syms.logT_smp - coeff * syms.invT_smp)
+                    if (low_beta == 0) and (low_ae.m == 0):
+                        cw.writer(
+                            fstream,
+                            "           ;",
+                        )
+                    elif low_ae.m == 0:
+                        cw.writer(
+                            fstream,
+                            f"           * exp({low_beta:.15g} * logT);",
+                        )
+                    elif low_beta == 0:
+                        cw.writer(
+                            fstream,
+                            "           * exp(-"
+                            f" {(1.0 / cc.Rc / cc.ureg.kelvin * low_ae).m:.15g} *"
+                            " invT);",
+                        )
+                    else:
+                        cw.writer(
+                            fstream,
+                            f"           * exp({low_beta:.15g} * logT -"
+                            f" {(1.0 / cc.Rc / cc.ureg.kelvin * low_ae).m:.15g} *"
+                            " invT);",
+                        )
                 if is_troe:
-                    cw.writer(fstream, "const amrex::Real F = redP / (1.0 + redP);")
                     f_smp = redp_smp / (1.0 + redp_smp)
-                    write_troe(fstream, troe)
                     logpred_smp = sme.log(redp_smp, 10)
                     int_smp = 0.0
                     if abs(troe[1]) > 1.0e-100:
@@ -729,7 +795,6 @@ def production_rate(
                         troe_n_smp - 0.14 * (troe_c_smp + logpred_smp)
                     )
                     f_troe_smp = pow(10, logfcent_smp / (1.0 + troe_smp * troe_smp))
-                    cw.writer(fstream, "Corr = F * F_troe;")
                     corr_smp = f_smp * f_troe_smp
                     qf_smp = corr_smp * k_f_smp * forward_sc_smp
                 elif is_sri:
@@ -776,9 +841,9 @@ def production_rate(
                     corr_smp = redp_smp / (1.0 + redp_smp)
                     qf_smp = corr_smp * k_f_smp * forward_sc_smp
             if not remove_forward:
-                corr = "" if alpha is None else "Corr * "
+                factor = "" if alpha is None else "Corr * "
                 cw.writer(
-                    fstream, f"const amrex::Real qf = {corr}k_f * ({forward_sc});"
+                    fstream, f"const amrex::Real qf = {factor}k_f * ({forward_sc});"
                 )
             if kc_conv_inv:
                 if alpha is None:
@@ -931,14 +996,13 @@ def production_rate_light(fstream, mechanism, species_info, reaction_info):
 
     # itroe = reaction_info.index[0:2]
     isri = reaction_info.index[1:3]
-    ilindemann = reaction_info.index[2:4]
+    # ilindemann = reaction_info.index[2:4]
     # i3body = reaction_info.index[3:5]
     # isimple = reaction_info.index[4:6]
     # ispecial = reaction_info.index[5:7]
 
     # ntroe = itroe[1] - itroe[0]
     nsri = isri[1] - isri[0]
-    nlindemann = ilindemann[1] - ilindemann[0]
     # n3body = i3body[1] - i3body[0]
     # nsimple = isimple[1] - isimple[0]
     # nspecial = ispecial[1] - ispecial[0]
@@ -1028,7 +1092,13 @@ def production_rate_light(fstream, mechanism, species_info, reaction_info):
             reaction_info,
             lambda r: enhancement_d_with_qss(mechanism, species_info, r),
         )
-        cu.write_shared_enhancements(fstream, tb_names)
+        log_names = cu.log_enhancements(
+            mechanism,
+            reaction_info,
+            lambda r: enhancement_d_with_qss(mechanism, species_info, r),
+            tb_names,
+        )
+        cu.write_shared_enhancements(fstream, tb_names, log_names)
 
         # Loop like you're going through them in the mech.Linp order
         for orig_idx, _ in reaction_info.idxmap.items():
@@ -1134,22 +1204,39 @@ def production_rate_light(fstream, mechanism, species_info, reaction_info):
             else:
                 alpha = enhancement_d_with_qss(mechanism, species_info, reaction)
                 alpha = tb_names.get(alpha, alpha)
-                cu.write_collider(fstream, "amrex::Real Corr", "Corr", alpha, reaction)
-                cw.writer(
-                    fstream,
-                    f"const amrex::Real redP = Corr / k_f * {low_pef.m:.15g} ",
-                )
-                cw.writer(
-                    fstream,
-                    f"           * exp({low_beta:.15g} * logT -"
-                    f" {(1.0 / cc.Rc / cc.ureg.kelvin * low_ae).m:.15g} *"
-                    " invT);",
+                corr = write_falloff_collider(
+                    fstream, "amrex::Real Corr", alpha, reaction, log_names, is_troe
                 )
                 if is_troe:
-                    cw.writer(fstream, "const amrex::Real F = redP / (1.0 + redP);")
-                    write_troe(fstream, troe)
-                    cw.writer(fstream, "Corr = F * F_troe;")
-                elif is_sri:
+                    ln_pr = cu.ln_reduced_pressure(
+                        cu.ln_collider(alpha, reaction, log_names),
+                        pef,
+                        beta,
+                        ae,
+                        low_pef.m,
+                        low_beta,
+                        low_ae,
+                    )
+                    write_troe_falloff(
+                        fstream,
+                        "const amrex::Real redP",
+                        "const amrex::Real F",
+                        corr,
+                        ln_pr,
+                        troe,
+                    )
+                else:
+                    cw.writer(
+                        fstream,
+                        f"const amrex::Real redP = Corr / k_f * {low_pef.m:.15g} ",
+                    )
+                    cw.writer(
+                        fstream,
+                        f"           * exp({low_beta:.15g} * logT -"
+                        f" {(1.0 / cc.Rc / cc.ureg.kelvin * low_ae).m:.15g} *"
+                        " invT);",
+                    )
+                if is_sri:
                     cw.writer(fstream, "const amrex::Real F = redP / (1.0 + redP);")
                     cw.writer(fstream, "const amrex::Real logPred = log10(redP);")
                     cw.writer(fstream, "X = 1.0 / (1.0 + logPred*logPred);")
@@ -1175,12 +1262,12 @@ def production_rate_light(fstream, mechanism, species_info, reaction_info):
                         f" exp({sri[4]:.15g} * logT) : 1.0);",
                     )
                     cw.writer(fstream, "Corr = F * F_sri;")
-                elif nlindemann > 0:
+                elif is_lindemann:
                     cw.writer(fstream, "Corr = redP / (1.0 + redP);")
             if not remove_forward:
-                corr = "" if alpha is None else "Corr * "
+                factor = "" if alpha is None else "Corr * "
                 cw.writer(
-                    fstream, f"const amrex::Real qf = {corr}k_f * ({forward_sc});"
+                    fstream, f"const amrex::Real qf = {factor}k_f * ({forward_sc});"
                 )
             if kc_conv_inv:
                 if alpha is None:
