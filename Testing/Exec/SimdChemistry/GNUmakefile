@@ -71,3 +71,33 @@ $(BUILD)/bench_gpu_%: bench_gpu.cu chem_arrays.H $(BUILD)/mechanism.H \
 	$(NVCC) $(NVCCFLAGS) $(GPU_DEFINES) -DBENCH_UNROLL=$(if $(filter unrolled,$*),1,0) \
 	  -I. -I$(BUILD)/gpu -I$(BUILD) -I$(PELE_PHYSICS_HOME)/Source -I$(AMREX_HOME)/Src/Base \
 	  $< -o $@ 2> $@.ptxas || (cat $@.ptxas; false)
+
+# AMReX's SIMD support (AMReX_SIMD.H, vir-simd): one kernel,
+# production_kernel.H, for CPU packs of cells (amrex::ParallelForSIMD) and
+# GPU threads.
+#   make MECH=drm19 VIR_SIMD=/path/to/vir-simd amrex && ./build/drm19/bench_amrex
+#   make MECH=drm19 amrex-gpu && ./build/drm19/bench_amrex_gpu
+VIR_SIMD ?= $(error set VIR_SIMD to a vir-simd checkout (header-only))
+SIMD_DEFINES = $(AMREX_DEFINES) -DAMREX_USE_SIMD
+
+.PHONY: amrex amrex-gpu
+amrex: $(BUILD)/bench_amrex
+amrex-gpu: $(BUILD)/bench_amrex_gpu
+
+$(BUILD)/simd/AMReX_Config.H:
+	mkdir -p $(BUILD)/simd
+	python3 $(AMREX_HOME)/Tools/libamrex/mkconfig.py --defines="$(SIMD_DEFINES)" \
+	  --comp=gnu --allow-different-compiler=TRUE > $@
+
+$(BUILD)/mechanism_amrex.H: make_template.py $(BUILD)/mechanism.H
+	python3 make_template.py $(BUILD)/mechanism.H $@ simd_math_amrex.H
+
+$(BUILD)/bench_amrex: bench_amrex.cpp production_kernel.H simd_math_amrex.H \
+                      $(BUILD)/mechanism_amrex.H $(BUILD)/simd/AMReX_Config.H
+	$(CXX) $(CXXFLAGS) $(SIMD_DEFINES) -I. -I$(BUILD)/simd -I$(BUILD) \
+	  -I$(PELE_PHYSICS_HOME)/Source -I$(AMREX_HOME)/Src/Base -I$(VIR_SIMD) $< -o $@ -lmvec
+
+$(BUILD)/bench_amrex_gpu: bench_amrex_gpu.cu production_kernel.H simd_math_amrex.H \
+                          $(BUILD)/mechanism_amrex.H $(BUILD)/gpu/AMReX_Config.H
+	$(NVCC) $(NVCCFLAGS) $(GPU_DEFINES) -I. -I$(BUILD)/gpu -I$(BUILD) \
+	  -I$(PELE_PHYSICS_HOME)/Source -I$(AMREX_HOME)/Src/Base $< -o $@ 2> $@.ptxas || (cat $@.ptxas; false)

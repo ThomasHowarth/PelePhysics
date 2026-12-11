@@ -7,6 +7,9 @@
 #include <experimental/simd>
 #include <immintrin.h>
 
+#ifndef AMREX_GPU_HOST_DEVICE
+#define AMREX_GPU_HOST_DEVICE
+#endif
 #ifndef AMREX_FORCE_INLINE
 #define AMREX_FORCE_INLINE inline __attribute__((always_inline))
 #endif
