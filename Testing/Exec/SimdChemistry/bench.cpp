@@ -10,6 +10,7 @@
 
 #include "mechanism.H"
 #include "mechanism_simd.H"
+#include "chem_arrays.H"
 
 using V = pele_simd::native;
 constexpr int NS = NUM_SPECIES;
@@ -37,6 +38,17 @@ templ(int n, const double* T, const double* sc, double* wdot)
 }
 
 __attribute__((noinline)) void
+loops(int n, const double* T, const double* sc, double* wdot)
+{
+  for (int i = 0; i < n; ++i) {
+    double c[NS], w[NS];
+    for (int k = 0; k < NS; ++k) c[k] = sc[k * n + i];
+    pele_arrays::productionRate(w, c, T[i]);
+    for (int k = 0; k < NS; ++k) wdot[k * n + i] = w[k];
+  }
+}
+
+__attribute__((noinline)) void
 packed(int n, const double* T, const double* sc, double* wdot)
 {
   namespace stdx = std::experimental;
@@ -55,7 +67,7 @@ int main()
   std::uniform_real_distribution<double> u(0.0, 1.0);
   std::vector<double> T(n), sc(n * NS);
   for (int i = 0; i < n; ++i) T[i] = 300.0 + 2500.0 * u(rng);
-  for (auto& c : sc) c = 1e-6 * std::pow(10.0, -6.0 * u(rng));
+  for (auto& c : sc) c = 10.0 * std::pow(10.0, -6.0 * u(rng));
   std::vector<double> ref(n * NS), out(n * NS);
   scalar(n, T.data(), sc.data(), ref.data());
 
@@ -78,6 +90,7 @@ int main()
   };
   double s0 = time("scalar (generated)", scalar);
   time("template<double>", templ);
+  time("loops over tables", loops);
   double s2 = time("template<simd>, libmvec", packed);
   std::printf("speedup %.2fx with %zu lanes\n", s0 / s2, V::size());
 }

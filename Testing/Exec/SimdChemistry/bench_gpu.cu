@@ -1,0 +1,90 @@
+// Prototype GPU benchmark: CEPTR's generated (straight-line) productionRate
+// against the data-driven form over tables in constant memory (chem_arrays.H),
+// as loops (BENCH_UNROLL=0) or fully unrolled (BENCH_UNROLL=1). One thread
+// per cell, SoA inputs and outputs, as in Pele.
+#include <cmath>
+#include <cstdio>
+#include <random>
+#include <vector>
+
+#include "mechanism.H"
+#if BENCH_UNROLL
+#define PELE_UNROLL PELE_PRAGMA(unroll)
+#endif
+#include "chem_arrays.H"
+
+constexpr int NS = NUM_SPECIES;
+
+#define CHECK(x)                                                              \
+  do {                                                                        \
+    cudaError_t e = (x);                                                      \
+    if (e != cudaSuccess) {                                                   \
+      std::printf("%s:%d %s\n", __FILE__, __LINE__, cudaGetErrorString(e));   \
+      std::exit(1);                                                           \
+    }                                                                         \
+  } while (0)
+
+template <int Form>
+__global__ void __launch_bounds__(128)
+kernel(int n, const double* __restrict__ T, const double* __restrict__ sc,
+       double* __restrict__ wdot)
+{
+  const int i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i >= n) return;
+  double c[NS], w[NS];
+  for (int k = 0; k < NS; ++k) c[k] = sc[k * n + i];
+  if constexpr (Form == 0) {
+    productionRate(w, c, T[i]);
+  } else {
+    pele_arrays::productionRate(w, c, T[i]);
+  }
+  for (int k = 0; k < NS; ++k) wdot[k * n + i] = w[k];
+}
+
+int main()
+{
+  const int n = 1 << 20;
+  std::mt19937 rng(1);
+  std::uniform_real_distribution<double> u(0.0, 1.0);
+  std::vector<double> T(n), sc(size_t(n) * NS);
+  for (auto& t : T) t = 300.0 + 2500.0 * u(rng);
+  for (auto& c : sc) c = 10.0 * std::pow(10.0, -6.0 * u(rng));
+  double *dT, *dsc, *dw;
+  CHECK(cudaMalloc(&dT, n * sizeof(double)));
+  CHECK(cudaMalloc(&dsc, sc.size() * sizeof(double)));
+  CHECK(cudaMalloc(&dw, sc.size() * sizeof(double)));
+  CHECK(cudaMemcpy(dT, T.data(), n * sizeof(double), cudaMemcpyHostToDevice));
+  CHECK(cudaMemcpy(dsc, sc.data(), sc.size() * sizeof(double), cudaMemcpyHostToDevice));
+  std::vector<double> ref(sc.size()), out(sc.size());
+  cudaEvent_t e0, e1;
+  cudaEventCreate(&e0);
+  cudaEventCreate(&e1);
+  const int threads = 128, blocks = (n + threads - 1) / threads;
+  auto run = [&](const char* name, auto k, std::vector<double>& res) {
+    cudaFuncAttributes a;
+    CHECK(cudaFuncGetAttributes(&a, k));
+    k<<<blocks, threads>>>(n, dT, dsc, dw);
+    CHECK(cudaDeviceSynchronize());
+    const int reps = 10;
+    cudaEventRecord(e0);
+    for (int r = 0; r < reps; ++r) k<<<blocks, threads>>>(n, dT, dsc, dw);
+    cudaEventRecord(e1);
+    CHECK(cudaEventSynchronize(e1));
+    float ms;
+    cudaEventElapsedTime(&ms, e0, e1);
+    CHECK(cudaMemcpy(res.data(), dw, res.size() * sizeof(double), cudaMemcpyDeviceToHost));
+    double worst = 0.0;
+    for (int s = 0; s < NS; ++s) {
+      double scale = 0.0;
+      for (int i = 0; i < n; ++i) scale = std::fmax(scale, std::fabs(ref[size_t(s) * n + i]));
+      for (int i = 0; i < n; ++i)
+        worst = std::fmax(worst, std::fabs(res[size_t(s) * n + i] - ref[size_t(s) * n + i]) / scale);
+    }
+    std::printf("%-28s %8.3f ns/cell  %3d regs  %5zu B local  %6zu B const  max diff %.1e\n",
+                name, 1e6 * ms / (double(reps) * n), a.numRegs, a.localSizeBytes,
+                a.constSizeBytes, worst);
+    return ms;
+  };
+  run("generated (straight-line)", kernel<0>, ref);
+  run(BENCH_UNROLL ? "tables, unrolled" : "tables, loops", kernel<1>, out);
+}
