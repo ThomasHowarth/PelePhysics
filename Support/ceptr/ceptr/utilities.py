@@ -165,6 +165,16 @@ def qss_sorted_phase_space(mechanism, species_info, reaction, reagents, syms=Non
         return "*".join(phi), out_smp
 
 
+def low_pressure_pef(reaction, dim):
+    """Return a falloff's low-pressure pre-exponential factor, in base units.
+
+    k_0 is one concentration order above k_inf, whose reaction order (without
+    the collider) is dim.
+    """
+    ctuc = prefactor_units(cc.ureg("kmol/m**3"), -dim)
+    return (reaction.rate.low_rate.pre_exponential_factor * ctuc).to_base_units()
+
+
 def phase_space_units(reagents):
     """Return dimension for phase space."""
     dim = 0.0

@@ -9,7 +9,12 @@
 // standard output, in CGS units, one quantity per line ("name v0 v1 ..."),
 // with species in the caller's order and reactions in the mechanism file's
 // order.
+//
+// Built with CHECK_JACOBIAN, it also writes the analytical Jacobian of the
+// production rates at constant volume (aJacobian) and central differences of
+// productionRate, for the comparison of the two.
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -208,6 +213,49 @@ main(int argc, char* argv[])
       amrex::Real wdot[NUM_SPECIES];
       CKWC(T, c, wdot);
       write("net_production_rates", species(wdot));
+    }
+#endif
+
+#ifdef CHECK_JACOBIAN
+    // d wdot_k / d c_j for the species j and T (the last column), each
+    // column with the species in the caller's order, in the SI units of
+    // productionRate and aJacobian
+    {
+      constexpr int N1 = NUM_SPECIES + 1;
+      std::vector<amrex::Real> J(N1 * N1);
+      amrex::Real sc[NUM_SPECIES];
+      for (int k = 0; k < NUM_SPECIES; ++k) {
+        sc[k] = 1e6 * c[k];
+      }
+      aJacobian(J.data(), sc, T, 0);
+      std::vector<amrex::Real> jac, fd;
+      for (int jc = 0; jc <= NUM_SPECIES; ++jc) {
+        const int j = jc < NUM_SPECIES ? sp[jc] : NUM_SPECIES;
+        amrex::Real scp[NUM_SPECIES], scm[NUM_SPECIES];
+        std::copy(sc, sc + NUM_SPECIES, scp);
+        std::copy(sc, sc + NUM_SPECIES, scm);
+        const amrex::Real h = 1e-6 * (j < NUM_SPECIES ? sc[j] : T);
+        amrex::Real Tp = T, Tm = T;
+        if (j < NUM_SPECIES) {
+          scp[j] += h;
+          scm[j] -= h;
+        } else {
+          Tp += h;
+          Tm -= h;
+        }
+        amrex::Real wp[NUM_SPECIES], wm[NUM_SPECIES], dw[NUM_SPECIES];
+        productionRate(wp, scp, Tp);
+        productionRate(wm, scm, Tm);
+        for (int k = 0; k < NUM_SPECIES; ++k) {
+          dw[k] = (wp[k] - wm[k]) / (2.0 * h);
+        }
+        const auto jac_j = species(&J[j * N1]);
+        const auto fd_j = species(dw);
+        jac.insert(jac.end(), jac_j.begin(), jac_j.end());
+        fd.insert(fd.end(), fd_j.begin(), fd_j.end());
+      }
+      write("jacobian", jac);
+      write("jacobian_fd", fd);
     }
 #endif
 

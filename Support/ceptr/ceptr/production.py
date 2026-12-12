@@ -240,9 +240,7 @@ def production_rate(
                     / cc.ureg.kmol
                 ).to(aeuc)
 
-                low_pef = (
-                    reaction.rate.low_rate.pre_exponential_factor * ctuc
-                ).to_base_units()
+                low_pef = cu.low_pressure_pef(reaction, dim)
                 low_beta = reaction.rate.low_rate.temperature_exponent
                 low_ae = (
                     reaction.rate.low_rate.activation_energy
@@ -286,8 +284,7 @@ def production_rate(
                 cu.write_collider(fstream, "Corr ", "Corr", alpha, reaction)
                 cw.writer(
                     fstream,
-                    "redP = Corr / k_f *"
-                    f" {10 ** (-dim * 6) * low_pef.m * 10**3**dim:.15g} ",
+                    f"redP = Corr / k_f * {low_pef.m:.15g} ",
                 )
                 if (low_beta == 0) and (low_ae.m == 0):
                     cw.writer(
@@ -607,9 +604,7 @@ def production_rate(
                     / cc.ureg.kmol
                 ).to(aeuc)
 
-                low_pef = (
-                    reaction.rate.low_rate.pre_exponential_factor * ctuc
-                ).to_base_units()
+                low_pef = cu.low_pressure_pef(reaction, dim)
                 low_beta = reaction.rate.low_rate.temperature_exponent
                 low_ae = (
                     reaction.rate.low_rate.activation_energy
@@ -659,14 +654,12 @@ def production_rate(
                 )
                 cu.write_collider(fstream, "amrex::Real Corr", "Corr", alpha, reaction)
                 corr_smp = alpha_smp
+                low_coeff = low_pef.m
                 cw.writer(
                     fstream,
-                    "const amrex::Real redP = Corr / k_f *"
-                    f" {10 ** (-dim * 6) * low_pef.m * 10**3**dim:.15g} ",
+                    f"const amrex::Real redP = Corr / k_f * {low_coeff:.15g} ",
                 )
-                redp_smp = (
-                    corr_smp / k_f_smp * (10 ** (-dim * 6) * low_pef.m * 10 ** (3**dim))
-                )
+                redp_smp = corr_smp / k_f_smp * low_coeff
                 if (low_beta == 0) and (low_ae.m == 0):
                     cw.writer(
                         fstream,
@@ -1123,9 +1116,7 @@ def production_rate_light(fstream, mechanism, species_info, reaction_info):
                     / cc.ureg.kmol
                 ).to(aeuc)
 
-                low_pef = (
-                    reaction.rate.low_rate.pre_exponential_factor * ctuc
-                ).to_base_units()
+                low_pef = cu.low_pressure_pef(reaction, dim)
                 low_beta = reaction.rate.low_rate.temperature_exponent
                 low_ae = (
                     reaction.rate.low_rate.activation_energy
@@ -1165,8 +1156,7 @@ def production_rate_light(fstream, mechanism, species_info, reaction_info):
                 cu.write_collider(fstream, "amrex::Real Corr", "Corr", alpha, reaction)
                 cw.writer(
                     fstream,
-                    "const amrex::Real redP = Corr / k_f *"
-                    f" {10 ** (-dim * 6) * low_pef.m * 10**3**dim:.15g} ",
+                    f"const amrex::Real redP = Corr / k_f * {low_pef.m:.15g} ",
                 )
                 cw.writer(
                     fstream,
