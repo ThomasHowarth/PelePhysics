@@ -38,7 +38,7 @@ def troe_ln_pr(alpha, reaction, log_names, pef, beta, ae, low_pef, low_beta, low
     )
 
 
-def write_troe_falloff(fstream, declare, corr, ln_pr, troe):
+def write_troe_falloff(fstream, declare, corr, ln_pr, troe, fcent_names):
     """Write Corr = F * F_troe, the Troe falloff, from ln_pr, the C++ ln(Pr).
 
     corr declares or names Corr (see write_falloff_collider); redP and F
@@ -48,23 +48,32 @@ def write_troe_falloff(fstream, declare, corr, ln_pr, troe):
     cw.writer(fstream, f"const amrex::Real lnPred = {ln_pr};")
     cw.writer(fstream, f"{const}redP = exp(lnPred);")
     cw.writer(fstream, f"{const}F = redP / (1.0 + redP);")
-    cu.write_troe(fstream, troe)
+    cu.write_troe(fstream, troe, fcent_names)
     cw.writer(fstream, f"{corr} = F * F_troe;")
 
 
-def declare_written_enhancements(fstream, mechanism, species_info, reaction_info):
-    """Declare the shared enhancements of the reactions productionRate writes.
+def declare_shared(fstream, mechanism, species_info, reactions):
+    """Declare what several of the reactions share, and return the names.
 
-    It skips the reactions of QSS species only (see cu.only_qss_species).
+    The enhancements and their logarithms (see
+    cu.declare_shared_enhancements) and ln(Fcent) (see
+    cu.declare_shared_fcents), counted over the reactions written.
     """
-    return cu.declare_shared_enhancements(
+    reactions = list(reactions)
+    tb_names, log_names = cu.declare_shared_enhancements(
         fstream,
-        (
-            r
-            for r in map(mechanism.reaction, reaction_info.idxmap)
-            if not cu.only_qss_species(species_info, r)
-        ),
+        reactions,
         lambda r: enhancement_d_with_qss(mechanism, species_info, r),
+    )
+    return tb_names, log_names, cu.declare_shared_fcents(fstream, reactions)
+
+
+def written_reactions(mechanism, species_info, reaction_info):
+    """Return the reactions productionRate writes: not those of QSS species only."""
+    return (
+        r
+        for r in map(mechanism.reaction, reaction_info.idxmap)
+        if not cu.only_qss_species(species_info, r)
     )
 
 
@@ -195,10 +204,11 @@ def production_rate(
             cw.writer(fstream, "mixture += sc_qss[i];")
             cw.writer(fstream, "}")
             cw.writer(fstream)
-        tb_names, log_names = cu.declare_shared_enhancements(
+        tb_names, log_names, fcent_names = declare_shared(
             fstream,
+            mechanism,
+            species_info,
             map(mechanism.reaction, reaction_info.idxmap),
-            lambda r: enhancement_d_with_qss(mechanism, species_info, r),
         )
 
         # Kc stuff
@@ -362,7 +372,7 @@ def production_rate(
                         low_ae,
                     )
                     cw.writer(fstream, "{")
-                    write_troe_falloff(fstream, False, corr, ln_pr, troe)
+                    write_troe_falloff(fstream, False, corr, ln_pr, troe, fcent_names)
                     cw.writer(fstream, "}")
                     cw.writer(fstream, f"qf[{idx}] *= Corr * k_f;")
                 else:
@@ -551,8 +561,11 @@ def production_rate(
             cw.writer(fstream, "comp_sc_qss(sc_qss, qf_qss, qr_qss);")
             cw.writer(fstream)
 
-        tb_names, log_names = declare_written_enhancements(
-            fstream, mechanism, species_info, reaction_info
+        tb_names, log_names, fcent_names = declare_shared(
+            fstream,
+            mechanism,
+            species_info,
+            written_reactions(mechanism, species_info, reaction_info),
         )
 
         # Loop like you're going through them in the mech.Linp order
@@ -714,7 +727,7 @@ def production_rate(
                         low_beta,
                         low_ae,
                     )
-                    write_troe_falloff(fstream, True, corr, ln_pr, troe)
+                    write_troe_falloff(fstream, True, corr, ln_pr, troe, fcent_names)
                 else:
                     cw.writer(
                         fstream,
@@ -1034,8 +1047,11 @@ def production_rate_light(fstream, mechanism, species_info, reaction_info):
             cw.writer(fstream, "comp_sc_qss(sc_qss, qf_qss, qr_qss);")
             cw.writer(fstream)
 
-        tb_names, log_names = declare_written_enhancements(
-            fstream, mechanism, species_info, reaction_info
+        tb_names, log_names, fcent_names = declare_shared(
+            fstream,
+            mechanism,
+            species_info,
+            written_reactions(mechanism, species_info, reaction_info),
         )
 
         # Loop like you're going through them in the mech.Linp order
@@ -1157,7 +1173,7 @@ def production_rate_light(fstream, mechanism, species_info, reaction_info):
                         low_beta,
                         low_ae,
                     )
-                    write_troe_falloff(fstream, True, corr, ln_pr, troe)
+                    write_troe_falloff(fstream, True, corr, ln_pr, troe, fcent_names)
                 else:
                     cw.writer(
                         fstream,

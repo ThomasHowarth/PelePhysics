@@ -329,6 +329,45 @@ def test_shared_enhancements_of_written_reactions():
     assert stream.getvalue() == ""
 
 
+def test_troe_fcent_folding():
+    """Fcent's exponentials that are exactly 0 or 1 at every temperature fold.
+
+    Sentinel T3, T1 and T2 make them so: then ln(Fcent) is a literal, equal
+    to the logarithm of the value Fcent would evaluate to.
+    """
+    # LiDryer's H + O2 (+M): T3 = 1e-30, T1 = 1e30
+    expression, value = cu.troe_fcent([0.8, 1.0e-30, 1.0e30])
+    assert expression == "0.8"
+    assert value == 0.8
+    assert cu.ln_fcent([0.8, 1.0e-30, 1.0e30]) == repr(math.log(0.8))
+    # A large T2 makes exp(-T2/T) 0; a small one would not fold
+    assert cu.troe_fcent([0.5, 1.0e-30, 1.0e30, 1.0e30])[1] == 0.5
+    assert cu.troe_fcent([0.5, 1.0e-30, 1.0e30, 1.0])[1] is None
+    # Ordinary coefficients stay as they are
+    expression, value = cu.troe_fcent([0.7, 100.0, 2000.0, 5000.0])
+    assert value is None
+    assert cu.ln_fcent([0.7, 100.0, 2000.0, 5000.0]) == f"log({expression})"
+    for x in (746.0, 1.0e30):
+        assert math.exp(-x) == 0.0
+    assert math.exp(-(2.0**-55)) == 1.0
+
+
+def test_shared_fcents():
+    """ln(Fcent) is declared once for Troe coefficients several reactions use."""
+    gas = ct.Solution("gri30.yaml")
+    troe = [r for r in gas.reactions() if cu.uses_log_reduced_pressure(r)]
+    duplicate = troe[0]
+    stream = io.StringIO()
+    names = cu.declare_shared_fcents(stream, [duplicate, duplicate, troe[1]])
+    key = tuple(duplicate.rate.falloff_coeffs)
+    assert names == {key: "lnFcent0"}
+    assert f"const amrex::Real lnFcent0 = {cu.ln_fcent(key)};" in stream.getvalue()
+    assert cu.ln_fcent(key, names) == "lnFcent0"
+    stream = io.StringIO()
+    assert cu.declare_shared_fcents(stream, troe[:1]) == {}
+    assert stream.getvalue() == ""
+
+
 PLOG_SUM = {
     "equation": "H + HO2 <=> H2 + O2",
     "type": "pressure-dependent-Arrhenius",
