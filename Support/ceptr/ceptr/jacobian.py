@@ -573,7 +573,7 @@ def ajac_reaction_d(
     falloff = reaction.rate.type == "falloff"
     plog_sums = None
     is_troe = reaction.rate.sub_type == "Troe"
-    is_sri = reaction.rate.sub_type == "Sri"
+    is_sri = reaction.rate.sub_type == "SRI"
     is_lindemann = reaction.rate.sub_type == "Lindemann"
     aeuc = cu.activation_energy_units()
     if not third_body and not falloff and not plog:
@@ -786,8 +786,33 @@ def ajac_reaction_d(
         cw.writer(fstream, "dlogfPrdT = dlogPrdT / (1.0+Pr);")
         #
         if is_sri:
+            # F = d * T^e * A^X, A = a exp(-b/T) + exp(-T/c), X = 1/(1 + logPr^2)
             cw.writer(fstream, cw.comment("SRI form"))
-            raise NotImplementedError("FIXME: sri not supported in _ajac_reaction yet")
+            a, b, c, d, e = [*reaction.rate.falloff_coeffs, 1.0, 0.0][:5]
+            cw.writer(fstream, "logPr = log10(Pr);")
+            cw.writer(fstream, "{")
+            cw.writer(fstream, "const amrex::Real X = 1.0 / (1.0 + logPr*logPr);")
+            cw.writer(
+                fstream, f"const amrex::Real sri_ab = {a:.15g} * exp({-b:.15g} * invT);"
+            )
+            if c != 0:
+                cw.writer(fstream, f"const amrex::Real sri_c = exp(-T / {c:.15g});")
+                cw.writer(fstream, "const amrex::Real sri = sri_ab + sri_c;")
+                dsri = f"sri_ab * {b:.15g} * invT2 - sri_c / {c:.15g}"
+            else:
+                cw.writer(fstream, "const amrex::Real sri = sri_ab;")
+                dsri = f"sri_ab * {b:.15g} * invT2"
+            cw.writer(
+                fstream,
+                f"F = {d:.15g} * exp(X * log(sri) + {e:.15g} * logT);",
+            )
+            cw.writer(fstream, "dlogFdlogPr = -2.0 * logPr * X * X * log10(sri);")
+            cw.writer(
+                fstream,
+                f"dlogFdT = log10e * ({e:.15g} * invT + X * ({dsri}) / sri)"
+                " + dlogFdlogPr * dlogPrdT;",
+            )
+            cw.writer(fstream, "}")
         elif is_troe:
             cw.writer(fstream, cw.comment("Troe form"))
             troe = reaction.rate.falloff_coeffs

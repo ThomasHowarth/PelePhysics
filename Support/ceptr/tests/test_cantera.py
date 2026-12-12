@@ -222,11 +222,6 @@ CASES = {
     "SRI": Case(
         "SRI falloff (3 and 5 parameters), Troe, Lindemann, third bodies",
         SRI_YAML,
-        xfail=(
-            "CEPTR looks for the falloff type 'Sri', Cantera names it 'SRI':"
-            " SRI reactions are rejected as unrecognized",
-            "Unrecognized reaction rate type falloff, SRI",
-        ),
     ),
 }
 

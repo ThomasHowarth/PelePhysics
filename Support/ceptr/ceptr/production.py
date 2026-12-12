@@ -199,7 +199,7 @@ def production_rate(
                 plog = False
             falloff = reaction.rate.type == "falloff"
             is_troe = reaction.rate.sub_type == "Troe"
-            is_sri = reaction.rate.sub_type == "Sri"
+            is_sri = reaction.rate.sub_type == "SRI"
             is_lindemann = reaction.rate.sub_type == "Lindemann"
             aeuc = cu.activation_energy_units()
             plog_sums = None
@@ -254,7 +254,6 @@ def production_rate(
                     ntroe = len(troe)
                 elif is_sri:
                     sri = reaction.rate.falloff_coeffs
-                    nsri = len(sri)
                 elif is_lindemann:
                     pass
                 else:
@@ -363,27 +362,7 @@ def production_rate(
                     cw.writer(fstream, "F = redP / (1.0 + redP);")
                     cw.writer(fstream, "logPred = log10(redP);")
                     cw.writer(fstream, "X = 1.0 / (1.0 + logPred*logPred);")
-                    if sri[1] < 0:
-                        cw.writer(
-                            fstream,
-                            f"F_sri = exp(X * log({sri[0]:.15g} *"
-                            f" exp({-sri[1]:.15g}*invT)",
-                        )
-                    else:
-                        cw.writer(
-                            fstream,
-                            f"F_sri = exp(X * log({sri[0]:.15g} *"
-                            f" exp(-{sri[1]:.15g}*invT)",
-                        )
-                    if sri[2] > 1.0e-100:
-                        cw.writer(fstream, f"   +  exp(logT/{sri[2]:.15g}) ")
-                    else:
-                        cw.writer(fstream, "   +  0. ")
-                    cw.writer(
-                        fstream,
-                        f"   *  ({nsri} > 3 ?"
-                        f" {sri[3]:.15g}*exp({sri[4]:.15g}*logT : 1.0);",
-                    )
+                    cw.writer(fstream, f"F_sri = {cu.sri_code(sri)};")
                     cw.writer(fstream, "Corr = F * F_sri;")
                     cw.writer(fstream, f"qf[{idx}] *= Corr * k_f;")
                 elif nlindemann > 0:
@@ -566,7 +545,7 @@ def production_rate(
                 plog = False
             falloff = reaction.rate.type == "falloff"
             is_troe = reaction.rate.sub_type == "Troe"
-            is_sri = reaction.rate.sub_type == "Sri"
+            is_sri = reaction.rate.sub_type == "SRI"
             is_lindemann = reaction.rate.sub_type == "Lindemann"
             aeuc = cu.activation_energy_units()
             plog_sums = None
@@ -621,7 +600,6 @@ def production_rate(
                     ntroe = len(troe)
                 elif is_sri:
                     sri = reaction.rate.falloff_coeffs
-                    nsri = len(sri)
                 elif is_lindemann:
                     pass
                 else:
@@ -772,39 +750,18 @@ def production_rate(
                     cw.writer(fstream, "const amrex::Real logPred = log10(redP);")
                     logpred_smp = sme.log(redp_smp, 10)
                     cw.writer(fstream, "X = 1.0 / (1.0 + logPred*logPred);")
-                    # x_smp = 1.0 / (1.0 + logpred_smp * logpred_smp)
-                    if sri[1] < 0:
-                        cw.writer(
-                            fstream,
-                            f"F_sri = exp(X * log({sri[0]:.15g} *"
-                            f" exp({-sri[1]:.15g} * invT)",
-                        )
-                        if syms is not None:
-                            raise NotImplementedError("Not done for now")
-                    else:
-                        cw.writer(
-                            fstream,
-                            f"F_sri = exp(X * log({sri[0]:.15g} *"
-                            f" exp(-{sri[1]:.15g} * invT)",
-                        )
-                        if syms is not None:
-                            raise NotImplementedError("Not done for now")
-                    if sri[2] > 1.0e-100:
-                        cw.writer(fstream, f"   +  exp(logT / {sri[2]:.15g}) ")
-                        if syms is not None:
-                            raise NotImplementedError("Not done for now")
-                    else:
-                        cw.writer(fstream, "   +  0. ")
-                        if syms is not None:
-                            raise NotImplementedError("Not done for now")
-                    cw.writer(
-                        fstream,
-                        f"   *  ({nsri} > 3 ? {sri[3]:.15g} *"
-                        f" exp({sri[4]:.15g} * logT) : 1.0);",
+                    x_smp = 1.0 / (1.0 + logpred_smp * logpred_smp)
+                    cw.writer(fstream, f"F_sri = {cu.sri_code(sri)};")
+                    a, b, c, d, e = [*sri, 1.0, 0.0][:5]
+                    base_smp = a * sme.exp(-b * syms.invT_smp)
+                    if c != 0:
+                        base_smp += sme.exp(-syms.T_smp / c)
+                    f_sri_smp = d * sme.exp(
+                        x_smp * sme.log(base_smp) + e * syms.logT_smp
                     )
-                    if syms is not None:
-                        raise NotImplementedError("Not done for now")
                     cw.writer(fstream, "Corr = F * F_sri;")
+                    corr_smp = f_smp * f_sri_smp
+                    qf_smp = corr_smp * k_f_smp * forward_sc_smp
                 elif nlindemann > 0:
                     cw.writer(fstream, "Corr = redP / (1.0 + redP);")
                     corr_smp = redp_smp / (1.0 + redp_smp)
@@ -1091,7 +1048,7 @@ def production_rate_light(fstream, mechanism, species_info, reaction_info):
             third_body = reaction.third_body is not None
             falloff = reaction.rate.type == "falloff"
             is_troe = reaction.rate.sub_type == "Troe"
-            is_sri = reaction.rate.sub_type == "Sri"
+            is_sri = reaction.rate.sub_type == "SRI"
             is_lindemann = reaction.rate.sub_type == "Lindemann"
             aeuc = cu.activation_energy_units()
             if not third_body and not falloff:
@@ -1138,7 +1095,6 @@ def production_rate_light(fstream, mechanism, species_info, reaction_info):
                     is_troe = True
                 elif is_sri:
                     sri = reaction.rate.falloff_coeffs
-                    nsri = len(sri)
                 elif is_lindemann:
                     pass
                 else:
@@ -1225,27 +1181,7 @@ def production_rate_light(fstream, mechanism, species_info, reaction_info):
                     cw.writer(fstream, "const amrex::Real F = redP / (1.0 + redP);")
                     cw.writer(fstream, "const amrex::Real logPred = log10(redP);")
                     cw.writer(fstream, "X = 1.0 / (1.0 + logPred*logPred);")
-                    if sri[1] < 0:
-                        cw.writer(
-                            fstream,
-                            f"F_sri = exp(X * log({sri[0]:.15g} *"
-                            f" exp({-sri[1]:.15g} * invT)",
-                        )
-                    else:
-                        cw.writer(
-                            fstream,
-                            f"F_sri = exp(X * log({sri[0]:.15g} *"
-                            f" exp(-{sri[1]:.15g} * invT)",
-                        )
-                    if sri[2] > 1.0e-100:
-                        cw.writer(fstream, f"   +  exp(logT / {sri[2]:.15g}) ")
-                    else:
-                        cw.writer(fstream, "   +  0. ")
-                    cw.writer(
-                        fstream,
-                        f"   *  ({nsri} > 3 ? {sri[3]:.15g} *"
-                        f" exp({sri[4]:.15g} * logT) : 1.0);",
-                    )
+                    cw.writer(fstream, f"F_sri = {cu.sri_code(sri)};")
                     cw.writer(fstream, "Corr = F * F_sri;")
                 elif nlindemann > 0:
                     cw.writer(fstream, "Corr = redP / (1.0 + redP);")

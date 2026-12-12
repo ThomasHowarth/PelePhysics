@@ -1482,7 +1482,7 @@ def qssa_coeff_functions(fstream, mechanism, species_info, reaction_info, syms):
         third_body = reaction.third_body is not None
         falloff = reaction.rate.type == "falloff"
         is_troe = reaction.rate.sub_type == "Troe"
-        is_sri = reaction.rate.sub_type == "Sri"
+        is_sri = reaction.rate.sub_type == "SRI"
         is_lindemann = reaction.rate.sub_type == "Lindemann"
         aeuc = cu.activation_energy_units()
         if not third_body and not falloff:
@@ -1527,9 +1527,10 @@ def qssa_coeff_functions(fstream, mechanism, species_info, reaction_info, syms):
                 troe = reaction.rate.falloff_coeffs
                 ntroe = len(troe)
             elif is_sri:
-                pass
-                # sri = reaction.rate.falloff_coeffs
-                # nsri = len(sri)
+                # Its rate would be written as Lindemann's
+                raise NotImplementedError(
+                    f"SRI falloff in a QSS reaction: {reaction.equation}"
+                )
             elif is_lindemann:
                 pass
             else:
@@ -1969,7 +1970,7 @@ def qssa_component_functions(
         third_body = reaction.third_body is not None
         falloff = reaction.rate.type == "falloff"
         is_troe = reaction.rate.sub_type == "Troe"
-        is_sri = reaction.rate.sub_type == "Sri"
+        is_sri = reaction.rate.sub_type == "SRI"
         is_lindemann = reaction.rate.sub_type == "Lindemann"
         aeuc = cu.activation_energy_units()
         if not third_body and not falloff:

@@ -459,6 +459,24 @@ def sorted_kc_exp_arg(mechanism, species_info, reaction, syms=None):
     return exparg
 
 
+def sri_code(coeffs):
+    """Return SRI's falloff factor as C++, given X = 1 / (1 + log10(Pr)^2).
+
+    F = d * T^e * (a * exp(-b / T) + exp(-T / c))^X, as in Cantera, which
+    gives d = 1 and e = 0 to the three-parameter form; c = 0 drops exp(-T / c).
+    """
+    a, b, c, d, e = [*coeffs, 1.0, 0.0][:5]
+    base = f"{a:.15g} * exp({-b:.15g} * invT)"
+    if c != 0:
+        base += f" + exp(-T / {c:.15g})"
+    code = f"exp(X * log({base}))"
+    if d != 1:
+        code = f"{d:.15g} * {code}"
+    if e != 0:
+        code += f" * exp({e:.15g} * logT)"
+    return code
+
+
 # Floor of a falloff collider concentration that can be zero (see
 # has_collider_floor), so that log10 of the reduced pressure stays finite
 COLLIDER_FLOOR = 1e-20
