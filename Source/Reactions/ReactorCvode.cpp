@@ -1589,10 +1589,7 @@ ReactorCvode::react(
   amrex::Gpu::streamSynchronize();
   allocUserData(udata, ncells, A, stream);
 
-  // Fill user_data
-  initCvode(y, A, udata, NLS, LS, cvode_mem, stream, time_start, ncells);
-
-  // Fill data
+  // Fill data: before initCvode, whose CVodeInit copies y as the initial state
   BL_PROFILE_VAR("Pele::ReactorCvode::react():ASyncCopy", AsyncCopy);
   amrex::Gpu::htod_memcpy_async(yvec_d, rY_in, sizeof(amrex::Real) * (neq_tot));
   amrex::Gpu::htod_memcpy_async(
@@ -1602,6 +1599,9 @@ ReactorCvode::react(
   amrex::Gpu::htod_memcpy_async(
     udata->rhoesrc_ext, rX_src_in, sizeof(amrex::Real) * ncells);
   BL_PROFILE_VAR_STOP(AsyncCopy);
+
+  // Fill user_data
+  initCvode(y, A, udata, NLS, LS, cvode_mem, stream, time_start, ncells);
 
 #ifdef AMREX_USE_OMP
   Gpu::Device::streamSynchronize();
