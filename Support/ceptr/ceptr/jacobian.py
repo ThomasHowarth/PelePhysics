@@ -810,6 +810,7 @@ def ajac_reaction_d(
         )
         if is_troe:
             ln_pr = cu.ln_reduced_pressure(
+                reaction,
                 ln_alpha,
                 pef,
                 beta,

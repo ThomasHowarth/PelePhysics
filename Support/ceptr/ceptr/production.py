@@ -28,6 +28,7 @@ def write_falloff_collider(fstream, declare, alpha, reaction, log_names, is_troe
 def troe_ln_pr(alpha, reaction, log_names, pef, beta, ae, low_pef, low_beta, low_ae):
     """Return the C++ ln(Pr) of a Troe falloff (see cu.ln_reduced_pressure)."""
     return cu.ln_reduced_pressure(
+        reaction,
         cu.ln_collider(alpha, reaction, log_names),
         pef,
         beta,

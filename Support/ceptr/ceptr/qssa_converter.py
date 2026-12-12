@@ -1623,6 +1623,7 @@ def qssa_coeff_functions(fstream, mechanism, species_info, reaction_info, syms):
             if is_troe:
                 # From logarithms, as productionRate: no division by k_f
                 ln_pr = cu.ln_reduced_pressure(
+                    reaction,
                     cu.ln_collider(alpha, reaction, ()),
                     pef,
                     beta,

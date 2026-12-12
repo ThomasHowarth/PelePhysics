@@ -880,16 +880,24 @@ def ln_collider(alpha, reaction, log_names, var="Corr"):
     return f"log({var})"
 
 
-def ln_reduced_pressure(ln_corr, pef, beta, ae, low_pef, low_beta, low_ae):
+def ln_reduced_pressure(reaction, ln_corr, pef, beta, ae, low_pef, low_beta, low_ae):
     """Return the C++ ln(Pr) of a falloff, Pr = Corr * k_0 / k_inf.
 
     ln_corr is the logarithm of the collider concentration (see
     ln_collider). pef, beta and ae are the Arrhenius parameters of k_inf,
-    and low_pef, low_beta and low_ae of k_0, low_pef as a number scaled to
-    the units of pef times a concentration, the others as for
-    forward_rate_code. Writing ln(Pr) as a sum saves the division and the
-    logarithm of Pr.
+    and low_pef, low_beta and low_ae of k_0, low_pef as a number in base
+    units, the others as for forward_rate_code. Writing ln(Pr) as a sum
+    saves the division and the logarithm of Pr. That needs the two
+    pre-exponential factors to have the same sign, with neither zero:
+    otherwise Pr is not positive, and the falloff has no logarithm to blend.
     """
+    if not low_pef * pef.m > 0:
+        msg = (
+            f"Falloff reaction '{reaction.equation}': the low- and high-pressure"
+            f" pre-exponential factors ({low_pef:g} and {pef.m:g}) must be"
+            " nonzero and have the same sign, as Pr must be positive"
+        )
+        raise ValueError(msg)
     ae_r = (1.0 / cc.Rc / cc.ureg.kelvin * ae).m
     low_ae_r = (1.0 / cc.Rc / cc.ureg.kelvin * low_ae).m
     expr = f"{ln_corr} + ({log(low_pef / pef.m)!r})"

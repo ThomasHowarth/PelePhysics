@@ -385,6 +385,21 @@ PLOG_SUM = {
 }
 
 
+def test_ln_reduced_pressure_signs():
+    """ln(Pr) needs pre-exponential factors of the same sign, neither zero."""
+    reaction = ct.Solution("h2o2.yaml").reaction(21)
+    assert cu.uses_log_reduced_pressure(reaction)
+    ae = (0.0 * cc.ureg.joule / cc.ureg.kmol).to(cu.activation_energy_units())
+    pef = 2.0 * cc.ureg("m**3/mol/s")
+    expression = cu.ln_reduced_pressure(reaction, "lnC", pef, 0.0, ae, 8.0, 0.0, ae)
+    assert expression == f"lnC + ({math.log(4.0)!r})"
+    for low_pef, high in ((-8.0, 2.0), (8.0, -2.0), (8.0, 0.0), (0.0, 2.0)):
+        with pytest.raises(ValueError, match="H2O2"):
+            cu.ln_reduced_pressure(
+                reaction, "lnC", high * cc.ureg("m**3/mol/s"), 0.0, ae, low_pef, 0.0, ae
+            )
+
+
 def test_plog_summed_expressions(tmp_path):
     """PLOG expressions at one pressure are summed, as in Cantera.
 
