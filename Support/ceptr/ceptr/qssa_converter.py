@@ -1501,15 +1501,14 @@ def qssa_coeff_functions(fstream, mechanism, species_info, reaction_info, syms):
             beta = syms.convert_number_to_int(beta)
         else:
             # Case 2 !PD, TB
-            # pef = (
-            # reaction.rate.high_rate.pre_exponential_factor * ctuc
-            # ).to_base_units()
+            ctuc = cu.prefactor_units(cc.ureg("kmol/m**3"), 1 - dim)
+            pef = (
+                reaction.rate.high_rate.pre_exponential_factor * ctuc
+            ).to_base_units()
             beta = reaction.rate.high_rate.temperature_exponent
-            # ae = (
-            # reaction.rate.high_rate.activation_energy
-            # * cc.ureg.joule
-            # / cc.ureg.kmol
-            # ).to(aeuc)
+            ae = (
+                reaction.rate.high_rate.activation_energy * cc.ureg.joule / cc.ureg.kmol
+            ).to(aeuc)
 
             low_pef = cu.low_pressure_pef(reaction, dim)
             low_beta = reaction.rate.low_rate.temperature_exponent
@@ -1616,23 +1615,30 @@ def qssa_coeff_functions(fstream, mechanism, species_info, reaction_info, syms):
             alpha, alpha_smp = cu.enhancement_d(mechanism, species_info, reaction, syms)
             cu.write_collider(fstream, "amrex::Real Corr", "Corr", alpha, reaction)
             corr_smp = alpha_smp
-            coeff = low_pef.m
-            cw.writer(
-                fstream,
-                f"const amrex::Real redP = Corr / k_f[{idx}] * {coeff:.15g} ",
-            )
-            redp_smp = corr_smp / syms.kf_qss_smp[idx] * coeff
-            cw.writer(
-                fstream,
-                f"           * exp({low_beta:.15g}  * logT -"
-                f" {(1.0 / cc.Rc / cc.ureg.kelvin).m * low_ae.m:.15g} *"
-                " invT);",
-            )
+            prefactor = low_pef.m
+            if is_troe:
+                # From logarithms, as productionRate: no division by k_f
+                ln_pr = cu.ln_reduced_pressure(
+                    "log(Corr)", pef, beta, ae, prefactor, low_beta, low_ae
+                )
+                cw.writer(fstream, f"const amrex::Real lnPred = {ln_pr};")
+                cw.writer(fstream, "const amrex::Real redP = exp(lnPred);")
+            else:
+                cw.writer(
+                    fstream,
+                    f"const amrex::Real redP = Corr / k_f[{idx}] * {prefactor:.15g} ",
+                )
+                cw.writer(
+                    fstream,
+                    f"           * exp({low_beta:.15g}  * logT -"
+                    f" {(1.0 / cc.Rc / cc.ureg.kelvin).m * low_ae.m:.15g} *"
+                    " invT);",
+                )
+            redp_smp = corr_smp / syms.kf_qss_smp[idx] * prefactor
             coeff = (1.0 / cc.Rc / cc.ureg.kelvin).m * low_ae.m
             redp_smp *= sme.exp(low_beta * syms.logT_smp - coeff * syms.invT_smp)
             if is_troe:
                 cw.writer(fstream, "const amrex::Real F = redP / (1.0 + redP);")
-                cw.writer(fstream, "const amrex::Real lnPred = log(redP);")
                 cu.write_troe(fstream, troe)
                 cw.writer(fstream, "Corr = F * F_troe;")
                 f_smp = redp_smp / (1.0 + redp_smp)
