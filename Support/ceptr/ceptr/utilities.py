@@ -342,6 +342,22 @@ def kc_product_plan(mechanism, species_info):
     return species_info.kc_plan
 
 
+def species_ref(species_info, symbol, array):
+    """Return the C++ element of a per-species array: array[i] or array_qss[i]."""
+    i = species_info.ordered_idx_map[symbol]
+    if symbol in species_info.qssa_species_list:
+        return f"{array}_qss[{i - species_info.n_species}]"
+    return f"{array}[{i}]"
+
+
+def only_qss_species(species_info, reaction):
+    """Return whether all the species of a reaction are QSS species."""
+    return all(
+        s in species_info.qssa_species_list
+        for s in {**reaction.reactants, **reaction.products}
+    )
+
+
 def kc_exp_parts(mechanism, species_info, reaction, sign):
     """Return (product form or None, exp form) of exp(sign * kc exponent).
 
@@ -359,11 +375,9 @@ def kc_exp_parts(mechanism, species_info, reaction, sign):
         return None, exp_form
 
     def ref(symbol, direction):
-        array = "inv_ge" if direction * -sign > 0 else "ge"
-        if symbol in species_info.qssa_species_list:
-            i = species_info.ordered_idx_map[symbol] - species_info.n_species
-            return f"{array}_qss[{i}]"
-        return f"{array}[{species_info.ordered_idx_map[symbol]}]"
+        return species_ref(
+            species_info, symbol, "inv_ge" if direction * -sign > 0 else "ge"
+        )
 
     return " * ".join(ref(s, d) for s, d in order), exp_form
 
@@ -415,101 +429,34 @@ def write_gibbs_exp(fstream, mechanism, species_info, g_rt="g_RT", g_rt_qss="g_R
 
 
 def sorted_kc_exp_arg(mechanism, species_info, reaction, syms=None):
-    """Return sorted kc exponent argument."""
-    record_symbolic_operations = True
-    if syms is None:
-        record_symbolic_operations = False
-    terms = []
-    if record_symbolic_operations:
-        terms_smp = []
-    for _ in range(species_info.n_species):
-        terms.append("")
-        if record_symbolic_operations:
-            terms_smp.append(0.0)
-    terms_qss = []
-    if record_symbolic_operations:
-        terms_qss_smp = []
-    for _ in range(species_info.n_qssa_species):
-        terms_qss.append("")
-        if record_symbolic_operations:
-            terms_qss_smp.append(0.0)
+    """Return the kc exponent argument, sum(nu * g_RT) over the species.
 
-    for symbol, coefficient in reaction.reactants.items():
-        if coefficient == 1.0:
-            factor = " + "
-            if record_symbolic_operations:
-                factor_smp = 1.0
-        else:
-            factor = f" + {format_number(coefficient)}*"
-            if record_symbolic_operations:
-                factor_smp = coefficient
-
-        if symbol in species_info.qssa_species_list:
-            i = species_info.ordered_idx_map[symbol] - species_info.n_species
-            terms_qss[i] += f"{factor}g_RT_qss[{i}]"
-            if record_symbolic_operations:
-                factor_smp = syms.convert_symb_to_int(factor_smp)
-                terms_qss_smp[i] += factor_smp * syms.g_RT_qss_smp[i]
-        else:
-            i = species_info.ordered_idx_map[symbol]
-            terms[i] += f"{factor}g_RT[{i}]"
-            if record_symbolic_operations:
-                factor_smp = syms.convert_symb_to_int(factor_smp)
-                terms_smp[i] += factor_smp * syms.g_RT_smp[i]
-
-    for symbol, coefficient in reaction.products.items():
-        if coefficient == 1.0:
-            factor = " - "  # flip the signs
-            if record_symbolic_operations:
-                factor_smp = -1.0
-        else:
-            factor = f" - {format_number(coefficient)}*"
-            if record_symbolic_operations:
-                factor_smp = -coefficient
-
-        if symbol in species_info.qssa_species_list:
-            i = species_info.ordered_idx_map[symbol] - species_info.n_species
-            terms_qss[i] += f"{factor}g_RT_qss[{i}]"
-            if record_symbolic_operations:
-                factor_smp = syms.convert_symb_to_int(factor_smp)
-                terms_qss_smp[i] += factor_smp * syms.g_RT_qss_smp[i]
-        else:
-            i = species_info.ordered_idx_map[symbol]
-            terms[i] += f"{factor}g_RT[{i}]"
-            if record_symbolic_operations:
-                factor_smp = syms.convert_symb_to_int(factor_smp)
-                terms_smp[i] += factor_smp * syms.g_RT_smp[i]
-
+    nu is the net coefficient (reactants minus products, kc_net_coefficients),
+    so a species on both sides, such as a catalyst, appears once or not at
+    all. The terms are in species order, the non-QSS species first. With syms,
+    also return the sympy expression.
+    """
+    idx = species_info.ordered_idx_map
     dg = ""
-    if record_symbolic_operations:
-        dg_smp = 0
-    for i in range(species_info.n_species):
-        if terms[i]:
-            dg += terms[i]
-            if record_symbolic_operations:
-                dg_smp += terms_smp[i]
-    for i in range(species_info.n_qssa_species):
-        if terms_qss[i]:
-            dg += terms_qss[i]
-            if record_symbolic_operations:
-                dg_smp += terms_qss_smp[i]
+    dg_smp = 0
+    for symbol, nu in sorted(
+        kc_net_coefficients(reaction).items(), key=lambda kv: idx[kv[0]]
+    ):
+        sign = " + " if nu > 0 else " - "
+        coefficient = "" if abs(nu) == 1.0 else f"{format_number(abs(nu))}*"
+        dg += f"{sign}{coefficient}{species_ref(species_info, symbol, 'g_RT')}"
+        if syms:
+            if symbol in species_info.qssa_species_list:
+                ref_smp = syms.g_RT_qss_smp[idx[symbol] - species_info.n_species]
+            else:
+                ref_smp = syms.g_RT_smp[idx[symbol]]
+            dg_smp += syms.convert_symb_to_int(nu) * ref_smp
 
-    if dg[0:3] == " + ":
-        # print("p dg = ", dg)
-        # print("p dg_smp = ", dg_smp)
-        if record_symbolic_operations:
-            dg_smp = syms.convert_symb_to_int(dg_smp)
-            return dg[3:], dg_smp
-        else:
-            return dg[3:]
-    else:
-        # print("m dg = ", dg)
-        # print("m dg_smp = ", dg_smp)
-        if record_symbolic_operations:
-            dg_smp = syms.convert_symb_to_int(dg_smp)
-            return "-" + dg[3:], dg_smp
-        else:
-            return "-" + dg[3:]
+    # A reaction whose terms all cancel has Kc = 1
+    exparg = "0.0" if not dg else (dg[3:] if dg[1] == "+" else "-" + dg[3:])
+    if syms:
+        return exparg, syms.convert_symb_to_int(dg_smp)
+    return exparg
 
 
 # Floor of a falloff collider concentration that can be zero (see
