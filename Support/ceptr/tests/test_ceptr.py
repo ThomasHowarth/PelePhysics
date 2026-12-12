@@ -339,7 +339,7 @@ def test_troe_fcent_folding():
     expression, value = cu.troe_fcent([0.8, 1.0e-30, 1.0e30])
     assert expression == "0.8"
     assert value == 0.8
-    assert cu.ln_fcent([0.8, 1.0e-30, 1.0e30]) == repr(math.log(0.8))
+    assert cu.ln_fcent([0.8, 1.0e-30, 1.0e30]) == "log(0.8)"
     # A large T2 makes exp(-T2/T) 0; a small one would not fold
     assert cu.troe_fcent([0.5, 1.0e-30, 1.0e30, 1.0e30])[1] == 0.5
     assert cu.troe_fcent([0.5, 1.0e-30, 1.0e30, 1.0])[1] is None

@@ -718,15 +718,17 @@ def troe_fcent(troe):
 def ln_fcent(troe, fcent_names=None):
     """Return the C++ ln(Fcent) of Troe coefficients.
 
-    The name of a shared logarithm (see declare_shared_fcents), a literal
-    when Fcent does not depend on T, or log(Fcent).
+    The name of a shared logarithm (see declare_shared_fcents), or log(Fcent),
+    of the folded constant when Fcent does not depend on T: its logarithm
+    is left to the target, as before folding, for the same result.
     """
     name = (fcent_names or {}).get(tuple(troe))
     if name:
         return name
     expression, value = troe_fcent(troe)
-    if value is not None and value > 0:
-        return repr(log(value))
+    if value is not None:
+        # log of the folded constant, which the target evaluates as before
+        return f"log({value!r})"
     return f"log({expression})"
 
 
@@ -734,8 +736,8 @@ def declare_shared_fcents(fstream, reactions):
     """Declare ln(Fcent) once for the Troe coefficients several reactions share.
 
     reactions are those the function writes. Fcent depends only on T and
-    the coefficients; those that are literals (see ln_fcent) are not
-    declared. Returns a dict from the coefficients to the name.
+    the coefficients; those that do not depend on T (see ln_fcent) are
+    not declared. Returns a dict from the coefficients to the name.
     """
     counts = Counter(
         tuple(r.rate.falloff_coeffs) for r in reactions if uses_log_reduced_pressure(r)
@@ -744,7 +746,7 @@ def declare_shared_fcents(fstream, reactions):
     lines = []
     for troe, count in counts.items():
         expression, value = troe_fcent(troe)
-        if count > 1 and not (value is not None and value > 0):
+        if count > 1 and value is None:
             names[troe] = f"lnFcent{len(names)}"
             lines.append(f"const amrex::Real {names[troe]} = log({expression});")
     if lines:

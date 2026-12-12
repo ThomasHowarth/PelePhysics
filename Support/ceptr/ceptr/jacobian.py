@@ -2,7 +2,6 @@
 
 import copy
 from collections import OrderedDict
-from math import log
 
 import ceptr.constants as cc
 import ceptr.utilities as cu
@@ -850,7 +849,6 @@ def ajac_reaction_d(
                 (f"{a:.15g} * exp(-T/{troe[2]:.15g})", f"{a:.15g}", cu.literal(a)),
                 (f"exp({t2} * invT)", "1.0", 1.0),
             ]
-            total = 0.0
             for i, ((term, coefficient, value), e) in enumerate(
                 zip(terms, cu.fcent_folds(troe), strict=True), 1
             ):
@@ -858,18 +856,13 @@ def ajac_reaction_d(
                     cw.writer(fstream, f"Fcent{i} = 0.;")
                 elif e == 1.0:
                     cw.writer(fstream, f"Fcent{i} = {coefficient};")
-                    total = None if total is None else total + value
                 else:
                     cw.writer(fstream, f"Fcent{i} = {term};")
-                    total = None
             cw.writer(fstream, "Fcent = Fcent1 + Fcent2 + Fcent3;")
             # In natural logarithms, as cu.write_troe: c, n and ln(Pr) are
             # ln(10) times their log10 forms, which leaves troePr and
             # dln(F)/dln(Pr) = dlog10(F)/dlog10(Pr) unchanged.
-            if total is not None and total > 0:
-                cw.writer(fstream, f"lnFcent = {log(total)!r};")
-            else:
-                cw.writer(fstream, "lnFcent = log(Fcent);")
+            cw.writer(fstream, "lnFcent = log(Fcent);")
             cw.writer(fstream, f"troe_c = {-0.4 * cc.LN10!r} - .67 * lnFcent;")
             cw.writer(fstream, f"troe_n = {0.75 * cc.LN10!r} - 1.27 * lnFcent;")
             cw.writer(fstream, "troePr_den = 1.0 / (troe_n - .14*(troe_c + lnPr));")
