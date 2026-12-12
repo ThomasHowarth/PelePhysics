@@ -631,13 +631,8 @@ def has_enhancement(reaction):
     """Return whether the rate of a reaction has a third-body enhancement."""
     if reaction.rate.type == "falloff":
         return True
-    if reaction.third_body is None:
-        return False
-    # A single collider with no default efficiency is in the phase space
-    return not (
-        len(reaction.third_body.efficiencies) == 1
-        and isclose(reaction.third_body.default_efficiency, 0.0)
-    )
+    # An explicit collider is in the phase space (see is_explicit_collider)
+    return reaction.third_body is not None and not is_explicit_collider(reaction)
 
 
 def shared_enhancements(reactions, enhancement):
