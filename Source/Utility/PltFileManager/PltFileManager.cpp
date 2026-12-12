@@ -280,12 +280,14 @@ PltFileManager::fillPatchFromPlt(
   // and freed after it (a plot file often holds many more variables, and
   // levels, than are asked for)
   Vector<MultiFab> compData;
+  Vector<MultiFab>* src = &m_data;
   int srcComp = pltComp;
   if (!m_dataLoaded) {
     compData.resize(finest + 1);
     for (int pltlev = 0; pltlev <= finest; ++pltlev) {
       readPlotFileComponents(pltlev, pltComp, nComp, compData[pltlev]);
     }
+    src = &compData;
     srcComp = 0;
   }
   // A plot file does not record periodicity: take ours, so that the fills
@@ -293,7 +295,7 @@ PltFileManager::fillPatchFromPlt(
   for (int pltlev = 0; pltlev <= finest; ++pltlev) {
     geoms[pltlev] = m_geoms[pltlev];
     geoms[pltlev].setPeriodicity(a_level_geom.isPeriodic());
-    smf[pltlev] = {m_dataLoaded ? &m_data[pltlev] : &compData[pltlev]};
+    smf[pltlev] = {&(*src)[pltlev]};
   }
   if (level > finest) {
     geoms[level] = a_level_geom;

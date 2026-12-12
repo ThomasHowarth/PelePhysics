@@ -18,11 +18,6 @@ public:
 
   void readPlotFileData();
 
-  // Read components [a_comp, a_comp + a_ncomp) of PltFile level a_lev into
-  // a_mf, which is defined here
-  void readPlotFileComponents(
-    int a_lev, int a_comp, int a_ncomp, amrex::MultiFab& a_mf);
-
   void readLevelBoxArray(int a_lev, amrex::BoxArray& a_grid);
 
   void fillPatchFromPlt(
@@ -43,6 +38,11 @@ public:
   int getRefRatio(int a_lev) { return m_refRatio[a_lev]; }
 
 protected:
+  // Read components [a_comp, a_comp + a_ncomp) of PltFile level a_lev into
+  // a_mf, which is defined here
+  void readPlotFileComponents(
+    int a_lev, int a_comp, int a_ncomp, amrex::MultiFab& a_mf);
+
   // Plot metadata
   std::string m_pltFile;             // pltfile name
   int m_nvars{0};                    // number of variables
