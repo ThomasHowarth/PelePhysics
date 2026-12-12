@@ -1467,7 +1467,11 @@ def qssa_coeff_functions(fstream, mechanism, species_info, reaction_info, syms):
     cw.writer(fstream, "mixture += sc[i];")
     cw.writer(fstream, "}")
     nclassd_qssa = reaction_info.n_qssa_reactions - nspecial_qssa
-    # nCorr_qssa = n3body_qssa + ntroe_qssa + nsri_qssa + nlindemann_qssa
+    cw.writer(fstream)
+    fcent_names = cu.declare_shared_fcents(
+        fstream,
+        [mechanism.reaction(r) for r in reaction_info.qssa_reactions[:nclassd_qssa]],
+    )
 
     for i in range(nclassd_qssa):
         cw.writer(fstream)
@@ -1619,7 +1623,13 @@ def qssa_coeff_functions(fstream, mechanism, species_info, reaction_info, syms):
             if is_troe:
                 # From logarithms, as productionRate: no division by k_f
                 ln_pr = cu.ln_reduced_pressure(
-                    "log(Corr)", pef, beta, ae, prefactor, low_beta, low_ae
+                    cu.ln_collider(alpha, reaction, ()),
+                    pef,
+                    beta,
+                    ae,
+                    prefactor,
+                    low_beta,
+                    low_ae,
                 )
                 cw.writer(fstream, f"const amrex::Real lnPred = {ln_pr};")
                 cw.writer(fstream, "const amrex::Real redP = exp(lnPred);")
@@ -1639,7 +1649,7 @@ def qssa_coeff_functions(fstream, mechanism, species_info, reaction_info, syms):
             redp_smp *= sme.exp(low_beta * syms.logT_smp - coeff * syms.invT_smp)
             if is_troe:
                 cw.writer(fstream, "const amrex::Real F = redP / (1.0 + redP);")
-                cu.write_troe(fstream, troe)
+                cu.write_troe(fstream, troe, fcent_names)
                 cw.writer(fstream, "Corr = F * F_troe;")
                 f_smp = redp_smp / (1.0 + redp_smp)
                 f_troe_smp = cu.troe_smp(troe, redp_smp, syms)

@@ -671,63 +671,62 @@ def literal(x):
     return float(f"{x:.15g}")
 
 
+def fcent_folds(troe):
+    """Return how Fcent's exponentials fold: 0.0, 1.0, or None where T matters.
+
+    The terms are exp(-T/T3), exp(-T/T1) and exp(-T2/T) of the Troe
+    coefficients (a, T3, T1[, T2]). Absent ones (T3 or T1 of 0, no T2) are
+    0.0; the others fold when they are exactly 0 or 1 at every temperature
+    of FOLD_TEMPERATURES, as sentinel T3, T1 or T2 such as 1e-30 or 1e30
+    make them.
+    """
+    t_min, t_max = FOLD_TEMPERATURES
+    folds = [
+        0.0 if abs(t) <= 1.0e-100 else exp_neg_constant(t_min / t, t_max / t)
+        for t in troe[1:3]
+    ]
+    if len(troe) == 4:
+        folds.append(exp_neg_constant(troe[3] / t_max, troe[3] / t_min))
+    else:
+        folds.append(0.0)
+    return folds
+
+
 def troe_fcent(troe):
     """Return the C++ Fcent of Troe coefficients (a, T3, T1[, T2]), and its value.
 
-    Exponentials that are exactly 0 or 1 at every temperature (sentinel
-    T3, T1 or T2 such as 1e-30 or 1e30) are folded, which leaves the result
-    bit-identical. The value is the double Fcent evaluates to when nothing
-    in it depends on T, None otherwise.
+    Exponentials that are exactly 0 or 1 at every temperature are folded
+    (see fcent_folds), which leaves the result bit-identical. The value is
+    the double Fcent evaluates to when nothing in it depends on T, None
+    otherwise.
     """
-    t_min, t_max = FOLD_TEMPERATURES
-    terms = []
-    value = 0.0
-    constant = True
-
-    def add(coefficient, expression, e):
-        nonlocal value, constant
-        if e is None:
-            terms.append(expression)
-            constant = False
-        elif e == 1.0:
-            terms.append(f"{coefficient:.15g}")
-            value += literal(coefficient)
-
-    if abs(troe[1]) > 1.0e-100 and 1.0 - troe[0] != 0:
-        c = 1 / troe[1]
-        add(
-            1.0 - troe[0],
-            f"{1.0 - troe[0]:.15g} * exp(-T * {c:.15g})",
-            exp_neg_constant(c * t_min, c * t_max) if c > 0 else None,
-        )
-    if abs(troe[2]) > 1.0e-100 and troe[0] != 0:
-        c = 1 / troe[2]
-        add(
-            troe[0],
-            f"{troe[0]:.15g} * exp(-T * {c:.15g})",
-            exp_neg_constant(c * t_min, c * t_max) if c > 0 else None,
-        )
-    if len(troe) == 4:
-        add(
-            1.0,
-            f"exp({-troe[3]:.15g} * invT)",
-            exp_neg_constant(troe[3] / t_max, troe[3] / t_min) if troe[3] > 0 else None,
-        )
-    expression = " + ".join(terms) if terms else "0.0"
-    return expression, value if constant else None
+    e1, e2, e3 = fcent_folds(troe)
+    a = troe[0]
+    # (coefficient, the term while it depends on T, how it folds)
+    terms = [
+        (1.0 - a, lambda: f"{1.0 - a:.15g} * exp(-T * {1 / troe[1]:.15g})", e1),
+        (a, lambda: f"{a:.15g} * exp(-T * {1 / troe[2]:.15g})", e2),
+        (1.0, lambda: f"exp({-troe[3]:.15g} * invT)", e3),
+    ]
+    kept = [(c, term, e) for c, term, e in terms if c != 0 and e != 0.0]
+    expression = " + ".join(term() if e is None else f"{c:.15g}" for c, term, e in kept)
+    if any(e is None for _, _, e in kept):
+        return expression, None
+    return expression or "0.0", sum(literal(c) for c, _, _ in kept)
 
 
 def ln_fcent(troe, fcent_names=None):
     """Return the C++ ln(Fcent) of Troe coefficients.
 
-    A literal when Fcent does not depend on T, the name of a shared
-    logarithm (see declare_shared_fcents), or log(Fcent).
+    The name of a shared logarithm (see declare_shared_fcents), a literal
+    when Fcent does not depend on T, or log(Fcent).
     """
+    name = (fcent_names or {}).get(tuple(troe))
+    if name:
+        return name
     expression, value = troe_fcent(troe)
     if value is not None and value > 0:
         return repr(log(value))
-    if fcent_names and tuple(troe) in fcent_names:
-        return fcent_names[tuple(troe)]
     return f"log({expression})"
 
 
@@ -735,22 +734,26 @@ def declare_shared_fcents(fstream, reactions):
     """Declare ln(Fcent) once for the Troe coefficients several reactions share.
 
     reactions are those the function writes. Fcent depends only on T and
-    the coefficients. Returns a dict from the coefficients to the name.
+    the coefficients; those that are literals (see ln_fcent) are not
+    declared. Returns a dict from the coefficients to the name.
     """
     counts = Counter(
         tuple(r.rate.falloff_coeffs) for r in reactions if uses_log_reduced_pressure(r)
     )
     names = {}
+    lines = []
     for troe, count in counts.items():
-        if count > 1 and ln_fcent(troe).startswith("log("):
+        expression, value = troe_fcent(troe)
+        if count > 1 and not (value is not None and value > 0):
             names[troe] = f"lnFcent{len(names)}"
-    if names:
+            lines.append(f"const amrex::Real {names[troe]} = log({expression});")
+    if lines:
         cw.writer(
             fstream,
             cw.comment("ln(Fcent) of Troe coefficients used by several reactions"),
         )
-        for troe, name in names.items():
-            cw.writer(fstream, f"const amrex::Real {name} = {ln_fcent(troe)};")
+        for line in lines:
+            cw.writer(fstream, line)
         cw.writer(fstream)
     return names
 

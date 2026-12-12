@@ -347,8 +347,11 @@ def test_troe_fcent_folding():
     expression, value = cu.troe_fcent([0.7, 100.0, 2000.0, 5000.0])
     assert value is None
     assert cu.ln_fcent([0.7, 100.0, 2000.0, 5000.0]) == f"log({expression})"
-    for x in (746.0, 1.0e30):
-        assert math.exp(-x) == 0.0
+    # the thresholds: exp(-x) is 0 from 746, 1 up to 2**-55
+    assert cu.exp_neg_constant(746.0, 1.0e30) == 0.0
+    assert cu.exp_neg_constant(0.0, 2.0**-55) == 1.0
+    assert cu.exp_neg_constant(745.0, 746.0) is None
+    assert math.exp(-746.0) == 0.0
     assert math.exp(-(2.0**-55)) == 1.0
 
 

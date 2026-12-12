@@ -836,64 +836,32 @@ def ajac_reaction_d(
             cw.writer(fstream, cw.comment("Troe form"))
             troe = reaction.rate.falloff_coeffs
             ntroe = len(troe)
-            # Exponentials that are exactly 0 or 1 at every temperature are
-            # folded, as in cu.troe_fcent; the derivatives below keep them
-            t_min, t_max = cu.FOLD_TEMPERATURES
-            fcent = []
-            if abs(troe[1]) > 1.0e-100:
-                if troe[0] < 0:
-                    coefficient = f"(1.+{-troe[0]:.15g})"
-                    value = 1.0 + cu.literal(-troe[0])
-                else:
-                    coefficient = f"(1.-{troe[0]:.15g})"
-                    value = 1.0 - cu.literal(troe[0])
-                e = (
-                    cu.exp_neg_constant(t_min / troe[1], t_max / troe[1])
-                    if troe[1] > 0
-                    else None
-                )
-                fcent.append(
-                    (f"{coefficient}*exp(-T/{troe[1]:.15g})", coefficient, value, e)
-                )
-            else:
-                fcent.append(("0.", "0.", 0.0, 0.0))
-            if abs(troe[2]) > 1.0e-100:
-                e = (
-                    cu.exp_neg_constant(t_min / troe[2], t_max / troe[2])
-                    if troe[2] > 0
-                    else None
-                )
-                fcent.append(
-                    (
-                        f"{troe[0]:.15g} * exp(-T/{troe[2]:.15g})",
-                        f"{troe[0]:.15g}",
-                        cu.literal(troe[0]),
-                        e,
-                    )
-                )
-            else:
-                fcent.append(("0.", "0.", 0.0, 0.0))
+            # Exponentials that are exactly 0 or 1 at every temperature, and
+            # terms of coefficient 0, are folded (see cu.fcent_folds); the
+            # derivatives below keep them
+            a = troe[0]
+            c1 = f"(1.+{-a:.15g})" if a < 0 else f"(1.-{a:.15g})"
+            t2 = ""
             if ntroe == 4:
-                if troe[3] < 0:
-                    expression = f"exp({-troe[3]:.15g} * invT)"
-                    e = None
-                else:
-                    expression = f"exp(-{troe[3]:.15g} * invT)"
-                    e = cu.exp_neg_constant(troe[3] / t_max, troe[3] / t_min)
-                fcent.append((expression, "1.0", 1.0, e))
-            else:
-                fcent.append(("0.", "0.", 0.0, 0.0))
+                t2 = f"{-troe[3]:.15g}" if troe[3] < 0 else f"-{troe[3]:.15g}"
+            # (the term while it depends on T, its coefficient and value)
+            terms = [
+                (f"{c1}*exp(-T/{troe[1]:.15g})", c1, 1.0 - cu.literal(a)),
+                (f"{a:.15g} * exp(-T/{troe[2]:.15g})", f"{a:.15g}", cu.literal(a)),
+                (f"exp({t2} * invT)", "1.0", 1.0),
+            ]
             total = 0.0
-            for i, (expression, coefficient, value, e) in enumerate(fcent, 1):
-                if e is None:
-                    total = None
-                    cw.writer(fstream, f"Fcent{i} = {expression};")
+            for i, ((term, coefficient, value), e) in enumerate(
+                zip(terms, cu.fcent_folds(troe), strict=True), 1
+            ):
+                if value == 0.0 or e == 0.0:
+                    cw.writer(fstream, f"Fcent{i} = 0.;")
                 elif e == 1.0:
                     cw.writer(fstream, f"Fcent{i} = {coefficient};")
+                    total = None if total is None else total + value
                 else:
-                    cw.writer(fstream, f"Fcent{i} = 0.;")
-                if total is not None:
-                    total += value if e == 1.0 else 0.0
+                    cw.writer(fstream, f"Fcent{i} = {term};")
+                    total = None
             cw.writer(fstream, "Fcent = Fcent1 + Fcent2 + Fcent3;")
             # In natural logarithms, as cu.write_troe: c, n and ln(Pr) are
             # ln(10) times their log10 forms, which leaves troePr and
