@@ -170,18 +170,11 @@ def ajac(
 
             cw.writer(fstream)
 
-            tb_names = cu.shared_enhancements(
-                mechanism,
-                reaction_info,
+            tb_names, log_names = cu.declare_shared_enhancements(
+                fstream,
+                map(mechanism.reaction, reaction_info.idxmap),
                 lambda r: cu.enhancement_d(mechanism, species_info, r),
             )
-            log_names = cu.log_enhancements(
-                mechanism,
-                reaction_info,
-                lambda r: cu.enhancement_d(mechanism, species_info, r),
-                tb_names,
-            )
-            cu.write_shared_enhancements(fstream, tb_names, log_names)
 
             cw.writer(
                 fstream,

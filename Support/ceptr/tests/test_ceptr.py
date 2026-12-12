@@ -1,6 +1,7 @@
 """Tests for cepter."""
 
 import concurrent.futures
+import io
 import math
 import os
 import pathlib
@@ -301,6 +302,31 @@ def test_qss_collider_not_supported():
     )
     with pytest.raises(NotImplementedError, match="QSS"):
         cu.enhancement_d(None, species_info, reaction)
+
+
+def test_shared_enhancements_of_written_reactions():
+    """Only the reactions a function writes count towards a shared enhancement.
+
+    Regression test: productionRate skips the reactions of QSS species only,
+    but counted them, so it could declare a tb<N> or lntb<N> nothing read.
+    """
+    gas = ct.Solution("h2o2.yaml")
+    third_body = [
+        r for r in gas.reactions() if r.reaction_type.startswith("three-body")
+    ]
+    enhancement = {r.equation: "mixture" for r in third_body}
+
+    def expression(reaction):
+        return enhancement[reaction.equation]
+
+    stream = io.StringIO()
+    names, _ = cu.declare_shared_enhancements(stream, third_body[:2], expression)
+    assert names == {"mixture": "tb0"}
+    assert "const amrex::Real tb0 = mixture;" in stream.getvalue()
+    stream = io.StringIO()
+    names, _ = cu.declare_shared_enhancements(stream, third_body[:1], expression)
+    assert names == {}
+    assert stream.getvalue() == ""
 
 
 PLOG_SUM = {

@@ -640,19 +640,15 @@ def has_enhancement(reaction):
     )
 
 
-def shared_enhancements(mechanism, reaction_info, enhancement):
-    """Name the enhancements that more than one reaction uses.
+def shared_enhancements(reactions, enhancement):
+    """Name the enhancements that more than one of the reactions uses.
 
-    enhancement(reaction) gives the C++ expression of a reaction's
-    enhancement. Returns a dict from each expression used by several
-    reactions to the name of the variable that holds it (write it with
-    write_shared_enhancements).
+    reactions are those a function writes, and enhancement(reaction) gives
+    the C++ expression of a reaction's enhancement. Returns a dict from each
+    expression used by several reactions to the name of the variable that
+    holds it (write it with write_shared_enhancements).
     """
-    counts = Counter(
-        enhancement(mechanism.reaction(orig_idx))
-        for orig_idx in reaction_info.idxmap
-        if has_enhancement(mechanism.reaction(orig_idx))
-    )
+    counts = Counter(enhancement(r) for r in reactions if has_enhancement(r))
     shared = [expr for expr, count in counts.items() if count > 1]
     return {expr: f"tb{i}" for i, expr in enumerate(shared)}
 
@@ -705,7 +701,7 @@ def uses_log_reduced_pressure(reaction):
     )
 
 
-def log_enhancements(mechanism, reaction_info, enhancement, names):
+def log_enhancements(reactions, enhancement, names):
     """Return the shared enhancements whose logarithm reactions use.
 
     names is the result of shared_enhancements. These are the shared
@@ -713,13 +709,25 @@ def log_enhancements(mechanism, reaction_info, enhancement, names):
     concentration is not floored (see has_collider_floor).
     """
     used = set()
-    for orig_idx in reaction_info.idxmap:
-        reaction = mechanism.reaction(orig_idx)
+    for reaction in reactions:
         if uses_log_reduced_pressure(reaction) and not has_collider_floor(reaction):
             name = names.get(enhancement(reaction))
             if name is not None:
                 used.add(name)
     return used
+
+
+def declare_shared_enhancements(fstream, reactions, enhancement):
+    """Declare the enhancements, and logarithms, that the reactions share.
+
+    reactions are those the function writes: counting others could declare
+    variables that nothing reads. Returns the names and the log names.
+    """
+    reactions = list(reactions)
+    names = shared_enhancements(reactions, enhancement)
+    log_names = log_enhancements(reactions, enhancement, names)
+    write_shared_enhancements(fstream, names, log_names)
+    return names, log_names
 
 
 def write_shared_enhancements(fstream, names, log_names=()):

@@ -161,18 +161,11 @@ def production_rate(
             cw.writer(fstream, "mixture += sc_qss[i];")
             cw.writer(fstream, "}")
             cw.writer(fstream)
-        tb_names = cu.shared_enhancements(
-            mechanism,
-            reaction_info,
+        tb_names, log_names = cu.declare_shared_enhancements(
+            fstream,
+            map(mechanism.reaction, reaction_info.idxmap),
             lambda r: enhancement_d_with_qss(mechanism, species_info, r),
         )
-        log_names = cu.log_enhancements(
-            mechanism,
-            reaction_info,
-            lambda r: enhancement_d_with_qss(mechanism, species_info, r),
-            tb_names,
-        )
-        cu.write_shared_enhancements(fstream, tb_names, log_names)
 
         # Kc stuff
         cw.writer(fstream, cw.comment("compute the Gibbs free energy"))
@@ -522,18 +515,15 @@ def production_rate(
             cw.writer(fstream, "comp_sc_qss(sc_qss, qf_qss, qr_qss);")
             cw.writer(fstream)
 
-        tb_names = cu.shared_enhancements(
-            mechanism,
-            reaction_info,
+        tb_names, log_names = cu.declare_shared_enhancements(
+            fstream,
+            (
+                r
+                for r in map(mechanism.reaction, reaction_info.idxmap)
+                if not cu.only_qss_species(species_info, r)
+            ),
             lambda r: enhancement_d_with_qss(mechanism, species_info, r),
         )
-        log_names = cu.log_enhancements(
-            mechanism,
-            reaction_info,
-            lambda r: enhancement_d_with_qss(mechanism, species_info, r),
-            tb_names,
-        )
-        cu.write_shared_enhancements(fstream, tb_names, log_names)
 
         # Loop like you're going through them in the mech.Linp order
         for orig_idx, _ in reaction_info.idxmap.items():
@@ -1049,18 +1039,15 @@ def production_rate_light(fstream, mechanism, species_info, reaction_info):
             cw.writer(fstream, "comp_sc_qss(sc_qss, qf_qss, qr_qss);")
             cw.writer(fstream)
 
-        tb_names = cu.shared_enhancements(
-            mechanism,
-            reaction_info,
+        tb_names, log_names = cu.declare_shared_enhancements(
+            fstream,
+            (
+                r
+                for r in map(mechanism.reaction, reaction_info.idxmap)
+                if not cu.only_qss_species(species_info, r)
+            ),
             lambda r: enhancement_d_with_qss(mechanism, species_info, r),
         )
-        log_names = cu.log_enhancements(
-            mechanism,
-            reaction_info,
-            lambda r: enhancement_d_with_qss(mechanism, species_info, r),
-            tb_names,
-        )
-        cu.write_shared_enhancements(fstream, tb_names, log_names)
 
         # Loop like you're going through them in the mech.Linp order
         for orig_idx, _ in reaction_info.idxmap.items():
