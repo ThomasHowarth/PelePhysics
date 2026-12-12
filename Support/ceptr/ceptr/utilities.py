@@ -665,6 +665,30 @@ def troe_fcent(troe):
     return " + ".join(terms) if terms else "0.0"
 
 
+def troe_smp(troe, redp_smp, syms):
+    """Return the symbolic F_troe, the Troe broadening factor, of redp_smp."""
+    int_smp = 0
+    if abs(troe[1]) > 1.0e-100 and 1.0 - troe[0] != 0:
+        first_factor = syms.convert_number_to_int(1.0 - troe[0])
+        second_factor = syms.convert_number_to_int(-1 / troe[1])
+        int_smp += first_factor * sme.exp(syms.T_smp * second_factor)
+    if abs(troe[2]) > 1.0e-100 and troe[0] != 0:
+        first_factor = syms.convert_number_to_int(troe[0])
+        second_factor = syms.convert_number_to_int(-1 / troe[2])
+        int_smp += first_factor * sme.exp(syms.T_smp * second_factor)
+    if len(troe) == 4:
+        first_factor = syms.convert_number_to_int(-troe[3])
+        int_smp += sme.exp(first_factor * syms.invT_smp)
+    log_pred_smp = sme.log(redp_smp, 10)
+    log_fcent_smp = sme.log(int_smp, 10)
+    troe_c_smp = -0.4 - 0.67 * log_fcent_smp
+    troe_n_smp = 0.75 - 1.27 * log_fcent_smp
+    blend_smp = (troe_c_smp + log_pred_smp) / (
+        troe_n_smp - 0.14 * (troe_c_smp + log_pred_smp)
+    )
+    return 10 ** (log_fcent_smp / (1.0 + blend_smp * blend_smp))
+
+
 def write_troe(fstream, troe):
     """Declare F_troe, the Troe broadening factor, from lnPred = ln(redP).
 
@@ -694,11 +718,7 @@ def uses_log_reduced_pressure(reaction):
     ln(Pr) from the log of the collider concentration and the Arrhenius
     parameters (see ln_reduced_pressure).
     """
-    return (
-        reaction.rate.type == "falloff"
-        and reaction.rate.sub_type == "Troe"
-        and not is_explicit_collider(reaction)
-    )
+    return reaction.rate.type == "falloff" and reaction.rate.sub_type == "Troe"
 
 
 def log_enhancements(reactions, enhancement, names):

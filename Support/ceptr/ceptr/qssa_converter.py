@@ -1518,7 +1518,6 @@ def qssa_coeff_functions(fstream, mechanism, species_info, reaction_info, syms):
             ).to(aeuc)
             if is_troe:
                 troe = reaction.rate.falloff_coeffs
-                ntroe = len(troe)
             elif is_sri:
                 pass
                 # sri = reaction.rate.falloff_coeffs
@@ -1637,26 +1636,7 @@ def qssa_coeff_functions(fstream, mechanism, species_info, reaction_info, syms):
                 cu.write_troe(fstream, troe)
                 cw.writer(fstream, "Corr = F * F_troe;")
                 f_smp = redp_smp / (1.0 + redp_smp)
-                log_pred_smp = sme.log(redp_smp, 10)
-                int_smp = 0
-                if abs(troe[1]) > 1.0e-100 and 1.0 - troe[0] != 0:
-                    first_factor = syms.convert_number_to_int(1.0 - troe[0])
-                    second_factor = syms.convert_number_to_int(-1 / troe[1])
-                    int_smp += first_factor * sme.exp(syms.T_smp * second_factor)
-                if abs(troe[2]) > 1.0e-100 and troe[0] != 0:
-                    first_factor = syms.convert_number_to_int(troe[0])
-                    second_factor = syms.convert_number_to_int(-1 / troe[2])
-                    int_smp += first_factor * sme.exp(syms.T_smp * second_factor)
-                if ntroe == 4:
-                    first_factor = syms.convert_number_to_int(-troe[3])
-                    int_smp += sme.exp(first_factor * syms.invT_smp)
-                log_fcent_smp = sme.log(int_smp, 10)
-                troe_c_smp = -0.4 - 0.67 * log_fcent_smp
-                troe_n_smp = 0.75 - 1.27 * log_fcent_smp
-                troe_smp = (troe_c_smp + log_pred_smp) / (
-                    troe_n_smp - 0.14 * (troe_c_smp + log_pred_smp)
-                )
-                f_troe_smp = 10 ** (log_fcent_smp / (1.0 + troe_smp * troe_smp))
+                f_troe_smp = cu.troe_smp(troe, redp_smp, syms)
                 corr_smp = f_smp * f_troe_smp
                 if remove_forward:
                     cw.writer(fstream, cw.comment("Remove forward reaction"))
