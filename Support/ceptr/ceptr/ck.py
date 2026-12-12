@@ -2389,6 +2389,8 @@ def write_temp_given(fstream, mechanism, species_list, quantity, v, mean, cap):
     rises with T, so v lies below (above) its value at tmin (tmax) exactly when
     the solution does: the bounds are evaluated only when the guess or an
     iterate leaves the range, and each iteration evaluates v and c in one pass.
+    A guess that is not a number takes the bounds branch, which replaces it
+    with a linear interpolation, or extrapolates if v is out of range.
     """
     tmin, tmax = thermo_range(mechanism, species_list)
     c = "cv" if v == "e" else "cp"
@@ -2429,7 +2431,8 @@ def write_temp_given(fstream, mechanism, species_list, quantity, v, mean, cap):
         cw.comment("the bounds are evaluated once the solution may lie outside"),
     )
     cw.writer(fstream, "bool checked = false;")
-    cw.writer(fstream, "if (t1 < tmin || t1 > tmax) {")
+    cw.writer(fstream, cw.comment("written so that a NaN guess takes this branch"))
+    cw.writer(fstream, "if (!(t1 >= tmin && t1 <= tmax)) {")
     cw.writer(fstream, f"amrex::Real {v}min, {v}max;")
     cw.writer(fstream, f"{vmean}(tmin, y, {v}min);")
     cw.writer(fstream, f"{vmean}(tmax, y, {v}max);")
