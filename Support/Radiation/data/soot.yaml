@@ -1,0 +1,47 @@
+# Planck-mean absorption coefficient kp(T) of soot, 1/cm per unit soot volume
+# fraction: a fit of ln kp written by Support/Radiation/planck_mean.py fit,
+# from the source below. planck_mean.py header writes it into
+# Source/Radiation/PlanckMeanFits.H.
+#
+# Licence: PelePhysics' licence (computed from a published model). Cite the
+# references below when using it.
+species: soot
+units: 1/cm per unit soot volume fraction
+fit:
+  variable: x = ln(T / 1000 K)
+  form: ln kp = polynomial in x on each range (increasing powers); kp held at its T_low value
+    below T_low; kp = kp(T_max) (T / T_max)^exponent above T_max
+  T_low: 250.0
+  T_max: 4000.0
+  ranges:
+  - T_min: 250.0
+    T_max: 1510.0
+    coefficients:
+    - 9.50345816324148
+    - 0.949145656977524
+    - -0.1813305449390617
+    - 0.06610413760723755
+    - 0.014996285064304091
+    - -0.013080191004955988
+    - -0.005002072787548512
+  - T_min: 1510.0
+    T_max: 4000.0
+    coefficients:
+    - 9.457250656906169
+    - 1.3382061332182984
+    - -1.483307051652293
+    - 2.2389870226671635
+    - -1.7648743536942657
+    - 0.530471394710746
+    - -0.04820112612379307
+  exponent: -0.35820109576951364
+  max_relative_error: 0.000143
+source:
+  model: Rayleigh-limit absorption, kappa_lambda = 6 pi fv E(m) / lambda, E(m) = -Im((m^2
+    - 1)/(m^2 + 2))
+  refractive_index: Chang and Charalampopoulos (1990)
+  wavenumbers: 200 to 15000 1/cm
+licence: PelePhysics' licence (computed from a published model)
+references:
+- H. Chang, T. T. Charalampopoulos, Determination of the wavelength dependence of refractive
+  indices of flame soot, Proc. R. Soc. Lond. A 430, 577-591 (1990), doi:10.1098/rspa.1990.0107

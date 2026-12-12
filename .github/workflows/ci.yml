@@ -77,6 +77,33 @@ jobs:
       - name: Run the tests
         run: pipx run --python python3 pytest -q Support/testing
 
+  # The Planck-mean fits of PeleRad (Support/Radiation): ruff, and the tests,
+  # which check that Source/Radiation/PlanckMeanFits.H is the header the data
+  # files give and that it compiles. No downloads: seconds, so on every change.
+  Radiation-Fits:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Clone
+        uses: actions/checkout@v7
+      # PelePhysics' CI Python (SPEC 0's oldest), not the runner's own
+      - name: Set Up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version-file: Support/ceptr/.python-version
+      # AMReX alone, for the headers the generated header includes
+      - name: Clone AMReX
+        run: git submodule update --init --depth 1 Submodules/amrex
+      - name: Install
+        run: python3 -m pip install numpy pyyaml pytest ruff==0.17.6
+      - name: Formatting with ruff
+        working-directory: Support/Radiation
+        run: ruff format --diff .
+      - name: Lint with ruff
+        working-directory: Support/Radiation
+        run: ruff check .
+      - name: Run the tests
+        run: python3 -m pytest -q Support/Radiation
+
   # CEPTR's checks, as one group (ceptr.yml): ruff, then its tests on each
   # Python version and the conversion of two mechanisms.
   CEPTR:
@@ -216,7 +243,7 @@ jobs:
   # pass here. It also fails when Detect-Changes fails, which would otherwise
   # skip every build.
   CI-Status:
-    needs: [Detect-Changes, Checks, Clang-Tidy-Config, Testing-Support, CEPTR, Tests, GNUmake, Pele-CI]
+    needs: [Detect-Changes, Checks, Clang-Tidy-Config, Testing-Support, Radiation-Fits, CEPTR, Tests, GNUmake, Pele-CI]
     if: always()
     runs-on: ubuntu-latest
     # The run's jobs and their annotations, to tell a macOS job that never

@@ -1,9 +1,14 @@
-// Checks of the radiative properties: PlanckMean.H and SpectralModels.H.
+// Checks of the radiative properties: PlanckMean.H, PlanckMeanFits.H and
+// SpectralModels.H.
 // 1. The kpDB tables: PlanckMean reads every entry of the six files, and the
 //    values are positive and finite.
-// 2. Units: the gas tables are Planck means per unit partial pressure in
-//    cm^-1 atm^-1 or bar^-1 (within a factor of 3 of the TNF fits for H2O and
-//    CO2), and the soot table is kp/fv in cm^-1, roughly proportional to T.
+// 2. Units, of the kpDB tables and of the fits: the gas tables are Planck
+//    means per unit partial pressure in cm^-1 atm^-1 or bar^-1 (within a
+//    factor of 3 of the TNF fits for H2O and CO2), and the soot table is kp/fv
+//    in cm^-1, roughly proportional to T.
+// 1b. The fits: by default the tables are PlanckMeanFits.H's kp at the nodes,
+//    whose soot reproduces the kpDB soot table (the same model); a kp path
+//    with some of the files replaces those species' tables only.
 // 3. interpT/interpk: the table values at the nodes, values between the
 //    neighbours elsewhere, continuity at the nodes, and clamping outside
 //    [300 K, 2800 K], including T = 2800 K exactly, and a NaN T gives a NaN
@@ -18,11 +23,13 @@
 
 #include <AMReX.H>
 #include <AMReX_Array4.H>
+#include <AMReX_ParallelDescriptor.H>
 #include <AMReX_ParmParse.H>
 #include <AMReX_Print.H>
 
 #include <algorithm>
 #include <cmath>
+#include <filesystem>
 #include <fstream>
 #include <limits>
 #include <string>
@@ -151,7 +158,12 @@ check_tables(PeleRad::PlanckMean const& pm, std::string const& path)
     check(same, name + ": 126 entries from 300 K to 2800 K, read exactly");
     check(positive, name + ": kp is positive and finite");
   }
+}
 
+void
+check_units(PeleRad::PlanckMean const& pm, std::string const& what)
+{
+  amrex::Print() << "Units of the " << what << "\n";
   // Units. The TNF fits are not exact, but kp in m^-1 or bar^-1 Pa would be
   // off by orders of magnitude.
   bool gas_units = true;
@@ -181,6 +193,88 @@ check_tables(PeleRad::PlanckMean const& pm, std::string const& path)
   check(
     cmin > 8.0 && cmax < 16.0,
     "soot kp/(fv T) is within 8-16 cm^-1 K^-1 over the table");
+}
+
+// The default tables: the fits of PlanckMeanFits.H
+void
+check_fits(PeleRad::PlanckMean const& files, std::string const& path)
+{
+  namespace F = PeleRad::PlanckMeanFits;
+  amrex::Print() << "PlanckMeanFits.H\n";
+  PeleRad::PlanckMean const fits;
+  std::vector<std::pair<int, Table const*>> const by_fit = {
+    {F::CO2, &fits.kpco2()},   {F::H2O, &fits.kph2o()},
+    {F::CO, &fits.kpco()},     {F::CH4, &fits.kpch4()},
+    {F::C2H4, &fits.kpc2h4()}, {F::Soot, &fits.kpsoot()}};
+  bool same = true, positive = true;
+  for (auto const& [sp, tab] : by_fit) {
+    for (int n = 0; n < nT; ++n) {
+      same = same && (*tab)[n] == F::kp(sp, Tnode(n));
+      positive = positive && std::isfinite((*tab)[n]) && (*tab)[n] > 0.0;
+    }
+  }
+  check(same, "by default the tables are the fits at the nodes");
+  check(positive, "the fits are positive and finite");
+  check(fits.from_files().empty(), "by default no table comes from a file");
+
+  bool kinds = true;
+  for (int sp = 0; sp < F::NumSpecies; ++sp) {
+    for (Real T : {100.0, 300.0, 1000.0, 2800.0, 6000.0}) {
+      Real const k = F::kp(sp, T);
+      kinds = kinds && std::isfinite(k) && k > 0.0;
+    }
+  }
+  check(
+    kinds, "every fit (" + std::to_string(F::NumSpecies) +
+             " species) is positive and finite from 100 K to 6000 K");
+  check(F::kp(F::NumSpecies, 1000.0) == 0.0, "an unknown species gives 0");
+
+  // The soot fit is of the model that gave the kpDB soot table
+  Real worst = 0.0;
+  for (int n = 0; n < nT; ++n) {
+    worst = std::max(
+      worst, std::abs(fits.kpsoot()[n] / files.kpsoot()[n] - Real(1.0)));
+  }
+  amrex::Print() << "    soot fit / kpDB table - 1: at most " << worst << "\n";
+  check(worst < 1e-3, "the soot fit reproduces the kpDB soot table to 0.1%");
+  // The gases' fits are of other data than kpDB's: printed, not checked
+  auto const fit_tables = tables(fits);
+  auto const file_tables = tables(files);
+  for (std::size_t s = 0; s < file_tables.size(); ++s) {
+    if (file_tables[s].first == "soot") {
+      continue;
+    }
+    amrex::Print() << "    " << file_tables[s].first
+                   << " fit / kpDB table at 500, 1000, 2000 K:";
+    for (Real T : {500.0, 1000.0, 2000.0}) {
+      amrex::Print() << " "
+                     << interp(T, *fit_tables[s].second) /
+                          interp(T, *file_tables[s].second);
+    }
+    amrex::Print() << "\n";
+  }
+  check_units(fits, "fits");
+
+  // A kp path with only kpl_h2o.dat: H2O from it, the others from the fits
+  std::string const partial = "kpDB_h2o_only";
+  if (amrex::ParallelDescriptor::IOProcessor()) {
+    std::filesystem::create_directories(partial);
+    std::filesystem::copy_file(
+      path + "/kpl_h2o.dat", partial + "/kpl_h2o.dat",
+      std::filesystem::copy_options::overwrite_existing);
+  }
+  amrex::ParallelDescriptor::Barrier();
+  PeleRad::PlanckMean const mixed(partial);
+  check(
+    mixed.from_files() == std::vector<std::string>{"h2o"},
+    "a kp path with kpl_h2o.dat only replaces H2O only");
+  auto equal = [](Table const& x, Table const& y) {
+    return std::equal(x.begin(), x.end(), y.begin());
+  };
+  check(
+    equal(mixed.kph2o(), files.kph2o()) && equal(mixed.kpco2(), fits.kpco2()) &&
+      equal(mixed.kpsoot(), fits.kpsoot()),
+    "H2O's table is the file's, the others the fits'");
 }
 
 void
@@ -319,6 +413,8 @@ main(int argc, char* argv[])
     PeleRad::PlanckMean pm(path);
 
     check_tables(pm, path);
+    check_units(pm, "kpDB tables");
+    check_fits(pm, path);
     check_interp(pm);
     check_gas(pm);
     check_soot(pm);

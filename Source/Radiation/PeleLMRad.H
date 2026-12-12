@@ -134,14 +134,23 @@ public:
   AMREX_GPU_HOST
   void loadSpecModel()
   {
-    // path to spectral database
-    auto data_path = mlmgpp_.kppath_;
+    // kp from the fits of PlanckMeanFits.H, and from the kpl_<species>.dat
+    // files of kppath, if given, for the species that have one
+    auto const& data_path = mlmgpp_.kppath_;
+    std::string files;
+    if (!data_path.empty()) {
+      radprop.load(data_path);
+      for (auto const& name : radprop.from_files()) {
+        files += " " + name;
+      }
+    }
 
-    radprop.load(data_path);
-
-    amrex::Print() << "The radiative property database is loaded."
-                   << "\n"
-                   << "kp path: " << data_path << "\n";
+    amrex::Print() << "PeleRad: Planck-mean kp from the fits of "
+                      "PlanckMeanFits.H";
+    if (!files.empty()) {
+      amrex::Print() << ", except" << files << " from " << data_path;
+    }
+    amrex::Print() << "\n";
   }
 
   // Xco2, Xh2o, Xco: mole fractions; T in K; P in Pa; fv: soot volume
