@@ -99,7 +99,7 @@ def ajac(
 
             cw.writer(fstream, "const amrex::Real invT = 1.0 / T;")
             cw.writer(fstream, "const amrex::Real invT2 = invT * invT;")
-            cw.writer(fstream, "const amrex::Real logT = log(T);")
+            cw.writer(fstream, "[[maybe_unused]] const amrex::Real logT = log(T);")
 
             cw.writer(fstream)
 
@@ -354,7 +354,7 @@ def ajac_symbolic(
         cw.writer(fstream, "}")
 
     cw.writer(fstream, "const amrex::Real invT = 1.0 / T;")
-    cw.writer(fstream, "const amrex::Real logT = log(T);")
+    cw.writer(fstream, "[[maybe_unused]] const amrex::Real logT = log(T);")
     cw.writer(fstream)
 
     if n_reactions == 0:

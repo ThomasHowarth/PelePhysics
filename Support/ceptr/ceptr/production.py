@@ -120,7 +120,8 @@ def production_rate(
                 "AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void"
                 " comp_qfqr(amrex::Real *  qf, amrex::Real * qr, const"
                 " amrex::Real * sc, const amrex::Real * sc_qss, const"
-                " amrex::Real T, const amrex::Real invT, const amrex::Real logT)",
+                " amrex::Real T, const amrex::Real invT,"
+                " [[maybe_unused]] const amrex::Real logT)",
             )
         else:
             cw.writer(
@@ -128,7 +129,8 @@ def production_rate(
                 "AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void"
                 " comp_qfqr(amrex::Real *  qf, amrex::Real * qr, const"
                 " amrex::Real * sc, const amrex::Real * /*sc_qss*/,const"
-                " amrex::Real T, const amrex::Real invT, const amrex::Real logT)",
+                " amrex::Real T, const amrex::Real invT,"
+                " [[maybe_unused]] const amrex::Real logT)",
             )
     else:
         cw.writer(
@@ -486,7 +488,7 @@ def production_rate(
         cw.writer(fstream)
     else:
         cw.writer(fstream, "const amrex::Real invT = 1.0 / T;")
-        cw.writer(fstream, "const amrex::Real logT = log(T);")
+        cw.writer(fstream, "[[maybe_unused]] const amrex::Real logT = log(T);")
         cw.writer(fstream)
         cw.writer(
             fstream,
@@ -990,7 +992,7 @@ def production_rate_light(fstream, mechanism, species_info, reaction_info):
         "amrex::Real * qr_qss,"
         "const amrex::Real T,"
         "const amrex::Real invT,"
-        "const amrex::Real logT)",
+        "[[maybe_unused]] const amrex::Real logT)",
     )
     cw.writer(fstream, "{")
 
@@ -1351,7 +1353,7 @@ def progress_rate_fr(fstream, mechanism, species_info, reaction_info):
 
     if n_reactions > 0:
         cw.writer(fstream, "const amrex::Real invT = 1.0 / T;")
-        cw.writer(fstream, "const amrex::Real logT = log(T);")
+        cw.writer(fstream, "[[maybe_unused]] const amrex::Real logT = log(T);")
 
         cw.writer(fstream, cw.comment("compute the Gibbs free energy"))
         cw.writer(fstream, f"amrex::Real g_RT[{species_info.n_species}];")
