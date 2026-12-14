@@ -1,5 +1,7 @@
 """Tests of planck_mean.py (no downloads): pytest Support/Radiation."""
 
+import bz2
+import io
 import pathlib
 import shutil
 import subprocess
@@ -45,70 +47,77 @@ def synthetic(temps):
 
 
 def test_fit_one_range():
-    """A smooth kp fits in one range; outside, held below and power law above."""
+    """A polynomial kp fits in one range; held below, (T_max/T)^n above."""
     temps = np.arange(250.0, 2000.0 + 1.0, 10.0)
-    x = np.log(temps / 1000.0)
-    kp = np.exp(-1.0 - 0.8 * x - 1.5 * x**2 + 0.3 * x**3)
-    fit = pm.fit_ln_kp(temps, kp)
+    kp = 1.0 + 2.0e-3 * temps - 1.0e-6 * temps**2 + 2.0e-10 * temps**3
+    fit = pm.fit_kp(temps, kp)
     assert len(fit["ranges"]) == 1
     assert fit["max_relative_error"] < 1e-9
     np.testing.assert_allclose(pm.evaluate(fit, temps), kp, rtol=1e-9)
     np.testing.assert_allclose(
         pm.evaluate(fit, [100.0, 200.0]), pm.evaluate(fit, 250.0)[0]
     )
+    n = fit["power_above"]
     k_max = pm.evaluate(fit, 2000.0)[0]
     np.testing.assert_allclose(
         pm.evaluate(fit, [3000.0, 4000.0]),
-        k_max * (np.array([3000.0, 4000.0]) / 2000.0) ** fit["exponent"],
+        k_max * (2000.0 / np.array([3000.0, 4000.0])) ** n,
         rtol=1e-12,
     )
-    assert fit["exponent"] <= 0.0
 
 
-def test_fit_two_ranges():
-    """A kink needs two ranges, continuous at the break."""
-    temps = np.arange(250.0, 3000.0 + 1.0, 10.0)
-    kp = synthetic(temps) * np.where(temps < 800.0, 1.0, (temps / 800.0) ** -1.5)
-    fit = pm.fit_ln_kp(temps, kp, tol=1e-2)
-    assert len(fit["ranges"]) == 2
-    t_b = fit["ranges"][0]["T_max"]
-    lo = np.exp(
-        np.polynomial.polynomial.polyval(
-            np.log(t_b / 1000.0), fit["ranges"][0]["coefficients"]
-        )
-    )
-    hi = np.exp(
-        np.polynomial.polynomial.polyval(
-            np.log(t_b / 1000.0), fit["ranges"][1]["coefficients"]
-        )
-    )
-    np.testing.assert_allclose(lo, hi, rtol=1e-12)
-    np.testing.assert_allclose(pm.evaluate(fit, temps), kp, rtol=1e-2)
-
-
-def test_fit_three_ranges():
-    """A kp falling then rising, like that of CH, needs three ranges."""
-    temps = np.arange(250.0, 5000.0 + 1.0, 25.0)
-    # Power laws of slope -5, 0 and 3, with kinks at 1000 K and 2500 K
-    t = np.clip(temps, 1000.0, None) / 1000.0
-    kp = np.minimum(temps / 1000.0, 1.0) ** -5 * np.maximum(t / 2.5, 1.0) ** 3
-    fit = pm.fit_ln_kp(temps, kp, tol=1e-2)
-    assert len(fit["ranges"]) == 3
-    np.testing.assert_allclose(pm.evaluate(fit, temps), kp, rtol=1e-2)
+def test_fit_ranges():
+    """A kp over decades needs several ranges, continuous, within tol."""
+    temps = np.arange(250.0, 5000.0 + 1.0, 10.0)
+    kp = synthetic(temps)
+    fit = pm.fit_kp(temps, kp)
+    assert len(fit["ranges"]) > 1
+    assert fit["max_relative_error"] <= pm.TOLERANCE
+    np.testing.assert_allclose(pm.evaluate(fit, temps), kp, rtol=pm.TOLERANCE)
+    poly = np.polynomial.polynomial
     for lo, hi in zip(fit["ranges"][:-1], fit["ranges"][1:], strict=True):
-        x_b = np.log(lo["T_max"] / 1000.0)
-        np.testing.assert_allclose(
-            pm._polyval(x_b, lo["coefficients"]),
-            pm._polyval(x_b, hi["coefficients"]),
-            rtol=1e-12,
-        )
+        assert lo["T_max"] == hi["T_min"]
+        assert len(lo["coefficients"]) == pm.DEGREE + 1
+        end = poly.polyval(lo["T_max"] - lo["T_min"], lo["coefficients"])
+        np.testing.assert_allclose(end, hi["coefficients"][0], rtol=1e-12)
 
 
-def test_fit_rising_end_is_held():
-    """A kp still rising at T_max is held above it, not extrapolated up."""
-    temps = np.arange(250.0, 1000.0 + 1.0, 10.0)
-    fit = pm.fit_ln_kp(temps, (temps / 250.0) ** 0.5)
-    assert fit["exponent"] == 0.0
+def test_fit_fewer_multiplications():
+    """A lower degree needs more ranges, never a larger error."""
+    temps = np.arange(250.0, 5000.0 + 1.0, 10.0)
+    kp = synthetic(temps)
+    counts = [len(pm.fit_kp(temps, kp, deg=d)["ranges"]) for d in (3, 4, 5)]
+    assert counts[0] >= counts[1] >= counts[2]
+
+
+def test_fit_power_above():
+    """Above T_max kp falls with the slope it ends with, or is held if rising."""
+    temps = np.arange(250.0, 2000.0 + 1.0, 10.0)
+    assert pm.fit_kp(temps, (temps / 250.0) ** -3)["power_above"] == 3
+    assert pm.fit_kp(temps, (temps / 250.0) ** -9)["power_above"] == pm.MAX_POWER
+    assert pm.fit_kp(temps, (temps / 250.0) ** 0.5)["power_above"] == 0
+
+
+def test_fit_sparse():
+    """Samples 100 K apart are interpolated, and the fit goes through them."""
+    temps = np.arange(200.0, 2000.0 + 1.0, 100.0)
+    kp = synthetic(temps)
+    fit = pm.fit_kp(temps, kp)
+    assert fit["interpolated"]
+    assert fit["samples"] == len(temps) - 1  # from T_LOW
+    use = temps >= pm.T_LOW
+    np.testing.assert_allclose(pm.evaluate(fit, temps[use]), kp[use], rtol=pm.TOLERANCE)
+
+
+def test_bz2_lines_multistream():
+    """Multi-stream bzip2 (as some ExoMol .trans files) is read to its end."""
+    raw = b"".join(f"{i} {i + 1} {0.5 * i}\n".encode() for i in range(20000))
+    parts = ((0, 1001), (1001, 99999), (99999, None))
+    multi = b"".join(bz2.compress(raw[a:b]) for a, b in parts)
+    for data in (bz2.compress(raw), multi):
+        chunks = list(pm.bz2_lines(io.BytesIO(data), chunk_bytes=512))
+        assert b"".join(chunks) == raw
+        assert all(c.endswith(b"\n") for c in chunks)
 
 
 def test_isotopes():
@@ -153,7 +162,8 @@ def test_soot_reproduces_kpdb():
     temps, kp = np.loadtxt(REPO / "Testing/Exec/Radiation/kpDB/kpl_soot.dat").T
     np.testing.assert_allclose(pm.kp_soot(temps), kp, rtol=5e-4)
     fit = pm.load_fits()[pm.SOOT]["fit"]
-    np.testing.assert_allclose(pm.evaluate(fit, temps), kp, rtol=1e-3)
+    # The model's agreement with the table, and the fit's with the model
+    np.testing.assert_allclose(pm.evaluate(fit, temps), kp, rtol=5e-4 + pm.TOLERANCE)
 
 
 def test_header_is_current():
@@ -209,8 +219,7 @@ def test_header(tmp_path, real):
         check=True,
     ).stdout  # fmt: skip
     kp = np.array([[float(v) for v in row.split()] for row in out.splitlines()])
-    # Single precision: the rounding of ln kp, as the ranges are centred
-    # (without centring, 1e-3)
+    # Single precision: the rounding of Horner's terms, of the order of kp
     rtol = 1e-10 if real == "double" else 1e-5
     for idx, data in enumerate(pm.load_fits().values()):
         np.testing.assert_allclose(

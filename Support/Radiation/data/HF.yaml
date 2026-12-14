@@ -1,6 +1,6 @@
-# Planck-mean absorption coefficient kp(T) of HF, 1/(cm bar): a fit of ln kp
-# written by Support/Radiation/planck_mean.py fit, from the source below.
-# planck_mean.py header writes it into Source/Radiation/PlanckMeanFits.H.
+# Planck-mean absorption coefficient kp(T) of HF, 1/(cm bar): a fit written by
+# Support/Radiation/planck_mean.py fit, from the source below. planck_mean.py
+# header writes it into Source/Radiation/PlanckMeanFits.H.
 #
 # Licence: CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/).
 # Cite the references below when using it.
@@ -10,34 +10,64 @@ composition:
   F: 1
 units: 1/(cm bar)
 fit:
-  variable: x = ln(T / 1000 K)
-  form: ln kp = polynomial in x on each range (increasing powers); kp held at its T_low value
-    below T_low; kp = kp(T_max) (T / T_max)^exponent above T_max
+  variable: u = T - T_min, K, T_min the lower bound of the range
+  form: kp = polynomial in u on each range (increasing powers); kp held at its T_low value
+    below T_low; kp = kp(T_max) (T_max / T)^power_above above T_max
   T_low: 250.0
   T_max: 5000.0
   ranges:
   - T_min: 250.0
-    T_max: 930.0
+    T_max: 400.0
     coefficients:
-    - -3.443429159756387
-    - -1.254570096467578
-    - -1.4819313980127191
-    - -8.114914072760083
-    - -10.032363387230342
-    - -5.325438909926971
-    - -1.0645559052678832
-  - T_min: 930.0
+    - 0.7593020638727841
+    - -0.008039536005376012
+    - 5.183982179161093e-05
+    - -2.0696654841351424e-07
+    - 3.7419248027660983e-10
+  - T_min: 400.0
+    T_max: 630.0
+    coefficients:
+    - 0.21069049562205144
+    - -0.001433828321174814
+    - 6.146156759078274e-06
+    - -1.595038530390808e-08
+    - 1.891742974431616e-11
+  - T_min: 630.0
+    T_max: 990.0
+    coefficients:
+    - 0.06491206088522711
+    - -0.0002251312028746348
+    - 7.462684036859841e-07
+    - -1.4569641595887976e-09
+    - 1.1894238957718952e-12
+  - T_min: 990.0
+    T_max: 1620.0
+    coefficients:
+    - 0.03258284719949525
+    - -3.4724130844313305e-05
+    - 3.065900724452949e-08
+    - -3.9558989249726216e-11
+    - 2.5226626590727582e-14
+  - T_min: 1620.0
+    T_max: 3670.0
+    coefficients:
+    - 0.016957538806458276
+    - -1.886944008125369e-05
+    - 1.013767426046795e-08
+    - -2.898930047404968e-12
+    - 3.506997483551352e-16
+  - T_min: 3670.0
     T_max: 5000.0
     coefficients:
-    - -3.43559182055886
-    - -1.0611573520439321
-    - 0.07772275024027897
-    - -2.0124578702022893
-    - 1.7331832537235046
-    - -0.6808157661593571
-    - 0.10681259026123743
-  exponent: -3.4669822335575082
-  max_relative_error: 0.000522
+    - 0.0020978284424285117
+    - -1.8234257764656999e-06
+    - 9.478388687185703e-10
+    - -3.3813067416411716e-13
+    - 6.204152606715193e-17
+  power_above: 3
+  samples: 476
+  interpolated: false
+  max_relative_error: 0.000985
 source:
   database: ExoMol
   linelist: Coxon-Hajig

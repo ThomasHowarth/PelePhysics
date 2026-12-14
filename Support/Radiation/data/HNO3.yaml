@@ -1,5 +1,5 @@
-# Planck-mean absorption coefficient kp(T) of HNO3, 1/(cm bar): a fit of ln kp
-# written by Support/Radiation/planck_mean.py fit, from the source below.
+# Planck-mean absorption coefficient kp(T) of HNO3, 1/(cm bar): a fit written
+# by Support/Radiation/planck_mean.py fit, from the source below.
 # planck_mean.py header writes it into Source/Radiation/PlanckMeanFits.H.
 #
 # Licence: CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/).
@@ -11,24 +11,24 @@ composition:
   O: 3
 units: 1/(cm bar)
 fit:
-  variable: x = ln(T / 1000 K)
-  form: ln kp = polynomial in x on each range (increasing powers); kp held at its T_low value
-    below T_low; kp = kp(T_max) (T / T_max)^exponent above T_max
+  variable: u = T - T_min, K, T_min the lower bound of the range
+  form: kp = polynomial in u on each range (increasing powers); kp held at its T_low value
+    below T_low; kp = kp(T_max) (T_max / T)^power_above above T_max
   T_low: 250.0
   T_max: 500.0
   ranges:
   - T_min: 250.0
     T_max: 500.0
     coefficients:
-    - -2.3271195961148643
-    - -3.7032434684521602
-    - -1.0603267226608297
-    - -0.28481391090274494
-    - -1.4752404543958177
-    - -1.1828187715162883
-    - -0.26978680903553853
-  exponent: -1.7848525969338092
-  max_relative_error: 6.48e-07
+    - 1.245771939457168
+    - -0.0010904689779168604
+    - -5.957195853725668e-06
+    - -4.866628151378018e-10
+    - 2.7537654026162135e-11
+  power_above: 2
+  samples: 26
+  interpolated: false
+  max_relative_error: 0.000568
 source:
   database: ExoMol
   linelist: AIJS

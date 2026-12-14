@@ -5,7 +5,7 @@ Two steps, each a subcommand:
 
 ``fit [species ...]``
     Computes the Planck-mean absorption coefficient kp(T) of each species
-    from its data, fits ln kp, and writes the fit to ``data/<species>.yaml``.
+    from its data, fits it, and writes the fit to ``data/<species>.yaml``.
     Gases come from the ExoMol database (downloaded), soot from a model of
     its optical properties (nothing downloaded). Run it only to add a
     species or update the data.
@@ -49,10 +49,12 @@ reproduces PeleRad's former kpl_soot.dat table to 0.02% from 300 K to 2800 K.
 
 Fits
 ----
-ln kp is fitted against x = ln(T / 1000 K), see fit_ln_kp: up to three
-polynomial ranges between T_low and T_max (for a gas, the maximum temperature
-of its line list, capped at T_CAP), kp held constant below T_low, and
-continued as a power law of T above T_max.
+kp itself is fitted, see fit_kp: continuous polynomial ranges of degree
+DEGREE in T between T_low and T_max (for a gas, the maximum temperature of its
+line list, capped at T_CAP), as many as TOLERANCE needs; kp is held constant
+below T_low, and falls as (T_max / T)^n above T_max. The header then costs
+DEGREE multiplications per species, and neither log nor exp: a range is
+chosen by comparisons only.
 
 Data
 ----
@@ -67,9 +69,10 @@ import argparse
 import bz2
 import html
 import json
-import math
+import os
 import pathlib
 import re
+import shutil
 import sys
 import textwrap
 import urllib.parse
@@ -98,9 +101,10 @@ P_REF = 1.0e6  # reference pressure, dyn/cm^2 (1 bar)
 T_LOW = 250.0  # K, kp held constant below
 T_CAP = 5000.0  # K, highest T_max of a fit
 DT_SAMPLE = 10.0  # K, sampling of cooling functions for the fits
-DEGREE = 6  # polynomial degree of a range
-TOLERANCE = 5.0e-3  # largest relative error of a fit
-MAX_RANGES = 3  # most polynomial ranges of a fit
+DEGREE = 4  # polynomial degree of a range: its multiplications
+TOLERANCE = 1.0e-3  # largest relative error of a fit at its samples
+MAX_RANGES = 16  # most polynomial ranges of a fit
+MAX_POWER = 4  # largest power n of the (T_max / T)^n continuation
 
 EXOMOL = "https://www.exomol.com"
 EXOMOL_DB = f"{EXOMOL}/db"
@@ -198,6 +202,18 @@ REFERENCES = {
         "J. Phys. Chem. A 123, 4755-4763 (2019), "
         "doi:10.1021/acs.jpca.9b02919",
     ],
+    "AYTY": [
+        "A. F. Al-Refaie, A. Yachmenev, J. Tennyson, S. N. Yurchenko, ExoMol"
+        " line lists - VIII. A variationally computed line list for hot"
+        " formaldehyde, Mon. Not. R. Astron. Soc. 448, 1704-1714 (2015),"
+        " doi:10.1093/mnras/stv091",
+    ],
+    "APTY": [
+        "A. F. Al-Refaie, O. L. Polyansky, R. I. Ovsyannikov, J. Tennyson,"
+        " S. N. Yurchenko, ExoMol line lists - XV. A new hot line list for"
+        " hydrogen peroxide, Mon. Not. R. Astron. Soc. 461, 1012-1022 (2016),"
+        " doi:10.1093/mnras/stw1295",
+    ],
     "MoLLIST": [
         "P. F. Bernath, MoLLIST: Molecular line lists, intensities and "
         "spectra, J. Quant. Spectrosc. Radiat. Transf. 240, 106687 "
@@ -268,6 +284,17 @@ REFERENCES = {
         " Radiat. Transf. 218, 178-186 (2018), "
         "doi:10.1016/j.jqsrt.2018.07.012",
     ],
+    "SWYT": [
+        "W. Somogyi, S. N. Yurchenko, J. Tennyson, ExoMol line lists - LXVII:"
+        " empirical magnetic dipole and electric quadrupole spectra of the"
+        " infrared bands of oxygen (O2), Mon. Not. R. Astron. Soc. 550, stag1279"
+        " (2026), doi:10.1093/mnras/stag1279",
+    ],
+    "RACPPK": [
+        "E. Roueff, H. Abgrall, P. Czachorowski, K. Pachucki, M. Puchalski, J."
+        " Komasa, The full infrared spectrum of molecular hydrogen, Astron."
+        " Astrophys. 630, A58 (2019), doi:10.1051/0004-6361/201936249",
+    ],
     "OYT8": [
         "A. Owens, S. N. Yurchenko, J. Tennyson, ExoMol line lists - "
         "LVIII. High-temperature molecular line list of carbonyl sulfide "
@@ -293,8 +320,9 @@ class Dataset:
     ----------
     path : str
         Directory of the line list under EXOMOL_DB: molecule/isotopologue/line list
-    files : str or dict
-        Cooling function file name, or {temperature: super-lines file name}
+    files : str, dict or list
+        Cooling function file name, {temperature: super-lines file name}, or
+        the line list's transition file names (W is then computed from them)
     t_max : float
         Maximum temperature of the line list, K
     refs : list of str, optional
@@ -310,8 +338,13 @@ class Dataset:
 
     @property
     def cooling_function(self):
-        """Whether kp comes from a cooling function (else from super-lines)."""
+        """Whether kp comes from ExoMol's cooling function file."""
         return isinstance(self.files, str)
+
+    @property
+    def transitions(self):
+        """Whether kp comes from the line list itself (its transition files)."""
+        return isinstance(self.files, list | tuple)
 
     @property
     def isotopologue(self):
@@ -334,13 +367,27 @@ class Dataset:
 
     def sources(self):
         """URLs of the files kp is computed from."""
-        names = [self.files] if self.cooling_function else self.files.values()
+        if self.cooling_function:
+            names = [self.files]
+        elif self.transitions:
+            base = f"{self.slug}__{self.linelist}"
+            names = [f"{base}.states.bz2", f"{base}.pf", *self.files]
+        else:
+            names = self.files.values()
         return [self.url(f) for f in names]
 
     def references(self):
         """Full references to cite for this dataset."""
         generic = [EXOMOL_REF, EXOCROSS_REF] if self.cooling_function else [EXOMOL_REF]
         return [*self.refs, *generic]
+
+
+def _trans(iso, linelist, n_files, width=100):
+    """Transition file names of a line list split by wavenumber, 0 upwards."""
+    return [
+        f"{iso}__{linelist}__{a:05d}-{a + width:05d}.trans.bz2"
+        for a in range(0, n_files * width, width)
+    ]
 
 
 def _super(iso, linelist, wavenumbers, temps):
@@ -368,12 +415,24 @@ DATASETS = {
     "OH": Dataset("OH/16O-1H/MYTHOS", "16O-1H__MYTHOS.cf", 10000.0),
     "HCN": Dataset("HCN/1H-12C-14N/Harris", "1H-12C-14N__Harris.cf", 4000.0),
     "CH3": Dataset("CH3/12C-1H3/AYYJ", "12C-1H3__AYYJ.cf", 2000.0),
-    "CH": Dataset("CH/12C-1H/MoLLIST", "12C-1H__MoLLIST.cf", 8000.0),
+    # ExoMol's cooling function (and partition function) start at 1000 K:
+    # W is computed from the line list, which is small
+    "CH": Dataset("CH/12C-1H/MoLLIST", ["12C-1H__MoLLIST.trans.bz2"], 8000.0),
     "NH": Dataset("NH/14N-1H/kNigHt", "14N-1H__kNigHt.cf", 10000.0),
     "CN": Dataset("CN/12C-14N/KTPSYT", "12C-14N__KTPSYT.cf", 10000.0),
     "HF": Dataset("HF/1H-19F/Coxon-Hajig", "1H-19F__Coxon-Hajig.cf", 5000.0),
     "CH3F": Dataset("CH3F/12C-1H3-19F/OYKYT", "12C-1H3-19F__OYKYT.cf", 500.0),
     "HNO3": Dataset("HNO3/1H-14N-16O3/AIJS", "1H-14N-16O3__AIJS.cf", 500.0),
+    "O2": Dataset("O2/16O2/SWYT", "O2__SWYT__natabund.cf", 5000.0),
+    "H2": Dataset("H2/1H2/RACPPK", "H2__RACPPK__natabund.cf", 10000.0),
+    # No cooling function: W from the line lists (100 and 60 files, 175 GB
+    # compressed; set PELE_EXOMOL_CACHE to keep them). Named as in the
+    # mechanisms: ExoMol's H2CO is formaldehyde, CH2O.
+    "CH2O": Dataset(
+        "H2CO/1H2-12C-16O/AYTY", _trans("1H2-12C-16O", "AYTY", 100), 3000.0
+    ),
+    # Its partition function is tabulated to 1500 K only
+    "H2O2": Dataset("H2O2/1H2-16O2/APTY", _trans("1H2-16O2", "APTY", 60), 1500.0),
     "SO2": Dataset("SO2/32S-16O2/ExoAmes", "32S-16O2__ExoAmes.cf", 2000.0),
     "H2S": Dataset("H2S/1H2-32S/AYT2", "1H2-32S__AYT2.cf", 1500.0),
     "OCS": Dataset("OCS/16O-12C-32S/OYT8", "16O-12C-32S__OYT8.cf", 2000.0),
@@ -398,11 +457,30 @@ GENERIC_DOIS = {
 }
 
 
-def _download(url):
+# Directory keeping the ExoMol data files downloaded (--cache, or the
+# PELE_EXOMOL_CACHE environment variable); None streams them without keeping
+CACHE = os.environ.get("PELE_EXOMOL_CACHE") or None
+
+
+def _fetch(url):
     request = urllib.request.Request(
         url, headers={"User-Agent": "pelephysics-planck-mean"}
     )
     return urllib.request.urlopen(request, timeout=600)
+
+
+def _download(url):
+    """Open ``url``: a data file from the cache, downloading it there first."""
+    if CACHE is None or not url.startswith(EXOMOL_DB + "/"):
+        return _fetch(url)
+    path = pathlib.Path(CACHE) / url[len(EXOMOL_DB) + 1 :]
+    if not path.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        part = path.with_name(path.name + ".part")
+        with _fetch(url) as response, open(part, "wb") as f:
+            shutil.copyfileobj(response, f, 1 << 24)
+        part.rename(path)
+    return open(path, "rb")
 
 
 def _get(url):
@@ -502,13 +580,153 @@ def dataset(species):
     return DATASETS[species] if species in DATASETS else discover(species)
 
 
-# Species of the PelePhysics mechanisms with ExoMol data, fitted by default.
-# Left out: N2, O2 and H2 (homonuclear, kp 7 to 100+ orders of magnitude below
-# that of H2O), H2CO (CH2O) and H2O2 (only full line lists, 120-190 GB).
+# Species of the PelePhysics mechanisms with ExoMol data, fitted by default:
+# every ExoMol molecule some mechanism has, but N2. O2 and H2 absorb orders of
+# magnitude less than H2O, but cost nothing unless asked for. N2 is left out:
+# its electric-quadrupole lines give a kp 1e-68 of H2O's at 500 K and 3e-8
+# at 3000 K, negligible, and too steep to fit.
 DEFAULT_SPECIES = [
     "H2O", "CO2", "CO", "CH4", "C2H4", "C2H2", "NH3", "NO", "N2O", "OH",
-    "HCN", "CH3", "CH", "NH", "CN", "HF", "CH3F", "HNO3",
+    "HCN", "CH3", "CH", "NH", "CN", "HF", "CH3F", "HNO3", "O2", "H2", "CH2O",
+    "H2O2",
 ]  # fmt: skip
+
+
+def bz2_lines(f, chunk_bytes=1 << 24):
+    """Yield the decompressed text of a bzip2 file object in whole lines.
+
+    Handles multi-stream files (several bzip2 streams back to back, as
+    pbzip2 writes them, and as some ExoMol .trans files are): a decompressor
+    stops at the end of its stream.
+    """
+    rest = b""
+    decomp = bz2.BZ2Decompressor()
+    while chunk := f.read(chunk_bytes):
+        data = b""
+        while chunk:
+            data += decomp.decompress(chunk)
+            if not decomp.eof:
+                break
+            chunk = decomp.unused_data
+            decomp = bz2.BZ2Decompressor()
+        data = rest + data
+        cut = data.rfind(b"\n") + 1
+        rest = data[cut:]
+        if cut:
+            yield data[:cut]
+    if rest.strip():
+        yield rest
+
+
+def _upper_power(path):
+    """Sum over the transitions of a .trans.bz2 file of A_ul (E_u - E_l) per upper state.
+
+    Returns (upper state ids, sums), the sums in 1/s cm^-1.
+    """
+    states = _STATE_ENERGIES
+    ids, sums = [], []
+
+    def add(text):
+        data = np.fromstring(text, sep=" ")  # noqa: NPY201 (text mode is kept)
+        ncol = len(text.split("\n", 1)[0].split())
+        data = data.reshape(-1, ncol)
+        up = data[:, 0].astype(np.int64)
+        lo = data[:, 1].astype(np.int64)
+        power = data[:, 2] * (states[up] - states[lo])
+        u, inv = np.unique(up, return_inverse=True)
+        ids.append(u)
+        sums.append(np.bincount(inv, weights=power))
+
+    with _download(path) as f:
+        for text in bz2_lines(f):
+            add(text.decode())
+    return np.concatenate(ids), np.concatenate(sums)
+
+
+_STATE_ENERGIES = None
+
+
+def _init_worker(energies):
+    global _STATE_ENERGIES
+    _STATE_ENERGIES = energies
+
+
+def cooling_function_from_lines(ds, temps, workers=8):
+    """Cooling function W(T), erg/(s sr molecule), from a line list's files.
+
+    W(T) = h c / (4 pi Q(T)) sum_u g_u exp(-c2 E_u / T) sum_l A_ul (E_u - E_l),
+    ExoMol's definition, with every transition file of the line list
+    (``ds.files``: the .trans.bz2 file names).
+    """
+    import multiprocessing
+
+    slug, ll = ds.slug, ds.linelist
+    with _download(ds.url(f"{slug}__{ll}.states.bz2")) as f:
+        text = bz2.decompress(f.read())
+    first = text.split(b"\n", 1)[0].split()
+    ncol = len(first)
+    # Only the id, energy and degeneracy columns: the others may be text
+    cols = [line.split()[:3] for line in text.splitlines() if line.strip()]
+    del text
+    table = np.array(cols, dtype=np.float64)
+    n = int(table[:, 0].max()) + 1
+    energy = np.zeros(n)
+    degeneracy = np.zeros(n)
+    energy[table[:, 0].astype(np.int64)] = table[:, 1]
+    degeneracy[table[:, 0].astype(np.int64)] = table[:, 2]
+    del cols, table, ncol
+
+    # The sums over the transition files do not depend on T: with a CACHE,
+    # they are kept next to the files they come from
+    saved = None
+    if CACHE is not None:
+        saved = pathlib.Path(CACHE) / ds.path / f"{slug}__{ll}.upper_power.npy"
+    if saved is not None and saved.exists():
+        power = np.load(saved)
+    else:
+        power = np.zeros(n)
+        urls = [ds.url(name) for name in ds.files]
+        with multiprocessing.get_context("fork").Pool(
+            workers, initializer=_init_worker, initargs=(energy,)
+        ) as pool:
+            for k, (ids, sums) in enumerate(pool.imap_unordered(_upper_power, urls)):
+                np.add.at(power, ids, sums)
+                print(f"  {k + 1}/{len(urls)} transition files", flush=True)
+        if saved is not None:
+            np.save(saved, power)
+
+    temps = np.asarray(temps, dtype=np.float64)
+    keep = power > 0.0
+    e_u, g_u, p_u = energy[keep], degeneracy[keep], power[keep]
+    w = np.array([np.sum(g_u * np.exp(-C2 * e_u / temp) * p_u) for temp in temps])
+    return H * C * w / (4.0 * np.pi * partition_function(ds, energy, degeneracy, temps))
+
+
+def partition_function(ds, energy, degeneracy, temps):
+    """Q(T): ExoMol's .pf table where it covers T, else summed over the states.
+
+    Some tables start well above T_LOW (CH's at 1000 K), and np.interp would
+    hold Q constant below. Outside the table the sum over the states is scaled
+    to meet the table at its end: the two may differ in convention (CH's
+    table leaves out the nuclear-spin factor of 2 the states have) and in
+    the states counted.
+    """
+    t_pf, q_pf = read_columns(_get(ds.url(f"{ds.slug}__{ds.linelist}.pf")))
+
+    def q_states(t):
+        return np.array([np.sum(degeneracy * np.exp(-C2 * energy / ti)) for ti in t])
+
+    q = np.interp(temps, t_pf, q_pf)
+    for out, t_end, q_end in (
+        (temps < t_pf[0], t_pf[0], q_pf[0]),
+        (temps > t_pf[-1], t_pf[-1], q_pf[-1]),
+    ):
+        if out.any():
+            scale = q_end / q_states([t_end])[0]
+            if abs(scale - 1.0) > 0.01:
+                print(f"  {ds.path}: .pf / states sum {scale:.4f} at {t_end:g} K")
+            q[out] = scale * q_states(temps[out])
+    return q
 
 
 def kp_cooling_function(t_cf, w_cf, temps):
@@ -541,17 +759,9 @@ def read_columns(text: bytes):
 def super_line_sum(url, temp, chunk_bytes=1 << 24):
     """Planck sum of a bzip2 super-lines file, streamed from ``url``."""
     total = 0.0
-    rest = b""
-    decomp = bz2.BZ2Decompressor()
     with _download(url) as response:
-        while chunk := response.read(chunk_bytes):
-            data = rest + decomp.decompress(chunk)
-            cut = data.rfind(b"\n") + 1
-            rest = data[cut:]
-            if cut:
-                total += planck_sum(*read_columns(data[:cut]), temp)
-    if rest.strip():
-        total += planck_sum(*read_columns(rest), temp)
+        for text in bz2_lines(response, chunk_bytes):
+            total += planck_sum(*read_columns(text), temp)
     return total
 
 
@@ -560,123 +770,156 @@ def sample(ds):
     t_max = min(ds.t_max, T_CAP)
     if ds.cooling_function:
         t_cf, w_cf = read_columns(_get(ds.url(ds.files)))
+        # np.interp would hold W constant outside the table, silently
+        if t_cf[0] > T_LOW or t_cf[-1] < t_max:
+            raise ValueError(
+                f"{ds.files} covers {t_cf[0]:g}-{t_cf[-1]:g} K, not"
+                f" {T_LOW:g}-{t_max:g} K: compute W from the line list"
+                " (cooling_function_from_lines)"
+            )
         temps = np.arange(T_LOW, t_max + 0.5 * DT_SAMPLE, DT_SAMPLE)
         return temps, kp_cooling_function(t_cf, w_cf, temps)
+    if ds.transitions:
+        temps = np.arange(T_LOW, t_max + 0.5 * DT_SAMPLE, DT_SAMPLE)
+        w = cooling_function_from_lines(ds, temps)
+        return temps, kp_cooling_function(temps, w, temps)
     temps = np.array(sorted(ds.files), dtype=np.float64)
     kp = [kp_planck_sum(super_line_sum(ds.url(ds.files[t]), t), t) for t in temps]
     return temps, np.array(kp)
 
 
-def _polyfit(x, y, degree):
-    # Least squares on the scaled domain [-1, 1], then plain coefficients in x
-    return np.polynomial.Polynomial.fit(x, y, degree).convert().coef
+def _range_fit(u, kp, deg, k0):
+    """Least squares in relative error of kp(u), u = T - T_min, deg <= DEGREE.
 
-
-def _polyval(x, coeffs):
-    return np.polynomial.polynomial.polyval(x, coeffs)
-
-
-def _range_error(x, y, coeffs):
-    return float(np.max(np.abs(np.expm1(_polyval(x, coeffs) - y))))
-
-
-def _fit_ranges(x, y, deg, n_ranges, y0=None, bound=math.inf):
-    """Smallest largest error of ``n_ranges`` continuous ranges fitting y(x).
-
-    The first range starts at y0 if given. Splits whose low range alone has
-    an error of at least ``bound`` are skipped: they cannot do better.
-
-    Returns
-    -------
-    (float, list of (int, int, ndarray))
-        Error, and the (first, last) sample index and coefficients of each
-        range; (inf, None) if no split beats ``bound``
+    With k0, the polynomial is k0 at u = 0, for continuity with the range
+    below. Returns (largest relative error, coefficients in powers of u).
+    A range with too few samples for deg (as the search for a range's end
+    tries) gets the degree its samples determine, its coefficients padded
+    with zeros to deg + 1.
     """
-    if n_ranges == 1:
-        coeffs = _polyfit(x, y, deg)
-        if y0 is not None:
-            coeffs[0] += y0 - _polyval(x[0], coeffs)
-        return _range_error(x, y, coeffs), [(0, len(x) - 1, coeffs)]
-    best = (bound, None)
-    for i in range(deg + 2, len(x) - (deg + 2) * (n_ranges - 1)):
-        err_lo, lo = _fit_ranges(x[: i + 1], y[: i + 1], deg, 1, y0)
-        if err_lo >= best[0]:
-            continue
-        y_i = _polyval(x[i], lo[0][2])
-        err_hi, hi = _fit_ranges(x[i:], y[i:], deg, n_ranges - 1, y_i, best[0])
-        err = max(err_lo, err_hi)
-        if err < best[0]:
-            best = (err, lo + [(a + i, b + i, c) for a, b, c in hi])
-    return best if best[1] is not None else (np.inf, None)
+    poly = np.polynomial.polynomial
+    d = min(deg, len(u) - 1)
+    if k0 is None:
+        coeffs = poly.polyfit(u, kp, d, w=1.0 / kp)
+    else:
+        q = poly.polyfit(u[1:], (kp[1:] - k0) / u[1:], d - 1, w=u[1:] / kp[1:])
+        coeffs = np.r_[k0, q]
+    coeffs = np.pad(coeffs, (0, deg + 1 - len(coeffs)))
+    return float(np.max(np.abs(poly.polyval(u, coeffs) / kp - 1.0))), coeffs
 
 
-def fit_ln_kp(temps, kp, t_max=None, tol=TOLERANCE):
-    """Fit ln kp as polynomials in x = ln(T / 1000 K), from T_LOW to t_max.
+def densify(temps, kp, step=DT_SAMPLE):
+    """Return samples every ``step`` K of sparse data, through the given ones.
 
-    The fewest ranges (up to MAX_RANGES) of degree DEGREE (at most the
-    number of samples minus 2) within ``tol``: the breaks are at sample
-    temperatures, chosen for the smallest error, and each range is shifted to
-    be continuous with the one below.
+    A natural cubic spline of ln kp in ln T: for the super-lines data, given
+    every 100 K, which a polynomial of DEGREE cannot follow within TOLERANCE
+    one range per sample interval.
+    """
+    x, y = np.log(temps), np.log(kp)
+    n, h = len(x), np.diff(x)
+    a = np.zeros((n, n))
+    r = np.zeros(n)
+    a[0, 0] = a[-1, -1] = 1.0
+    for i in range(1, n - 1):
+        a[i, i - 1 : i + 2] = h[i - 1], 2.0 * (h[i - 1] + h[i]), h[i]
+        r[i] = 3.0 * ((y[i + 1] - y[i]) / h[i] - (y[i] - y[i - 1]) / h[i - 1])
+    c = np.linalg.solve(a, r)
+    b = (y[1:] - y[:-1]) / h - h * (2.0 * c[:-1] + c[1:]) / 3.0
+    d = (c[1:] - c[:-1]) / (3.0 * h)
+    fine = np.arange(temps[0], temps[-1] + 0.5 * step, step)
+    xf = np.log(fine)
+    k = np.clip(np.searchsorted(x, xf, side="right") - 1, 0, n - 2)
+    dx = xf - x[k]
+    return fine, np.exp(y[k] + dx * (b[k] + dx * (c[k] + dx * d[k])))
+
+
+def fit_kp(temps, kp, t_max=None, tol=TOLERANCE, deg=DEGREE):
+    """Fit kp(T) as continuous polynomials in T, from T_low to t_max.
+
+    Each range is a polynomial of degree ``deg`` in u = T - T_min (its lower
+    bound, K), as long as ``tol`` allows (greedy: the fewest ranges for
+    this error), and continuous with the range below. Sparse data (samples
+    further apart than DT_SAMPLE) are first interpolated with ``densify``.
+    Above T_max, kp falls as (T_max / T)^n, n the slope of ln kp in ln T at
+    T_max rounded, at most MAX_POWER (0 when kp still rises).
 
     Returns
     -------
     dict
-        T_low, T_max, ranges ([{T_min, T_max, coefficients}]), the exponent of
-        the power law above T_max, and the largest relative error at the samples
+        T_low, T_max, ranges ([{T_min, T_max, coefficients}]), the power n
+        above T_max, the number of samples and whether they were
+        interpolated, and the largest relative error at the samples
     """
     temps = np.asarray(temps, dtype=np.float64)
     kp = np.asarray(kp, dtype=np.float64)
     t_max = temps[-1] if t_max is None else t_max
     use = (temps >= T_LOW - 1e-9) & (temps <= t_max + 1e-9)
-    temps, x, y = temps[use], np.log(temps[use] / 1000.0), np.log(kp[use])
-    t_low, t_max = float(temps[0]), float(temps[-1])
+    temps, kp = temps[use], kp[use]
+    sparse = bool(np.any(np.diff(temps) > DT_SAMPLE + 1e-9))
+    t_fit, k_fit = densify(temps, kp) if sparse else (temps, kp)
+    deg = min(deg, len(t_fit) - 2)
 
-    deg = min(DEGREE, len(x) - 2)
-    for n_ranges in range(1, MAX_RANGES + 1):
-        # Only fits within tol are kept: prune the others early
-        err, pieces = _fit_ranges(x, y, deg, n_ranges, bound=np.nextafter(tol, 1.0))
-        if err <= tol:
-            break
-    else:
-        raise ValueError(f"no fit of ln kp within {tol:.1%} in {MAX_RANGES} ranges")
-    ranges = [(temps[a], temps[b], c) for a, b, c in pieces]
+    pieces, i, k0 = [], 0, None
+    while i < len(t_fit) - 1:
+        if len(pieces) == MAX_RANGES:
+            raise ValueError(f"no fit of kp within {tol:.1%} in {MAX_RANGES} ranges")
 
-    last = ranges[-1][2]
-    deriv = np.polynomial.polynomial.polyder(last)
-    exponent = min(0.0, float(_polyval(np.log(t_max / 1000.0), deriv)))
-    return {
-        "T_low": t_low,
-        "T_max": t_max,
+        def error(j, i=i, k0=k0):
+            return _range_fit(t_fit[i : j + 1] - t_fit[i], k_fit[i : j + 1], deg, k0)[0]
+
+        lo, hi = min(i + deg + 1, len(t_fit) - 1), len(t_fit) - 1
+        if error(hi) > tol:
+            if error(lo) > tol:
+                raise ValueError(f"no range of kp within {tol:.1%} at {t_fit[i]:g} K")
+            while hi - lo > 1:  # the furthest end within tol
+                mid = (lo + hi) // 2
+                lo, hi = (mid, hi) if error(mid) <= tol else (lo, mid)
+        j = hi if error(hi) <= tol else lo
+        u = t_fit[i : j + 1] - t_fit[i]
+        coeffs = _range_fit(u, k_fit[i : j + 1], deg, k0)[1]
+        pieces.append((t_fit[i], t_fit[j], coeffs))
+        k0 = np.polynomial.polynomial.polyval(u[-1], coeffs)
+        i = j
+
+    # The slope of ln kp in ln T at T_max, from the last samples: a range's
+    # derivative is least accurate at its end
+    last = slice(-min(5, len(t_fit)), None)
+    slope = np.polyfit(np.log(t_fit[last]), np.log(k_fit[last]), 1)[0]
+    fitted = {
+        "T_low": float(t_fit[0]),
+        "T_max": float(t_fit[-1]),
         "ranges": [
             {
                 "T_min": float(a),
                 "T_max": float(b),
                 "coefficients": [float(v) for v in c],
             }
-            for a, b, c in ranges
+            for a, b, c in pieces
         ],
-        "exponent": exponent,
-        "max_relative_error": float(f"{err:.2e}"),
+        "power_above": int(min(MAX_POWER, max(0, round(-slope)))),
+        "samples": int(len(temps)),
+        "interpolated": sparse,
     }
+    err = np.max(np.abs(evaluate(fitted, temps) / kp - 1.0))
+    fitted["max_relative_error"] = float(f"{err:.2e}")
+    return fitted
 
 
 def evaluate(fit, temps):
     """Evaluate a fit: kp, 1/(cm bar), at temperatures ``temps``, K."""
     temps = np.atleast_1d(np.asarray(temps, dtype=np.float64))
-    x = np.log(np.maximum(temps, fit["T_low"]) / 1000.0)
-    x_max = np.log(fit["T_max"] / 1000.0)
+    t = np.clip(temps, fit["T_low"], fit["T_max"])
     ranges = fit["ranges"]
-    breaks = np.log(np.array([r["T_max"] for r in ranges[:-1]]) / 1000.0)
-    which = np.searchsorted(breaks, x, side="left")
-    ln_kp = np.empty_like(x)
+    which = np.searchsorted([r["T_max"] for r in ranges[:-1]], t, side="left")
+    kp = np.empty_like(t)
     for k, r in enumerate(ranges):
         sel = which == k
-        ln_kp[sel] = _polyval(x[sel], r["coefficients"])
-    above = x > x_max
-    if above.any():
-        y_max = _polyval(x_max, ranges[-1]["coefficients"])
-        ln_kp[above] = y_max + fit["exponent"] * (x[above] - x_max)
-    return np.exp(ln_kp)
+        kp[sel] = np.polynomial.polynomial.polyval(
+            t[sel] - r["T_min"], r["coefficients"]
+        )
+    above = temps > fit["T_max"]
+    kp[above] *= (fit["T_max"] / temps[above]) ** fit["power_above"]
+    return kp
 
 
 # Soot: Rayleigh-limit absorption with the refractive index of Chang and
@@ -764,17 +1007,17 @@ def gas_data(species):
 
 
 FIT_FORM = {
-    "variable": "x = ln(T / 1000 K)",
+    "variable": "u = T - T_min, K, T_min the lower bound of the range",
     "form": (
-        "ln kp = polynomial in x on each range (increasing powers); "
+        "kp = polynomial in u on each range (increasing powers); "
         "kp held at its T_low value below T_low; "
-        "kp = kp(T_max) (T / T_max)^exponent above T_max"
+        "kp = kp(T_max) (T_max / T)^power_above above T_max"
     ),
 }
 
 DATA_HEADER = (
-    "Planck-mean absorption coefficient kp(T) of {species}, {units}: a fit of"
-    " ln kp written by Support/Radiation/planck_mean.py fit, from the source"
+    "Planck-mean absorption coefficient kp(T) of {species}, {units}: a fit"
+    " written by Support/Radiation/planck_mean.py fit, from the source"
     " below. planck_mean.py header writes it into"
     " Source/Radiation/PlanckMeanFits.H.\n\n"
     "Licence: {licence}. Cite the references below when using it."
@@ -801,7 +1044,7 @@ def write_data(data, directory=DATA_DIR):
 def fit(species, directory=DATA_DIR):
     """Compute, fit and write the data file of ``species``."""
     temps, kp, t_max, data = soot_data() if species == SOOT else gas_data(species)
-    fitted = fit_ln_kp(temps, kp, t_max=t_max)
+    fitted = fit_kp(temps, kp, t_max=t_max)
     # The fit after the units, as in the files written before
     data = {
         **{
@@ -817,7 +1060,7 @@ def fit(species, directory=DATA_DIR):
         f"  {species}: {len(fitted['ranges'])} range(s),"
         f" {fitted['T_low']:.0f}-{fitted['T_max']:.0f} K,"
         f" max error {fitted['max_relative_error']:.2%},"
-        f" exponent above {fitted['exponent']:.2f}: {path}"
+        f" (T_max/T)^{fitted['power_above']} above: {path}"
     )
     return data
 
@@ -848,69 +1091,59 @@ def _horner(coeffs, var):
     return expr
 
 
-def _shifted(coeffs, centre):
-    """Coefficients of the same polynomial in powers of (x - centre).
-
-    Evaluated near its centre, a range's polynomial then has small terms
-    that do not cancel, which keeps its accuracy in single precision.
-    """
-    return [
-        sum(
-            a * math.comb(j, k) * centre ** (j - k)
-            for j, a in enumerate(coeffs)
-            if j >= k
-        )
-        for k in range(len(coeffs))
-    ]
-
-
 def _identifier(name):
     ident = re.sub(r"\W", "_", name)
     return ident[0].upper() + ident[1:]
 
 
-def _ln_kp_function(name, data):
-    """C++ function of ln kp(x) of one fit, and its comment."""
+def _kp_function(name, data):
+    """C++ function of kp(T) of one fit, and its comment."""
     fitted, src = data["fit"], data["source"]
     if "database" in src:
         what = f"ExoMol {src['linelist']} ({src['isotopologue']})"
     else:
         what = f"{src['model']}; m from {src['refractive_index']}, {src['wavenumbers']}"
-    x_low = math.log(fitted["T_low"] / 1000.0)
-    x_max = math.log(fitted["T_max"] / 1000.0)
     ranges = fitted["ranges"]
-    y_max = sum(c * x_max**k for k, c in enumerate(ranges[-1]["coefficients"]))
+    last = ranges[-1]
+    kp_max = sum(
+        c * (last["T_max"] - last["T_min"]) ** k
+        for k, c in enumerate(last["coefficients"])
+    )
+    n = fitted["power_above"]
+    above = f"(T_max/T)^{n}" if n else "held"
+    sampled = (
+        f" (interpolated between its {fitted['samples']} samples)"
+        if fitted.get("interpolated")
+        else ""
+    )
     lines = [
         f"// {name}, {data['units']}: {what}.",
-        f"// Fit {fitted['T_low']:.0f}-{fitted['T_max']:.0f} K, largest error"
-        f" {fitted['max_relative_error']:.2%}; held below, power law above.",
+        f"// Fit {fitted['T_low']:.0f}-{fitted['T_max']:.0f} K{sampled}, largest error"
+        f" {fitted['max_relative_error']:.2%}; held below, {above} above.",
         *(f"//   {ref}" for ref in data["references"]),
         "AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE amrex::Real",
-        f"ln_kp_{_identifier(name)}(amrex::Real x) noexcept",
+        f"kp_{_identifier(name)}(amrex::Real T) noexcept",
         "{",
         "  using namespace amrex::literals;",
-        f"  x = amrex::max(x, {_literal(x_low)});",
-        f"  if (x > {_literal(x_max)}) {{",
-        f"    return {_literal(y_max)} + {_literal(fitted['exponent'])} *"
-        f" (x - {_literal(x_max)});",
-        "  }",
+        f"  T = amrex::max(T, {_literal(fitted['T_low'])});",
+        f"  if (T > {_literal(fitted['T_max'])}) {{",
     ]
-    # Each range in powers of d = x - (the middle of the range)
-    x_lo = x_low
-    for k, r in enumerate(ranges):
-        x_hi = math.log(r["T_max"] / 1000.0)
-        mid = 0.5 * (x_lo + x_hi)
-        poly = _horner(_shifted(r["coefficients"], mid), "d")
-        pad = "    " if k < len(ranges) - 1 else "  "
-        body = [
-            f"{pad}amrex::Real const d = x - {_literal(mid)};",
-            f"{pad}return {poly};",
+    if n:
+        lines += [
+            f"    amrex::Real const r = {_literal(fitted['T_max'])} / T;",
+            f"    return {_literal(kp_max)} * {' * '.join(['r'] * n)};",
         ]
+    else:
+        lines += [f"    return {_literal(kp_max)};"]
+    lines += ["  }"]
+    for k, r in enumerate(ranges):
+        poly = _horner(r["coefficients"], "d")
+        body = [f"amrex::Real const d = T - {_literal(r['T_min'])};", f"return {poly};"]
         if k < len(ranges) - 1:
-            lines += [f"  if (x <= {_literal(x_hi)}) {{", *body, "  }"]
+            lines += [f"  if (T <= {_literal(r['T_max'])}) {{"]
+            lines += [f"    {b}" for b in body] + ["  }"]
         else:
-            lines += body
-        x_lo = x_hi
+            lines += [f"  {b}" for b in body]
     lines += ["}", ""]
     return lines
 
@@ -936,8 +1169,6 @@ def header_text(fits):
         "#include <AMReX_GpuQualifiers.H>",
         "#include <AMReX_REAL.H>",
         "",
-        "#include <cmath>",
-        "",
         "// clang-format off",
         "namespace PeleRad::PlanckMeanFits {",
         "",
@@ -951,7 +1182,7 @@ def header_text(fits):
         "",
     ]
     for name, data in fits.items():
-        out += _ln_kp_function(name, data)
+        out += _kp_function(name, data)
     out += [
         "// kp of a species at temperature T, K: 1/(cm bar) for a gas, 1/cm per unit",
         "// soot volume fraction for soot; 0 for an unknown species",
@@ -959,11 +1190,10 @@ def header_text(fits):
         "kp(int species, amrex::Real T) noexcept",
         "{",
         "  using namespace amrex::literals;",
-        "  amrex::Real const x = std::log(T * 1.0e-3_rt);",
         "  switch (species) {",
     ]
     for ident in idents:
-        out += [f"  case {ident}:", f"    return std::exp(ln_kp_{ident}(x));"]
+        out += [f"  case {ident}:", f"    return kp_{ident}(T);"]
     out += [
         "  default:",
         "    return 0.0_rt;",
@@ -980,6 +1210,7 @@ def header_text(fits):
 
 def main(argv=None):
     """Fit Planck-mean absorption coefficients and write them for PeleRad."""
+    global CACHE
     parser = argparse.ArgumentParser(description=main.__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
     p_fit = sub.add_parser(
@@ -997,6 +1228,12 @@ def main(argv=None):
         "species", nargs="*", default=default, help=f"default: {' '.join(default)}"
     )
     p_fit.add_argument("-o", "--output", type=pathlib.Path, default=DATA_DIR)
+    p_fit.add_argument(
+        "--cache",
+        type=pathlib.Path,
+        default=CACHE,
+        help="keep the ExoMol files downloaded here (default: $PELE_EXOMOL_CACHE)",
+    )
     p_header = sub.add_parser("header", help=f"write {HEADER_PATH.name}")
     p_header.add_argument(
         "--check", action="store_true", help="only check that it is current"
@@ -1007,6 +1244,7 @@ def main(argv=None):
     if args.command == "fit":
         if np is None:
             sys.exit("fit needs numpy")
+        CACHE = args.cache
         for sp in args.species:
             fit(sp, args.output)
         return 0

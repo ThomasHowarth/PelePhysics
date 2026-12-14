@@ -1,0 +1,101 @@
+# Planck-mean absorption coefficient kp(T) of O2, 1/(cm bar): a fit written by
+# Support/Radiation/planck_mean.py fit, from the source below. planck_mean.py
+# header writes it into Source/Radiation/PlanckMeanFits.H.
+#
+# Licence: CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/).
+# Cite the references below when using it.
+species: O2
+composition:
+  O: 2
+units: 1/(cm bar)
+fit:
+  variable: u = T - T_min, K, T_min the lower bound of the range
+  form: kp = polynomial in u on each range (increasing powers); kp held at its T_low value
+    below T_low; kp = kp(T_max) (T_max / T)^power_above above T_max
+  T_low: 250.0
+  T_max: 5000.0
+  ranges:
+  - T_min: 250.0
+    T_max: 370.0
+    coefficients:
+    - 1.7595180009770632e-08
+    - -2.663002145180292e-10
+    - 2.2889482066706943e-12
+    - -1.168993974182943e-14
+    - 2.6484090147006033e-17
+  - T_min: 370.0
+    T_max: 520.0
+    coefficients:
+    - 3.891533502667043e-09
+    - -3.999526358487077e-11
+    - 2.4424620119058964e-13
+    - -9.34089817474749e-16
+    - 1.648066388548413e-18
+  - T_min: 520.0
+    T_max: 740.0
+    coefficients:
+    - 1.069563966950051e-09
+    - -7.648815577690904e-12
+    - 3.26663238435454e-14
+    - -8.702374058780942e-17
+    - 1.072510750027707e-19
+  - T_min: 740.0
+    T_max: 1120.0
+    coefficients:
+    - 2.9248790236514537e-10
+    - -1.3745293243656349e-12
+    - 4.452639883549694e-15
+    - -7.311738013054028e-18
+    - 9.355077971714113e-21
+  - T_min: 1120.0
+    T_max: 1590.0
+    coefficients:
+    - 2.0698436865476012e-10
+    - 8.855928528318121e-13
+    - 3.727225349469693e-15
+    - 7.404826239657134e-18
+    - -2.364669975520809e-21
+  - T_min: 1590.0
+    T_max: 2530.0
+    coefficients:
+    - 2.0999600123552964e-09
+    - 8.117987403527583e-12
+    - 1.1529457322559592e-14
+    - -4.984932520137983e-18
+    - -8.798137170160487e-22
+  - T_min: 2530.0
+    T_max: 4280.0
+    coefficients:
+    - 1.5090977825024578e-08
+    - 1.4412765451254586e-11
+    - -6.7545639330814705e-15
+    - -5.135716624857792e-19
+    - 4.795387674952695e-22
+  - T_min: 4280.0
+    T_max: 5000.0
+    coefficients:
+    - 2.137259133460206e-08
+    - -4.370310134697193e-12
+    - -3.5349747390162413e-16
+    - -1.7090648744974384e-18
+    - 1.5133531166847587e-21
+  power_above: 1
+  samples: 476
+  interpolated: false
+  max_relative_error: 0.00099
+source:
+  database: ExoMol
+  linelist: SWYT
+  isotopologue: natural abundance
+  linelist_max_temperature: 5000.0
+  files:
+  - https://www.exomol.com/db/O2/16O2/SWYT/O2__SWYT__natabund.cf
+licence: CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/)
+references:
+- 'W. Somogyi, S. N. Yurchenko, J. Tennyson, ExoMol line lists - LXVII: empirical magnetic
+  dipole and electric quadrupole spectra of the infrared bands of oxygen (O2), Mon. Not. R.
+  Astron. Soc. 550, stag1279 (2026), doi:10.1093/mnras/stag1279'
+- 'J. Tennyson et al., The ExoMol database: molecular line lists for exoplanet and other hot
+  atmospheres, J. Mol. Spectrosc. 327, 73-94 (2016), doi:10.1016/j.jms.2016.05.002'
+- 'S. N. Yurchenko, A. F. Al-Refaie, J. Tennyson, ExoCross: a general program for generating
+  spectra from molecular line lists, Astron. Astrophys. 614, A131 (2018), doi:10.1051/0004-6361/201732531'

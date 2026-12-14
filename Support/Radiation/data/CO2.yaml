@@ -1,5 +1,5 @@
-# Planck-mean absorption coefficient kp(T) of CO2, 1/(cm bar): a fit of ln kp
-# written by Support/Radiation/planck_mean.py fit, from the source below.
+# Planck-mean absorption coefficient kp(T) of CO2, 1/(cm bar): a fit written
+# by Support/Radiation/planck_mean.py fit, from the source below.
 # planck_mean.py header writes it into Source/Radiation/PlanckMeanFits.H.
 #
 # Licence: CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/).
@@ -10,34 +10,64 @@ composition:
   O: 2
 units: 1/(cm bar)
 fit:
-  variable: x = ln(T / 1000 K)
-  form: ln kp = polynomial in x on each range (increasing powers); kp held at its T_low value
-    below T_low; kp = kp(T_max) (T / T_max)^exponent above T_max
+  variable: u = T - T_min, K, T_min the lower bound of the range
+  form: kp = polynomial in u on each range (increasing powers); kp held at its T_low value
+    below T_low; kp = kp(T_max) (T_max / T)^power_above above T_max
   T_low: 250.0
   T_max: 4000.0
   ranges:
   - T_min: 250.0
-    T_max: 480.0
+    T_max: 430.0
     coefficients:
-    - 11.640635464360178
-    - 83.40528663932051
-    - 224.9046143759628
-    - 315.9060358225834
-    - 240.63760264330745
-    - 94.05779248985019
-    - 14.79455231356523
-  - T_min: 480.0
+    - 0.2994697521272486
+    - -0.0010162091430627371
+    - 3.3158248057186953e-06
+    - 2.461430981111932e-08
+    - -9.102103637362788e-11
+  - T_min: 430.0
+    T_max: 750.0
+    coefficients:
+    - 0.2719852417561099
+    - 0.0005292992098500094
+    - -2.7388548165460266e-08
+    - -7.286897038293283e-09
+    - 1.1358278478740969e-11
+  - T_min: 750.0
+    T_max: 1340.0
+    coefficients:
+    - 0.3188795415664184
+    - -0.0002881704115868765
+    - -5.358290117468194e-07
+    - 1.2634994666422838e-09
+    - -7.684134401544229e-13
+  - T_min: 1340.0
+    T_max: 2500.0
+    coefficients:
+    - 0.12872174618458862
+    - -0.00022205237227747556
+    - 1.9608525955839724e-07
+    - -9.794542686516838e-11
+    - 2.1451660740671024e-14
+  - T_min: 2500.0
+    T_max: 3610.0
+    coefficients:
+    - 0.020951915866788157
+    - -2.9367311957145054e-05
+    - 2.19280631794538e-08
+    - -1.0216854382366899e-11
+    - 2.2971972266877963e-15
+  - T_min: 3610.0
     T_max: 4000.0
     coefficients:
-    - -1.4690986860000534
-    - -1.5971732639924845
-    - -1.4746312034039755
-    - 0.5372044824461154
-    - 0.03955380033892975
-    - -0.301905433122333
-    - 0.09759580659774196
-  exponent: -4.744020359950984
-  max_relative_error: 0.00109
+    - 0.004886186597720152
+    - -6.1259998576760705e-06
+    - 4.989518316626043e-09
+    - -4.988033971733335e-12
+    - 4.002690116131217e-15
+  power_above: 4
+  samples: 376
+  interpolated: false
+  max_relative_error: 0.000999
 source:
   database: ExoMol
   linelist: UCL-4000

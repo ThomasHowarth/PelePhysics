@@ -1,6 +1,6 @@
-# Planck-mean absorption coefficient kp(T) of NO, 1/(cm bar): a fit of ln kp
-# written by Support/Radiation/planck_mean.py fit, from the source below.
-# planck_mean.py header writes it into Source/Radiation/PlanckMeanFits.H.
+# Planck-mean absorption coefficient kp(T) of NO, 1/(cm bar): a fit written by
+# Support/Radiation/planck_mean.py fit, from the source below. planck_mean.py
+# header writes it into Source/Radiation/PlanckMeanFits.H.
 #
 # Licence: CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/).
 # Cite the references below when using it.
@@ -10,34 +10,56 @@ composition:
   O: 1
 units: 1/(cm bar)
 fit:
-  variable: x = ln(T / 1000 K)
-  form: ln kp = polynomial in x on each range (increasing powers); kp held at its T_low value
-    below T_low; kp = kp(T_max) (T / T_max)^exponent above T_max
+  variable: u = T - T_min, K, T_min the lower bound of the range
+  form: kp = polynomial in u on each range (increasing powers); kp held at its T_low value
+    below T_low; kp = kp(T_max) (T_max / T)^power_above above T_max
   T_low: 250.0
   T_max: 3500.0
   ranges:
   - T_min: 250.0
-    T_max: 1890.0
+    T_max: 440.0
     coefficients:
-    - 11.55446602498595
-    - -2.098046912758143
-    - -1.159989454931912
-    - 0.4838508812431924
-    - -0.14297781807399304
-    - 0.02949426099923194
-    - 0.009712943994552086
-  - T_min: 1890.0
+    - 30822.241352133555
+    - 682.8544542713215
+    - 4.890089770926576
+    - -0.028846375300701155
+    - 3.881882592403142e-05
+  - T_min: 440.0
+    T_max: 910.0
+    coefficients:
+    - 189828.62233908178
+    - 505.23471939458
+    - -3.2322257791541484
+    - 0.005629788089573689
+    - -3.528805900490019e-06
+  - T_min: 910.0
+    T_max: 1570.0
+    coefficients:
+    - 125597.28361010175
+    - -259.05095194992697
+    - 0.2437248541754645
+    - -9.64819730403009e-05
+    - 8.23880053018187e-10
+  - T_min: 1570.0
+    T_max: 2520.0
+    coefficients:
+    - 33208.34954580481
+    - -60.42866773832024
+    - 0.06111441359197968
+    - -3.6993161516380704e-05
+    - 1.0144468732862096e-08
+  - T_min: 2520.0
     T_max: 3500.0
     coefficients:
-    - 26.464362058734395
-    - -107.47919518928154
-    - 307.10574816085375
-    - -477.39494837747304
-    - 414.0913487417456
-    - -190.4230481713823
-    - 36.30203265856034
-  exponent: -2.153342761593649
-  max_relative_error: 0.000941
+    - 7502.594791901087
+    - -10.010467305642809
+    - 0.008132303512603148
+    - -4.460577493609339e-06
+    - 1.4319297373516066e-09
+  power_above: 2
+  samples: 326
+  interpolated: false
+  max_relative_error: 0.000982
 source:
   database: ExoMol
   linelist: XABC

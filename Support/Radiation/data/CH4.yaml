@@ -1,5 +1,5 @@
-# Planck-mean absorption coefficient kp(T) of CH4, 1/(cm bar): a fit of ln kp
-# written by Support/Radiation/planck_mean.py fit, from the source below.
+# Planck-mean absorption coefficient kp(T) of CH4, 1/(cm bar): a fit written
+# by Support/Radiation/planck_mean.py fit, from the source below.
 # planck_mean.py header writes it into Source/Radiation/PlanckMeanFits.H.
 #
 # Licence: CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/).
@@ -10,34 +10,48 @@ composition:
   H: 4
 units: 1/(cm bar)
 fit:
-  variable: x = ln(T / 1000 K)
-  form: ln kp = polynomial in x on each range (increasing powers); kp held at its T_low value
-    below T_low; kp = kp(T_max) (T / T_max)^exponent above T_max
+  variable: u = T - T_min, K, T_min the lower bound of the range
+  form: kp = polynomial in u on each range (increasing powers); kp held at its T_low value
+    below T_low; kp = kp(T_max) (T_max / T)^power_above above T_max
   T_low: 250.0
   T_max: 2000.0
   ranges:
   - T_min: 250.0
-    T_max: 780.0
+    T_max: 440.0
     coefficients:
-    - -3.477593009542353
-    - -1.5087920880797105
-    - -2.2948069615637614
-    - -1.8362898423778562
-    - 0.3035127783375795
-    - 1.2759212100568702
-    - 0.3932855738895615
-  - T_min: 780.0
+    - 0.029438231232319183
+    - 0.00030807670065529546
+    - -1.2392163792062008e-06
+    - -1.6524449555373474e-10
+    - 6.4247348847726795e-12
+  - T_min: 440.0
+    T_max: 850.0
+    coefficients:
+    - 0.05047645982166301
+    - -1.8895530277824975e-05
+    - -8.31221189695612e-08
+    - 2.2829348314482797e-10
+    - -2.452872822487878e-13
+  - T_min: 850.0
+    T_max: 1740.0
+    coefficients:
+    - 0.03755944700105005
+    - -3.698780754961296e-05
+    - -4.832227515385703e-09
+    - 2.063394227619481e-11
+    - -8.088016714039819e-15
+  - T_min: 1740.0
     T_max: 2000.0
     coefficients:
-    - -3.4430378605097327
-    - -1.1707922383927034
-    - -1.1518294831828675
-    - -0.48457348033366554
-    - -0.37578267757584566
-    - -0.864461372162532
-    - 1.074914582113735
-  exponent: -3.932395637208734
-  max_relative_error: 0.000374
+    - 0.010284377580621142
+    - -1.8689360312404462e-05
+    - 9.910465571980357e-09
+    - 1.8645075854013856e-11
+    - -3.763647409238432e-14
+  power_above: 4
+  samples: 176
+  interpolated: false
+  max_relative_error: 0.000993
 source:
   database: ExoMol
   linelist: MM

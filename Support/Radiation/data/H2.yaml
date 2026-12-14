@@ -1,0 +1,92 @@
+# Planck-mean absorption coefficient kp(T) of H2, 1/(cm bar): a fit written by
+# Support/Radiation/planck_mean.py fit, from the source below. planck_mean.py
+# header writes it into Source/Radiation/PlanckMeanFits.H.
+#
+# Licence: CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/).
+# Cite the references below when using it.
+species: H2
+composition:
+  H: 2
+units: 1/(cm bar)
+fit:
+  variable: u = T - T_min, K, T_min the lower bound of the range
+  form: kp = polynomial in u on each range (increasing powers); kp held at its T_low value
+    below T_low; kp = kp(T_max) (T_max / T)^power_above above T_max
+  T_low: 250.0
+  T_max: 5000.0
+  ranges:
+  - T_min: 250.0
+    T_max: 410.0
+    coefficients:
+    - 8.561867663877134e-11
+    - -8.579829286473317e-13
+    - 5.2185235320282004e-15
+    - -1.960535078610481e-17
+    - 3.328632036404601e-20
+  - T_min: 410.0
+    T_max: 650.0
+    coefficients:
+    - 2.34466165690161e-11
+    - -1.5156641648609505e-13
+    - 6.123326845649689e-16
+    - -1.5289054690194713e-18
+    - 1.7414261107292064e-21
+  - T_min: 650.0
+    T_max: 1010.0
+    coefficients:
+    - 6.983083932703262e-12
+    - -2.6364558762513516e-14
+    - 7.422851093024689e-17
+    - -1.3188705098988916e-19
+    - 1.0436428268861205e-22
+  - T_min: 1010.0
+    T_max: 1610.0
+    coefficients:
+    - 2.711454734097283e-12
+    - -4.922910514798136e-15
+    - 7.21070898084076e-18
+    - -7.87518470741542e-21
+    - 4.012955236275914e-24
+  - T_min: 1610.0
+    T_max: 2850.0
+    coefficients:
+    - 1.1726027601407026e-12
+    - -1.3583569455127054e-15
+    - 9.691119488545915e-19
+    - -4.503739013698356e-22
+    - 9.892422465166376e-26
+  - T_min: 2850.0
+    T_max: 4560.0
+    coefficients:
+    - 3.5353100405720083e-13
+    - -2.876102938712648e-16
+    - 1.449860535082759e-19
+    - -4.794692632011656e-23
+    - 7.518042443959037e-27
+  - T_min: 4560.0
+    T_max: 5000.0
+    coefficients:
+    - 1.102083476795952e-13
+    - -6.632854001854109e-17
+    - 4.24104211543369e-20
+    - -6.313953283031366e-23
+    - 5.748836292971005e-26
+  power_above: 3
+  samples: 476
+  interpolated: false
+  max_relative_error: 0.001
+source:
+  database: ExoMol
+  linelist: RACPPK
+  isotopologue: natural abundance
+  linelist_max_temperature: 10000.0
+  files:
+  - https://www.exomol.com/db/H2/1H2/RACPPK/H2__RACPPK__natabund.cf
+licence: CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/)
+references:
+- E. Roueff, H. Abgrall, P. Czachorowski, K. Pachucki, M. Puchalski, J. Komasa, The full infrared
+  spectrum of molecular hydrogen, Astron. Astrophys. 630, A58 (2019), doi:10.1051/0004-6361/201936249
+- 'J. Tennyson et al., The ExoMol database: molecular line lists for exoplanet and other hot
+  atmospheres, J. Mol. Spectrosc. 327, 73-94 (2016), doi:10.1016/j.jms.2016.05.002'
+- 'S. N. Yurchenko, A. F. Al-Refaie, J. Tennyson, ExoCross: a general program for generating
+  spectra from molecular line lists, Astron. Astrophys. 614, A131 (2018), doi:10.1051/0004-6361/201732531'

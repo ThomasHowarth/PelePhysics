@@ -1,5 +1,5 @@
-# Planck-mean absorption coefficient kp(T) of NH3, 1/(cm bar): a fit of ln kp
-# written by Support/Radiation/planck_mean.py fit, from the source below.
+# Planck-mean absorption coefficient kp(T) of NH3, 1/(cm bar): a fit written
+# by Support/Radiation/planck_mean.py fit, from the source below.
 # planck_mean.py header writes it into Source/Radiation/PlanckMeanFits.H.
 #
 # Licence: CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/).
@@ -10,24 +10,48 @@ composition:
   H: 3
 units: 1/(cm bar)
 fit:
-  variable: x = ln(T / 1000 K)
-  form: ln kp = polynomial in x on each range (increasing powers); kp held at its T_low value
-    below T_low; kp = kp(T_max) (T / T_max)^exponent above T_max
+  variable: u = T - T_min, K, T_min the lower bound of the range
+  form: kp = polynomial in u on each range (increasing powers); kp held at its T_low value
+    below T_low; kp = kp(T_max) (T_max / T)^power_above above T_max
   T_low: 300.0
   T_max: 2000.0
   ranges:
   - T_min: 300.0
+    T_max: 510.0
+    coefficients:
+    - 0.5244139692600417
+    - -0.0015818312579240512
+    - 2.570072937500259e-06
+    - -1.3489601034952011e-08
+    - 3.67710156669903e-11
+  - T_min: 510.0
+    T_max: 1030.0
+    coefficients:
+    - 0.2521550654343812
+    - -0.0009761893279153555
+    - 1.986807680640102e-06
+    - -2.2467390783119064e-09
+    - 1.0997781248382067e-12
+  - T_min: 1030.0
+    T_max: 1580.0
+    coefficients:
+    - 0.046271476780369664
+    - -0.00011733047079460555
+    - 1.9381449718064113e-07
+    - -2.1126555544387942e-10
+    - 1.062666370401084e-13
+  - T_min: 1580.0
     T_max: 2000.0
     coefficients:
-    - -2.9963058344516194
-    - -2.6160860189314006
-    - -0.04055050696400697
-    - 0.22564956340636522
-    - -0.43656954134490855
-    - -0.26977752484726725
-    - -0.03625978620321182
-  exponent: -3.274793187287594
-  max_relative_error: 0.000657
+    - 0.014943357909156532
+    - -2.6286333596017962e-05
+    - 2.9457338399369863e-08
+    - -3.103038049886432e-11
+    - 2.0450107215574522e-14
+  power_above: 3
+  samples: 18
+  interpolated: true
+  max_relative_error: 0.000955
 source:
   database: ExoMol
   linelist: CoYuTe

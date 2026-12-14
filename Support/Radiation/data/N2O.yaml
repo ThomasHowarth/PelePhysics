@@ -1,5 +1,5 @@
-# Planck-mean absorption coefficient kp(T) of N2O, 1/(cm bar): a fit of ln kp
-# written by Support/Radiation/planck_mean.py fit, from the source below.
+# Planck-mean absorption coefficient kp(T) of N2O, 1/(cm bar): a fit written
+# by Support/Radiation/planck_mean.py fit, from the source below.
 # planck_mean.py header writes it into Source/Radiation/PlanckMeanFits.H.
 #
 # Licence: CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/).
@@ -10,34 +10,48 @@ composition:
   O: 1
 units: 1/(cm bar)
 fit:
-  variable: x = ln(T / 1000 K)
-  form: ln kp = polynomial in x on each range (increasing powers); kp held at its T_low value
-    below T_low; kp = kp(T_max) (T / T_max)^exponent above T_max
+  variable: u = T - T_min, K, T_min the lower bound of the range
+  form: kp = polynomial in u on each range (increasing powers); kp held at its T_low value
+    below T_low; kp = kp(T_max) (T_max / T)^power_above above T_max
   T_low: 250.0
   T_max: 2000.0
   ranges:
   - T_min: 250.0
-    T_max: 660.0
+    T_max: 540.0
     coefficients:
-    - -1.8866395907604327
-    - -1.9132799978151935
-    - -1.862061465936036
-    - -1.359719552692341
-    - -2.749563486123024
-    - -2.1195424639288603
-    - -0.5138485130719768
-  - T_min: 660.0
+    - 0.11773371778319394
+    - 0.0006117576650293975
+    - 1.5643342540752686e-06
+    - -9.387543909612548e-09
+    - 9.304473320435484e-12
+  - T_min: 540.0
+    T_max: 1060.0
+    coefficients:
+    - 0.2635599149434182
+    - 7.545031153418683e-05
+    - -1.6872151430293873e-06
+    - 2.9813332624918594e-09
+    - -1.7851491511320458e-12
+  - T_min: 1060.0
+    T_max: 1940.0
+    coefficients:
+    - 0.1352471586804695
+    - -0.00025590697046014944
+    - 2.2950141183159685e-07
+    - -1.1093188984613865e-10
+    - 2.2806850745638334e-14
+  - T_min: 1940.0
     T_max: 2000.0
     coefficients:
-    - -1.8876522345615236
-    - -1.8489155450298613
-    - -1.3171778531124447
-    - 0.3471381621723218
-    - -0.22005842693135358
-    - -0.2819020216440266
-    - 0.16431757822899212
-  exponent: -3.63531744074217
-  max_relative_error: 0.000101
+    - 0.025855103729070655
+    - -4.551219812315891e-05
+    - -3.9677327930619337e-08
+    - 1.663614969070563e-09
+    - -1.1667838440592898e-11
+  power_above: 4
+  samples: 176
+  interpolated: false
+  max_relative_error: 0.000997
 source:
   database: ExoMol
   linelist: TYM

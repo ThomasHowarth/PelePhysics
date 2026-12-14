@@ -236,7 +236,9 @@ check_fits(PeleRad::PlanckMean const& files, std::string const& path)
       worst, std::abs(fits.kpsoot()[n] / files.kpsoot()[n] - Real(1.0)));
   }
   amrex::Print() << "    soot fit / kpDB table - 1: at most " << worst << "\n";
-  check(worst < 1e-3, "the soot fit reproduces the kpDB soot table to 0.1%");
+  // 0.05%, the model's agreement with the table, and 0.1%, the fit's with
+  // the model
+  check(worst < 1.5e-3, "the soot fit reproduces the kpDB soot table to 0.15%");
   // The gases' fits are of other data than kpDB's: printed, not checked
   auto const fit_tables = tables(fits);
   auto const file_tables = tables(files);

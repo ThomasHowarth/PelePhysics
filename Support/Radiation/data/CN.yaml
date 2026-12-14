@@ -1,6 +1,6 @@
-# Planck-mean absorption coefficient kp(T) of CN, 1/(cm bar): a fit of ln kp
-# written by Support/Radiation/planck_mean.py fit, from the source below.
-# planck_mean.py header writes it into Source/Radiation/PlanckMeanFits.H.
+# Planck-mean absorption coefficient kp(T) of CN, 1/(cm bar): a fit written by
+# Support/Radiation/planck_mean.py fit, from the source below. planck_mean.py
+# header writes it into Source/Radiation/PlanckMeanFits.H.
 #
 # Licence: CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/).
 # Cite the references below when using it.
@@ -10,44 +10,64 @@ composition:
   N: 1
 units: 1/(cm bar)
 fit:
-  variable: x = ln(T / 1000 K)
-  form: ln kp = polynomial in x on each range (increasing powers); kp held at its T_low value
-    below T_low; kp = kp(T_max) (T / T_max)^exponent above T_max
+  variable: u = T - T_min, K, T_min the lower bound of the range
+  form: kp = polynomial in u on each range (increasing powers); kp held at its T_low value
+    below T_low; kp = kp(T_max) (T_max / T)^power_above above T_max
   T_low: 250.0
   T_max: 5000.0
   ranges:
   - T_min: 250.0
-    T_max: 720.0
+    T_max: 510.0
     coefficients:
-    - -4.489555469524355
-    - -1.2786475404385593
-    - -4.923087332998006
-    - -13.815770388976613
-    - -19.251301004639487
-    - -10.791851753480914
-    - -1.9519768302129743
-  - T_min: 720.0
-    T_max: 1660.0
+    - 0.006244000211786265
+    - -2.7990219375496635e-05
+    - 6.948978608185698e-07
+    - -2.672419021805011e-09
+    - 3.228764902112792e-12
+  - T_min: 510.0
+    T_max: 930.0
     coefficients:
-    - -3.4964309747964735
-    - 5.438475757872442
-    - 5.124114488727228
-    - -20.90558373932232
-    - 1.560470609610145
-    - 63.1852826409386
-    - -66.76988147033272
-  - T_min: 1660.0
+    - 0.013725882537326536
+    - 1.6455845366319834e-05
+    - -1.315416251525671e-07
+    - 1.7274664539920416e-10
+    - 3.494079572149331e-13
+  - T_min: 930.0
+    T_max: 1500.0
+    coefficients:
+    - 0.021104361806943056
+    - 9.805398552099531e-05
+    - 4.417882212154938e-07
+    - 4.96879304652766e-10
+    - -6.381826090572486e-13
+  - T_min: 1500.0
+    T_max: 2620.0
+    coefficients:
+    - 0.24518413309947473
+    - 0.0006302334367981682
+    - 1.0529308842259125e-07
+    - -4.802343843425665e-10
+    - 1.8690559557147328e-13
+  - T_min: 2620.0
+    T_max: 4560.0
+    coefficients:
+    - 0.7025300724291317
+    - 8.239316177724422e-05
+    - -1.759617817711469e-07
+    - 1.1488511091117589e-10
+    - -2.349498441410384e-14
+  - T_min: 4560.0
     T_max: 5000.0
     coefficients:
-    - -3.944880123120649
-    - 9.984682870806905
-    - -14.002834231570521
-    - 17.202223228800005
-    - -16.125446881783404
-    - 8.109208691027582
-    - -1.5696450459355882
-  exponent: 0.0
-  max_relative_error: 0.00369
+    - 0.706144302682291
+    - 4.0108766849801056e-05
+    - -1.4427790533714173e-07
+    - 4.203414945881347e-10
+    - -4.386494664762928e-13
+  power_above: 0
+  samples: 476
+  interpolated: false
+  max_relative_error: 0.000973
 source:
   database: ExoMol
   linelist: KTPSYT

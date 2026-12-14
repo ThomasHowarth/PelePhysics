@@ -1,6 +1,6 @@
-# Planck-mean absorption coefficient kp(T) of CH, 1/(cm bar): a fit of ln kp
-# written by Support/Radiation/planck_mean.py fit, from the source below.
-# planck_mean.py header writes it into Source/Radiation/PlanckMeanFits.H.
+# Planck-mean absorption coefficient kp(T) of CH, 1/(cm bar): a fit written by
+# Support/Radiation/planck_mean.py fit, from the source below. planck_mean.py
+# header writes it into Source/Radiation/PlanckMeanFits.H.
 #
 # Licence: CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/).
 # Cite the references below when using it.
@@ -10,51 +10,73 @@ composition:
   H: 1
 units: 1/(cm bar)
 fit:
-  variable: x = ln(T / 1000 K)
-  form: ln kp = polynomial in x on each range (increasing powers); kp held at its T_low value
-    below T_low; kp = kp(T_max) (T / T_max)^exponent above T_max
+  variable: u = T - T_min, K, T_min the lower bound of the range
+  form: kp = polynomial in u on each range (increasing powers); kp held at its T_low value
+    below T_low; kp = kp(T_max) (T_max / T)^power_above above T_max
   T_low: 250.0
   T_max: 5000.0
   ranges:
   - T_min: 250.0
-    T_max: 1000.0
+    T_max: 440.0
     coefficients:
-    - -3.0825231999063094
-    - -5.000000000000058
-    - -1.6897886487006007e-13
-    - -2.0411891319094489e-13
-    - -1.0017493964575652e-13
-    - -4.714723645108404e-15
-    - 7.643384364495132e-15
-  - T_min: 1000.0
-    T_max: 2220.0
+    - 0.00032540354269154967
+    - 1.4154374258190657e-05
+    - 2.140321995192603e-07
+    - 2.239736729684235e-09
+    - -6.6720016378011644e-12
+  - T_min: 440.0
+    T_max: 780.0
     coefficients:
-    - -3.0825231999063094
-    - -0.8262654296375727
-    - -2.1109752792084384
-    - 0.2838825241378984
-    - 6.331551309255676
-    - -17.087641799632365
-    - 14.457582150065655
-  - T_min: 2220.0
+    - 0.017408632028898384
+    - 0.0001592677403886475
+    - 8.852241359854575e-08
+    - -1.3844554404336473e-09
+    - 1.747980810129842e-12
+  - T_min: 780.0
+    T_max: 1280.0
+    coefficients:
+    - 0.050737114981083076
+    - 7.523106082804323e-06
+    - -1.9350712666270722e-07
+    - 3.087463866418241e-10
+    - -1.818056446683895e-13
+  - T_min: 1280.0
+    T_max: 2120.0
+    coefficients:
+    - 0.0333523318952621
+    - -4.418678088732378e-05
+    - 2.429199024139392e-08
+    - -5.522175510231812e-12
+    - 8.436605592123306e-15
+  - T_min: 2120.0
+    T_max: 3610.0
+    coefficients:
+    - 0.014303193050555277
+    - 5.837229449429753e-06
+    - 4.4550974763942884e-08
+    - 4.3931675690035076e-11
+    - -1.826096208477092e-14
+  - T_min: 3610.0
     T_max: 5000.0
     coefficients:
-    - 101.98848360847806
-    - -487.2823340817031
-    - 896.1656625072553
-    - -855.7023297573221
-    - 455.19283595348327
-    - -128.68120307833826
-    - 15.119177279269186
-  exponent: 0.0
-  max_relative_error: 0.00355
+    - 0.17722659308245078
+    - 0.00019440121793306666
+    - 8.330430675594373e-09
+    - -3.617401609789531e-11
+    - 6.962721430251585e-15
+  power_above: 0
+  samples: 476
+  interpolated: false
+  max_relative_error: 0.000993
 source:
   database: ExoMol
   linelist: MoLLIST
   isotopologue: 12C-1H
   linelist_max_temperature: 8000.0
   files:
-  - https://www.exomol.com/db/CH/12C-1H/MoLLIST/12C-1H__MoLLIST.cf
+  - https://www.exomol.com/db/CH/12C-1H/MoLLIST/12C-1H__MoLLIST.states.bz2
+  - https://www.exomol.com/db/CH/12C-1H/MoLLIST/12C-1H__MoLLIST.pf
+  - https://www.exomol.com/db/CH/12C-1H/MoLLIST/12C-1H__MoLLIST.trans.bz2
 licence: CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/)
 references:
 - 'P. F. Bernath, MoLLIST: Molecular line lists, intensities and spectra, J. Quant. Spectrosc.
@@ -63,5 +85,3 @@ references:
   571, A47 (2014), doi:10.1051/0004-6361/201423956'
 - 'J. Tennyson et al., The ExoMol database: molecular line lists for exoplanet and other hot
   atmospheres, J. Mol. Spectrosc. 327, 73-94 (2016), doi:10.1016/j.jms.2016.05.002'
-- 'S. N. Yurchenko, A. F. Al-Refaie, J. Tennyson, ExoCross: a general program for generating
-  spectra from molecular line lists, Astron. Astrophys. 614, A131 (2018), doi:10.1051/0004-6361/201732531'

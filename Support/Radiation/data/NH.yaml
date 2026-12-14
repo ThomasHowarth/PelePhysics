@@ -1,6 +1,6 @@
-# Planck-mean absorption coefficient kp(T) of NH, 1/(cm bar): a fit of ln kp
-# written by Support/Radiation/planck_mean.py fit, from the source below.
-# planck_mean.py header writes it into Source/Radiation/PlanckMeanFits.H.
+# Planck-mean absorption coefficient kp(T) of NH, 1/(cm bar): a fit written by
+# Support/Radiation/planck_mean.py fit, from the source below. planck_mean.py
+# header writes it into Source/Radiation/PlanckMeanFits.H.
 #
 # Licence: CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/).
 # Cite the references below when using it.
@@ -10,44 +10,72 @@ composition:
   H: 1
 units: 1/(cm bar)
 fit:
-  variable: x = ln(T / 1000 K)
-  form: ln kp = polynomial in x on each range (increasing powers); kp held at its T_low value
-    below T_low; kp = kp(T_max) (T / T_max)^exponent above T_max
+  variable: u = T - T_min, K, T_min the lower bound of the range
+  form: kp = polynomial in u on each range (increasing powers); kp held at its T_low value
+    below T_low; kp = kp(T_max) (T_max / T)^power_above above T_max
   T_low: 250.0
   T_max: 5000.0
   ranges:
   - T_min: 250.0
-    T_max: 1070.0
+    T_max: 400.0
     coefficients:
-    - -4.170363286658226
-    - -1.4385938262385838
-    - -0.5501537932600964
-    - -2.3435183556010575
-    - -0.9149222153699881
-    - 0.5590180806686595
-    - 0.30918947075097464
-  - T_min: 1070.0
-    T_max: 2350.0
+    - 0.35357033813774014
+    - -0.0037996654341026182
+    - 2.4767171235444496e-05
+    - -9.927796272813455e-08
+    - 1.7998740416579025e-10
+  - T_min: 400.0
+    T_max: 630.0
     coefficients:
-    - -4.166388756875804
-    - -1.6121173990306576
-    - 1.479282893834832
-    - -8.430837100632534
-    - 17.583135772663
-    - -18.695209827686853
-    - 7.996827497964981
-  - T_min: 2350.0
+    - 0.09693737497132571
+    - -0.0006548473592404188
+    - 2.9158026819694906e-06
+    - -7.768087815440872e-09
+    - 9.262120154700588e-12
+  - T_min: 630.0
+    T_max: 980.0
+    coefficients:
+    - 0.03197332943386201
+    - -9.945698802017222e-05
+    - 3.0250922746998055e-07
+    - -6.161642552725018e-10
+    - 5.392422388625681e-13
+  - T_min: 980.0
+    T_max: 1730.0
+    coefficients:
+    - 0.015894725393997246
+    - -2.2764507550213566e-05
+    - 2.075362582767034e-08
+    - -1.5064919540844205e-11
+    - 5.955048391011023e-15
+  - T_min: 1730.0
+    T_max: 2880.0
+    coefficients:
+    - 0.006023960858076322
+    - -7.230698259230467e-06
+    - 5.195103384000713e-09
+    - -2.4476210802333846e-12
+    - 1.5348109645562514e-15
+  - T_min: 2880.0
+    T_max: 4620.0
+    coefficients:
+    - 0.0035410503444796913
+    - 4.202698708782636e-06
+    - 8.368952858993825e-09
+    - 3.3149873224948313e-12
+    - -1.4578200575030668e-15
+  - T_min: 4620.0
     T_max: 5000.0
     coefficients:
-    - -454.15065588437733
-    - 2294.808326037471
-    - -4783.178073832844
-    - 5200.972336881278
-    - -3118.476864174563
-    - 981.1995550809606
-    - -126.96571871807627
-  exponent: 0.0
-  max_relative_error: 0.00312
+    - 0.04029211452019259
+    - 3.452244435397514e-05
+    - -1.0512145369237208e-08
+    - 3.717217774318405e-11
+    - -4.842994837382227e-14
+  power_above: 0
+  samples: 476
+  interpolated: false
+  max_relative_error: 0.00099
 source:
   database: ExoMol
   linelist: kNigHt

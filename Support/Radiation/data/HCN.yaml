@@ -1,5 +1,5 @@
-# Planck-mean absorption coefficient kp(T) of HCN, 1/(cm bar): a fit of ln kp
-# written by Support/Radiation/planck_mean.py fit, from the source below.
+# Planck-mean absorption coefficient kp(T) of HCN, 1/(cm bar): a fit written
+# by Support/Radiation/planck_mean.py fit, from the source below.
 # planck_mean.py header writes it into Source/Radiation/PlanckMeanFits.H.
 #
 # Licence: CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/).
@@ -11,34 +11,64 @@ composition:
   N: 1
 units: 1/(cm bar)
 fit:
-  variable: x = ln(T / 1000 K)
-  form: ln kp = polynomial in x on each range (increasing powers); kp held at its T_low value
-    below T_low; kp = kp(T_max) (T / T_max)^exponent above T_max
+  variable: u = T - T_min, K, T_min the lower bound of the range
+  form: kp = polynomial in u on each range (increasing powers); kp held at its T_low value
+    below T_low; kp = kp(T_max) (T_max / T)^power_above above T_max
   T_low: 250.0
   T_max: 4000.0
   ranges:
   - T_min: 250.0
-    T_max: 930.0
+    T_max: 440.0
     coefficients:
-    - -3.418792837113478
-    - -1.8018033760235872
-    - -1.3821227768739968
-    - -4.271659810666733
-    - -4.161887064047244
-    - -1.605566056650163
-    - -0.2286479715830122
-  - T_min: 930.0
+    - 0.3791169035868998
+    - -0.0013511156849364367
+    - -2.8092339224574907e-06
+    - 3.166835282635052e-08
+    - -6.44557693969736e-11
+  - T_min: 440.0
+    T_max: 830.0
+    coefficients:
+    - 0.15420540764836968
+    - -0.0007264691940590053
+    - 2.1664137467623316e-06
+    - -3.613628999695211e-09
+    - 2.536424318590296e-12
+  - T_min: 830.0
+    T_max: 1320.0
+    coefficients:
+    - 0.04471577433522658
+    - -8.797707808934162e-05
+    - 1.3994054225338152e-07
+    - -1.8667020089754432e-10
+    - 1.2083428934116253e-13
+  - T_min: 1320.0
+    T_max: 2460.0
+    coefficients:
+    - 0.02021102412137313
+    - -2.9376531980382348e-05
+    - 2.417341894445757e-08
+    - -1.230088601581552e-11
+    - 2.859055978180749e-15
+  - T_min: 2460.0
+    T_max: 3860.0
+    coefficients:
+    - 0.004742080694896039
+    - -5.426992215624928e-06
+    - 3.2486109186863073e-09
+    - -1.1843953928700847e-12
+    - 2.0664212001918673e-16
+  - T_min: 3860.0
     T_max: 4000.0
     coefficients:
-    - -3.4116191234797615
-    - -1.63949874024996
-    - -0.29893384563017666
-    - -0.9748677128757675
-    - 1.6334586245573994
-    - -1.314215816980308
-    - 0.3606289788037837
-  exponent: -3.8720952299532003
-  max_relative_error: 0.000909
+    - 0.001055424403876497
+    - -1.1202016797784298e-06
+    - 2.252531332203111e-09
+    - -1.535374492961004e-11
+    - 4.665391851310438e-14
+  power_above: 4
+  samples: 376
+  interpolated: false
+  max_relative_error: 0.000996
 source:
   database: ExoMol
   linelist: Harris

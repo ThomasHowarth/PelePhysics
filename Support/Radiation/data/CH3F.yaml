@@ -1,5 +1,5 @@
-# Planck-mean absorption coefficient kp(T) of CH3F, 1/(cm bar): a fit of ln kp
-# written by Support/Radiation/planck_mean.py fit, from the source below.
+# Planck-mean absorption coefficient kp(T) of CH3F, 1/(cm bar): a fit written
+# by Support/Radiation/planck_mean.py fit, from the source below.
 # planck_mean.py header writes it into Source/Radiation/PlanckMeanFits.H.
 #
 # Licence: CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/).
@@ -11,24 +11,24 @@ composition:
   F: 1
 units: 1/(cm bar)
 fit:
-  variable: x = ln(T / 1000 K)
-  form: ln kp = polynomial in x on each range (increasing powers); kp held at its T_low value
-    below T_low; kp = kp(T_max) (T / T_max)^exponent above T_max
+  variable: u = T - T_min, K, T_min the lower bound of the range
+  form: kp = polynomial in u on each range (increasing powers); kp held at its T_low value
+    below T_low; kp = kp(T_max) (T_max / T)^power_above above T_max
   T_low: 250.0
   T_max: 500.0
   ranges:
   - T_min: 250.0
     T_max: 500.0
     coefficients:
-    - -2.6757879403453035
-    - -1.0843737951623966
-    - 0.8565454032580553
-    - 0.17062551641360013
-    - -0.6020071617664322
-    - -0.17854356674965258
-    - -0.014078949426832825
-  exponent: -1.4164869145578525
-  max_relative_error: 3.52e-05
+    - 0.24896869980566655
+    - 0.0010959300280226022
+    - -1.2474047254156821e-05
+    - 3.97479125063971e-08
+    - -4.5653661297834896e-11
+  power_above: 1
+  samples: 26
+  interpolated: false
+  max_relative_error: 0.000324
 source:
   database: ExoMol
   linelist: OYKYT

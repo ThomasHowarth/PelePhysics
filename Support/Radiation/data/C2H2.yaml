@@ -1,5 +1,5 @@
-# Planck-mean absorption coefficient kp(T) of C2H2, 1/(cm bar): a fit of ln kp
-# written by Support/Radiation/planck_mean.py fit, from the source below.
+# Planck-mean absorption coefficient kp(T) of C2H2, 1/(cm bar): a fit written
+# by Support/Radiation/planck_mean.py fit, from the source below.
 # planck_mean.py header writes it into Source/Radiation/PlanckMeanFits.H.
 #
 # Licence: CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/).
@@ -10,24 +10,56 @@ composition:
   H: 2
 units: 1/(cm bar)
 fit:
-  variable: x = ln(T / 1000 K)
-  form: ln kp = polynomial in x on each range (increasing powers); kp held at its T_low value
-    below T_low; kp = kp(T_max) (T / T_max)^exponent above T_max
+  variable: u = T - T_min, K, T_min the lower bound of the range
+  form: kp = polynomial in u on each range (increasing powers); kp held at its T_low value
+    below T_low; kp = kp(T_max) (T_max / T)^power_above above T_max
   T_low: 250.0
   T_max: 2200.0
   ranges:
   - T_min: 250.0
+    T_max: 440.0
+    coefficients:
+    - 0.8871407638964351
+    - -0.0025896768766625784
+    - -1.3169141668392595e-05
+    - 1.0059953475953805e-07
+    - -1.910315778062724e-10
+  - T_min: 440.0
+    T_max: 830.0
+    coefficients:
+    - 0.36075408950433174
+    - -0.001864160088220048
+    - 5.385487304178187e-06
+    - -8.56978442137922e-09
+    - 5.7861441563304995e-12
+  - T_min: 830.0
+    T_max: 1270.0
+    coefficients:
+    - 0.07837226320387519
+    - -0.00020855810586868374
+    - 4.150634096432455e-07
+    - -5.981127990119571e-10
+    - 4.0123330014312535e-13
+  - T_min: 1270.0
+    T_max: 2100.0
+    coefficients:
+    - 0.03105194133088459
+    - -5.559045446621367e-05
+    - 5.466841618087334e-08
+    - -3.550705357270068e-11
+    - 1.1440106254243143e-14
+  - T_min: 2100.0
     T_max: 2200.0
     coefficients:
-    - -2.9521383946291864
-    - -2.1434733448918895
-    - 0.06919267972377255
-    - -0.8091733032781222
-    - -0.5297477031789887
-    - 0.40203067297599093
-    - 0.22384196351196953
-  exponent: -3.39599926330727
-  max_relative_error: 0.00356
+    - 0.007699746738636867
+    - -1.3202638581863598e-05
+    - 3.683019788495099e-08
+    - -3.337135775825215e-10
+    - 1.3952457214769559e-12
+  power_above: 3
+  samples: 196
+  interpolated: false
+  max_relative_error: 0.000984
 source:
   database: ExoMol
   linelist: aCeTY

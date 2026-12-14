@@ -1,0 +1,129 @@
+# Planck-mean absorption coefficient kp(T) of H2O2, 1/(cm bar): a fit written
+# by Support/Radiation/planck_mean.py fit, from the source below.
+# planck_mean.py header writes it into Source/Radiation/PlanckMeanFits.H.
+#
+# Licence: CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/).
+# Cite the references below when using it.
+species: H2O2
+composition:
+  H: 2
+  O: 2
+units: 1/(cm bar)
+fit:
+  variable: u = T - T_min, K, T_min the lower bound of the range
+  form: kp = polynomial in u on each range (increasing powers); kp held at its T_low value
+    below T_low; kp = kp(T_max) (T_max / T)^power_above above T_max
+  T_low: 250.0
+  T_max: 1500.0
+  ranges:
+  - T_min: 250.0
+    T_max: 420.0
+    coefficients:
+    - 0.9612112326993673
+    - -0.008066830196374273
+    - 5.085550685372643e-05
+    - -2.046227156417405e-07
+    - 3.5677102848510224e-10
+  - T_min: 420.0
+    T_max: 730.0
+    coefficients:
+    - 0.3522415761416059
+    - -0.001564127527643922
+    - 4.32168520116562e-06
+    - -7.792454308776061e-09
+    - 6.705368557400001e-12
+  - T_min: 730.0
+    T_max: 1210.0
+    coefficients:
+    - 0.1124564708462446
+    - -0.0003396265333294796
+    - 6.486161005674017e-07
+    - -8.384426656096843e-10
+    - 5.020806430643755e-13
+  - T_min: 1210.0
+    T_max: 1500.0
+    coefficients:
+    - 0.032804362333049744
+    - -7.81630041470058e-05
+    - 1.0681351965974285e-07
+    - -1.3614216549150378e-10
+    - 1.270962576026533e-13
+  power_above: 3
+  samples: 126
+  interpolated: false
+  max_relative_error: 0.000969
+source:
+  database: ExoMol
+  linelist: APTY
+  isotopologue: 1H2-16O2
+  linelist_max_temperature: 1500.0
+  files:
+  - https://www.exomol.com/db/H2O2/1H2-16O2/APTY/1H2-16O2__APTY.states.bz2
+  - https://www.exomol.com/db/H2O2/1H2-16O2/APTY/1H2-16O2__APTY.pf
+  - https://www.exomol.com/db/H2O2/1H2-16O2/APTY/1H2-16O2__APTY__00000-00100.trans.bz2
+  - https://www.exomol.com/db/H2O2/1H2-16O2/APTY/1H2-16O2__APTY__00100-00200.trans.bz2
+  - https://www.exomol.com/db/H2O2/1H2-16O2/APTY/1H2-16O2__APTY__00200-00300.trans.bz2
+  - https://www.exomol.com/db/H2O2/1H2-16O2/APTY/1H2-16O2__APTY__00300-00400.trans.bz2
+  - https://www.exomol.com/db/H2O2/1H2-16O2/APTY/1H2-16O2__APTY__00400-00500.trans.bz2
+  - https://www.exomol.com/db/H2O2/1H2-16O2/APTY/1H2-16O2__APTY__00500-00600.trans.bz2
+  - https://www.exomol.com/db/H2O2/1H2-16O2/APTY/1H2-16O2__APTY__00600-00700.trans.bz2
+  - https://www.exomol.com/db/H2O2/1H2-16O2/APTY/1H2-16O2__APTY__00700-00800.trans.bz2
+  - https://www.exomol.com/db/H2O2/1H2-16O2/APTY/1H2-16O2__APTY__00800-00900.trans.bz2
+  - https://www.exomol.com/db/H2O2/1H2-16O2/APTY/1H2-16O2__APTY__00900-01000.trans.bz2
+  - https://www.exomol.com/db/H2O2/1H2-16O2/APTY/1H2-16O2__APTY__01000-01100.trans.bz2
+  - https://www.exomol.com/db/H2O2/1H2-16O2/APTY/1H2-16O2__APTY__01100-01200.trans.bz2
+  - https://www.exomol.com/db/H2O2/1H2-16O2/APTY/1H2-16O2__APTY__01200-01300.trans.bz2
+  - https://www.exomol.com/db/H2O2/1H2-16O2/APTY/1H2-16O2__APTY__01300-01400.trans.bz2
+  - https://www.exomol.com/db/H2O2/1H2-16O2/APTY/1H2-16O2__APTY__01400-01500.trans.bz2
+  - https://www.exomol.com/db/H2O2/1H2-16O2/APTY/1H2-16O2__APTY__01500-01600.trans.bz2
+  - https://www.exomol.com/db/H2O2/1H2-16O2/APTY/1H2-16O2__APTY__01600-01700.trans.bz2
+  - https://www.exomol.com/db/H2O2/1H2-16O2/APTY/1H2-16O2__APTY__01700-01800.trans.bz2
+  - https://www.exomol.com/db/H2O2/1H2-16O2/APTY/1H2-16O2__APTY__01800-01900.trans.bz2
+  - https://www.exomol.com/db/H2O2/1H2-16O2/APTY/1H2-16O2__APTY__01900-02000.trans.bz2
+  - https://www.exomol.com/db/H2O2/1H2-16O2/APTY/1H2-16O2__APTY__02000-02100.trans.bz2
+  - https://www.exomol.com/db/H2O2/1H2-16O2/APTY/1H2-16O2__APTY__02100-02200.trans.bz2
+  - https://www.exomol.com/db/H2O2/1H2-16O2/APTY/1H2-16O2__APTY__02200-02300.trans.bz2
+  - https://www.exomol.com/db/H2O2/1H2-16O2/APTY/1H2-16O2__APTY__02300-02400.trans.bz2
+  - https://www.exomol.com/db/H2O2/1H2-16O2/APTY/1H2-16O2__APTY__02400-02500.trans.bz2
+  - https://www.exomol.com/db/H2O2/1H2-16O2/APTY/1H2-16O2__APTY__02500-02600.trans.bz2
+  - https://www.exomol.com/db/H2O2/1H2-16O2/APTY/1H2-16O2__APTY__02600-02700.trans.bz2
+  - https://www.exomol.com/db/H2O2/1H2-16O2/APTY/1H2-16O2__APTY__02700-02800.trans.bz2
+  - https://www.exomol.com/db/H2O2/1H2-16O2/APTY/1H2-16O2__APTY__02800-02900.trans.bz2
+  - https://www.exomol.com/db/H2O2/1H2-16O2/APTY/1H2-16O2__APTY__02900-03000.trans.bz2
+  - https://www.exomol.com/db/H2O2/1H2-16O2/APTY/1H2-16O2__APTY__03000-03100.trans.bz2
+  - https://www.exomol.com/db/H2O2/1H2-16O2/APTY/1H2-16O2__APTY__03100-03200.trans.bz2
+  - https://www.exomol.com/db/H2O2/1H2-16O2/APTY/1H2-16O2__APTY__03200-03300.trans.bz2
+  - https://www.exomol.com/db/H2O2/1H2-16O2/APTY/1H2-16O2__APTY__03300-03400.trans.bz2
+  - https://www.exomol.com/db/H2O2/1H2-16O2/APTY/1H2-16O2__APTY__03400-03500.trans.bz2
+  - https://www.exomol.com/db/H2O2/1H2-16O2/APTY/1H2-16O2__APTY__03500-03600.trans.bz2
+  - https://www.exomol.com/db/H2O2/1H2-16O2/APTY/1H2-16O2__APTY__03600-03700.trans.bz2
+  - https://www.exomol.com/db/H2O2/1H2-16O2/APTY/1H2-16O2__APTY__03700-03800.trans.bz2
+  - https://www.exomol.com/db/H2O2/1H2-16O2/APTY/1H2-16O2__APTY__03800-03900.trans.bz2
+  - https://www.exomol.com/db/H2O2/1H2-16O2/APTY/1H2-16O2__APTY__03900-04000.trans.bz2
+  - https://www.exomol.com/db/H2O2/1H2-16O2/APTY/1H2-16O2__APTY__04000-04100.trans.bz2
+  - https://www.exomol.com/db/H2O2/1H2-16O2/APTY/1H2-16O2__APTY__04100-04200.trans.bz2
+  - https://www.exomol.com/db/H2O2/1H2-16O2/APTY/1H2-16O2__APTY__04200-04300.trans.bz2
+  - https://www.exomol.com/db/H2O2/1H2-16O2/APTY/1H2-16O2__APTY__04300-04400.trans.bz2
+  - https://www.exomol.com/db/H2O2/1H2-16O2/APTY/1H2-16O2__APTY__04400-04500.trans.bz2
+  - https://www.exomol.com/db/H2O2/1H2-16O2/APTY/1H2-16O2__APTY__04500-04600.trans.bz2
+  - https://www.exomol.com/db/H2O2/1H2-16O2/APTY/1H2-16O2__APTY__04600-04700.trans.bz2
+  - https://www.exomol.com/db/H2O2/1H2-16O2/APTY/1H2-16O2__APTY__04700-04800.trans.bz2
+  - https://www.exomol.com/db/H2O2/1H2-16O2/APTY/1H2-16O2__APTY__04800-04900.trans.bz2
+  - https://www.exomol.com/db/H2O2/1H2-16O2/APTY/1H2-16O2__APTY__04900-05000.trans.bz2
+  - https://www.exomol.com/db/H2O2/1H2-16O2/APTY/1H2-16O2__APTY__05000-05100.trans.bz2
+  - https://www.exomol.com/db/H2O2/1H2-16O2/APTY/1H2-16O2__APTY__05100-05200.trans.bz2
+  - https://www.exomol.com/db/H2O2/1H2-16O2/APTY/1H2-16O2__APTY__05200-05300.trans.bz2
+  - https://www.exomol.com/db/H2O2/1H2-16O2/APTY/1H2-16O2__APTY__05300-05400.trans.bz2
+  - https://www.exomol.com/db/H2O2/1H2-16O2/APTY/1H2-16O2__APTY__05400-05500.trans.bz2
+  - https://www.exomol.com/db/H2O2/1H2-16O2/APTY/1H2-16O2__APTY__05500-05600.trans.bz2
+  - https://www.exomol.com/db/H2O2/1H2-16O2/APTY/1H2-16O2__APTY__05600-05700.trans.bz2
+  - https://www.exomol.com/db/H2O2/1H2-16O2/APTY/1H2-16O2__APTY__05700-05800.trans.bz2
+  - https://www.exomol.com/db/H2O2/1H2-16O2/APTY/1H2-16O2__APTY__05800-05900.trans.bz2
+  - https://www.exomol.com/db/H2O2/1H2-16O2/APTY/1H2-16O2__APTY__05900-06000.trans.bz2
+licence: CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/)
+references:
+- A. F. Al-Refaie, O. L. Polyansky, R. I. Ovsyannikov, J. Tennyson, S. N. Yurchenko, ExoMol
+  line lists - XV. A new hot line list for hydrogen peroxide, Mon. Not. R. Astron. Soc. 461,
+  1012-1022 (2016), doi:10.1093/mnras/stw1295
+- 'J. Tennyson et al., The ExoMol database: molecular line lists for exoplanet and other hot
+  atmospheres, J. Mol. Spectrosc. 327, 73-94 (2016), doi:10.1016/j.jms.2016.05.002'

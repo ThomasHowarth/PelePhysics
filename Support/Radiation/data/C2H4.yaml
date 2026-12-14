@@ -1,5 +1,5 @@
-# Planck-mean absorption coefficient kp(T) of C2H4, 1/(cm bar): a fit of ln kp
-# written by Support/Radiation/planck_mean.py fit, from the source below.
+# Planck-mean absorption coefficient kp(T) of C2H4, 1/(cm bar): a fit written
+# by Support/Radiation/planck_mean.py fit, from the source below.
 # planck_mean.py header writes it into Source/Radiation/PlanckMeanFits.H.
 #
 # Licence: CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/).
@@ -10,21 +10,32 @@ composition:
   H: 4
 units: 1/(cm bar)
 fit:
-  variable: x = ln(T / 1000 K)
-  form: ln kp = polynomial in x on each range (increasing powers); kp held at its T_low value
-    below T_low; kp = kp(T_max) (T / T_max)^exponent above T_max
+  variable: u = T - T_min, K, T_min the lower bound of the range
+  form: kp = polynomial in u on each range (increasing powers); kp held at its T_low value
+    below T_low; kp = kp(T_max) (T_max / T)^power_above above T_max
   T_low: 300.0
   T_max: 700.0
   ranges:
   - T_min: 300.0
+    T_max: 500.0
+    coefficients:
+    - 0.261313869908928
+    - -0.0004976862902625321
+    - 1.882538621338783e-07
+    - -8.705826415438879e-09
+    - 3.116247047689746e-11
+  - T_min: 500.0
     T_max: 700.0
     coefficients:
-    - -3.2508640370633533
-    - -1.897979952833966
-    - 0.5272614585567749
-    - 0.6529914830914009
-  exponent: -2.0248869720382188
-  max_relative_error: 0.00187
+    - 0.14952010778130165
+    - -0.0005128040229952655
+    - 1.16555352709634e-06
+    - -2.7438679806676663e-09
+    - 4.682404744945114e-12
+  power_above: 2
+  samples: 5
+  interpolated: true
+  max_relative_error: 0.000965
 source:
   database: ExoMol
   linelist: MaYTY
