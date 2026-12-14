@@ -43,16 +43,6 @@ int cJac(
   N_Vector tmp3);
 
 #ifndef AMREX_USE_GPU
-int cJac_sps(
-  amrex::Real tn,
-  N_Vector u,
-  N_Vector fy,
-  SUNMatrix J,
-  void* user_data,
-  N_Vector tmp1,
-  N_Vector tmp2,
-  N_Vector tmp3);
-
 #ifdef PELE_USE_KLU
 int cJac_KLU(
   amrex::Real tn,
