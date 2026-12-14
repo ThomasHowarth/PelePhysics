@@ -1,11 +1,17 @@
 // The CSR Jacobians CEPTR generates (aJacobian_csr, aJacobian_precond_csr)
 // against the dense ones, and the SPARSITY_* functions against their
-// patterns, at random states with both consP.
+// patterns, at random states with both consP. Also the patterns of the LU
+// factors (JacobianLU, JacobianPrecondLU): their map from the Jacobian
+// (jac_entry, each Jacobian entry used once), and the custom solvers' sparse
+// LU (Source/Reactions/SparseLU.H) on I - gamma J, assembled through that map,
+// against a pivoted dense solve.
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 #include <random>
+#include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
@@ -13,6 +19,7 @@
 // Only the mechanism: the CMake build compiles this file with the
 // mechanism's source alone
 #include "mechanism.H"
+#include "SparseLU.H"
 
 #include <AMReX.H>
 
@@ -143,6 +150,262 @@ sparsity_matches(const Pattern& p, const int consP)
   return true;
 }
 
+// The pattern of the LU factors (JacobianLU, JacobianPrecondLU): order is a
+// permutation with the temperature last; each row holds its columns in that
+// order, with its diagonal at diag; it holds the Jacobian's pattern and is
+// closed under the factorization (each lower entry (i, k) brings the upper
+// part of row k into row i); and jac_entry maps each entry to the same entry
+// of the CSR Jacobian, or -1 for fill-in, using each Jacobian entry once
+template <typename LU>
+bool
+lu_pattern_ok(const Pattern& jac)
+{
+  static_assert(LU::n == N);
+  std::vector<int> rank(N, -1);
+  for (int t = 0; t < N; ++t) {
+    const int i = LU::order()[t];
+    if (i < 0 || i >= N || rank[i] >= 0) {
+      return false;
+    }
+    rank[i] = t;
+  }
+  if (
+    LU::order()[N - 1] != N - 1 || LU::row_ptr()[0] != 0 ||
+    LU::row_ptr()[N] != LU::nnz) {
+    return false;
+  }
+  std::vector<std::vector<int>> rows(N);
+  for (int i = 0; i < N; ++i) {
+    const int begin = LU::row_ptr()[i];
+    const int end = LU::row_ptr()[i + 1];
+    if (
+      LU::diag()[i] < begin || LU::diag()[i] >= end ||
+      LU::col_idx()[LU::diag()[i]] != i) {
+      return false;
+    }
+    for (int s = begin; s < end; ++s) {
+      const int k = LU::col_idx()[s];
+      if (k < 0 || k >= N || (s > begin && rank[k] <= rank[rows[i].back()])) {
+        return false;
+      }
+      rows[i].push_back(k);
+    }
+  }
+  auto has = [&rows](const int i, const int k) {
+    return std::find(rows[i].begin(), rows[i].end(), k) != rows[i].end();
+  };
+  for (int m = 0; m < N; ++m) {
+    for (int i = jac.row_ptr[m]; i < jac.row_ptr[m + 1]; ++i) {
+      if (!has(m, jac.col_idx[i])) {
+        return false;
+      }
+    }
+  }
+  for (int i = 0; i < N; ++i) {
+    for (const int k : rows[i]) {
+      if (rank[k] < rank[i]) {
+        for (const int j : rows[k]) {
+          if (rank[j] > rank[k] && !has(i, j)) {
+            return false;
+          }
+        }
+      }
+    }
+  }
+  if (!LU::csr || LU::njac != jac.row_ptr[N]) {
+    return false;
+  }
+  std::vector<int> used(LU::njac, 0);
+  for (int i = 0; i < N; ++i) {
+    for (int s = LU::row_ptr()[i]; s < LU::row_ptr()[i + 1]; ++s) {
+      const int e = LU::jac_entry()[s];
+      if (e < 0) {
+        continue;
+      }
+      if (
+        e < jac.row_ptr[i] || e >= jac.row_ptr[i + 1] ||
+        jac.col_idx[e] != LU::col_idx()[s]) {
+        return false;
+      }
+      ++used[e];
+    }
+  }
+  return std::all_of(
+    used.begin(), used.end(), [](const int u) { return u == 1; });
+}
+
+// x solves the dense M x = b (M row-major), by Gaussian elimination with
+// partial pivoting, in the precision F
+template <typename F>
+std::vector<amrex::Real>
+dense_solve(
+  const std::vector<long double>& M0, const std::vector<long double>& b0)
+{
+  std::vector<F> M(M0.begin(), M0.end());
+  std::vector<F> b(b0.begin(), b0.end());
+  for (int k = 0; k < N; ++k) {
+    int piv = k;
+    for (int i = k + 1; i < N; ++i) {
+      if (std::abs(M[i * N + k]) > std::abs(M[piv * N + k])) {
+        piv = i;
+      }
+    }
+    for (int j = 0; j < N; ++j) {
+      std::swap(M[k * N + j], M[piv * N + j]);
+    }
+    std::swap(b[k], b[piv]);
+    for (int i = k + 1; i < N; ++i) {
+      const F l = M[i * N + k] / M[k * N + k];
+      for (int j = k; j < N; ++j) {
+        M[i * N + j] -= l * M[k * N + j];
+      }
+      b[i] -= l * b[k];
+    }
+  }
+  std::vector<amrex::Real> x(N);
+  for (int i = N - 1; i >= 0; --i) {
+    F s = b[i];
+    for (int j = i + 1; j < N; ++j) {
+      s -= M[i * N + j] * x[j];
+    }
+    x[i] = static_cast<amrex::Real>(s / M[i * N + i]);
+  }
+  return x;
+}
+
+std::string
+sci(const double v)
+{
+  std::ostringstream os;
+  os.precision(2);
+  os << std::scientific << v;
+  return os.str();
+}
+
+struct LuResult
+{
+  bool ok = true;
+  double worst_residual = 0.0;
+  double worst_error = 0.0;
+  double worst_ratio = 0.0;
+};
+
+// sparse_lu_factor and sparse_lu_solve, on the pattern LU, solve
+// M x = b for M = I - gamma J: the residual relative to |M| |x| + |b|, and
+// the error relative to the largest |x| of a pivoted dense solve in long
+// double, stay small; solving in place (x is b) gives the same x
+template <typename LU, typename Dense>
+void
+check_lu(
+  LuResult& result,
+  const amrex::Real* sc,
+  const amrex::Real T,
+  const int consP,
+  const amrex::Real gamma,
+  std::mt19937& gen,
+  Dense dense)
+{
+  using pele::physics::reactions::sparse_lu_factor;
+  using pele::physics::reactions::sparse_lu_solve;
+  std::vector<amrex::Real> J(N * N);
+  dense(J.data(), sc, T, consP);
+  // M = I - gamma J, row-major, and in the LU layout
+  std::vector<long double> M(N * N);
+  for (int m = 0; m < N; ++m) {
+    for (int k = 0; k < N; ++k) {
+      M[m * N + k] = (m == k ? 1.0L : 0.0L) - gamma * J[k * N + m];
+    }
+  }
+  std::vector<amrex::Real> A(LU::nnz);
+  for (int m = 0; m < N; ++m) {
+    for (int i = LU::row_ptr()[m]; i < LU::row_ptr()[m + 1]; ++i) {
+      A[i] = static_cast<amrex::Real>(M[m * N + LU::col_idx()[i]]);
+    }
+  }
+  // the same, from LU::jacobian through jac_entry, as the reactors form it
+  std::vector<amrex::Real> Jl(LU::njac);
+  // (from a copy: QSS's aJacobian takes the concentrations non-const)
+  std::array<amrex::Real, NUM_SPECIES> c{};
+  std::copy(sc, sc + NUM_SPECIES, c.begin());
+  LU::jacobian(Jl.data(), c.data(), T, consP);
+  for (int m = 0; m < N; ++m) {
+    double row_max = 0.0;
+    for (int i = LU::row_ptr()[m]; i < LU::row_ptr()[m + 1]; ++i) {
+      row_max = std::max(row_max, static_cast<double>(std::abs(A[i])));
+    }
+    for (int i = LU::row_ptr()[m]; i < LU::row_ptr()[m + 1]; ++i) {
+      const int e = LU::jac_entry()[i];
+      const amrex::Real a =
+        (LU::col_idx()[i] == m ? 1.0 : 0.0) - (e < 0 ? 0.0 : gamma * Jl[e]);
+      if (std::abs(a - A[i]) > 1e-13 * row_max) {
+        result.ok = false;
+      }
+    }
+  }
+  std::vector<long double> b(N);
+  std::vector<amrex::Real> br(N);
+  for (int i = 0; i < N; ++i) {
+    br[i] = static_cast<amrex::Real>(
+      2.0 * static_cast<double>(gen()) /
+        static_cast<double>(std::mt19937::max()) -
+      1.0);
+    b[i] = br[i];
+  }
+  if (sparse_lu_factor<LU>(A.data()) != 0) {
+    result.ok = false;
+    return;
+  }
+  std::vector<amrex::Real> x(N);
+  sparse_lu_solve<LU>(A.data(), x.data(), br.data());
+  std::vector<amrex::Real> y(br);
+  sparse_lu_solve<LU>(A.data(), y.data(), y.data());
+  if (x != y) {
+    result.ok = false;
+  }
+  // residual of the double M (the matrix the factorization saw)
+  double residual = 0.0;
+  for (int m = 0; m < N; ++m) {
+    long double r = b[m];
+    long double scale = std::abs(b[m]);
+    for (int k = 0; k < N; ++k) {
+      const long double mk = static_cast<amrex::Real>(M[m * N + k]);
+      r -= mk * x[k];
+      scale += std::abs(mk * x[k]);
+    }
+    residual = std::max(residual, static_cast<double>(std::abs(r) / scale));
+  }
+  // against the pivoted dense solve in long double, relative to the largest
+  // |x|, and the same for a pivoted solve in double, for scale: the error
+  // depends on the system's condition, the residual does not
+  const auto xd = dense_solve<long double>(M, b);
+  const auto xp = dense_solve<double>(M, b);
+  double xmax = 0.0;
+  double error = 0.0;
+  for (int i = 0; i < N; ++i) {
+    xmax = std::max(xmax, static_cast<double>(std::abs(xd[i])));
+    if (!std::isfinite(x[i])) {
+      result.ok = false;
+    }
+  }
+  double pivoted = 0.0;
+  for (int i = 0; i < N; ++i) {
+    error = std::max(error, static_cast<double>(std::abs(x[i] - xd[i])) / xmax);
+    pivoted =
+      std::max(pivoted, static_cast<double>(std::abs(xp[i] - xd[i])) / xmax);
+  }
+  result.worst_residual = std::max(result.worst_residual, residual);
+  result.worst_error = std::max(result.worst_error, error);
+  constexpr double eps = std::numeric_limits<double>::epsilon();
+  result.worst_ratio = std::max(result.worst_ratio, error / (pivoted + eps));
+  // Without pivoting, large gamma costs digits: with these concentrations,
+  // at gamma = 1e-3, residuals reach ~4e-11 and errors ~1e3 times a pivoted
+  // solve's (LiDryer, grimech30, heptane_lu_88sk). The bounds are far below
+  // what a Newton iteration needs.
+  if (!(residual <= 1e-9) || !(error <= 1e4 * pivoted + 1e3 * eps)) {
+    result.ok = false;
+  }
+}
+
 int
 run()
 {
@@ -156,6 +419,16 @@ run()
   aJacobian_precond_csr_pattern(precond.row_ptr.data(), precond.col_idx.data());
   check(well_formed(full), "aJacobian_csr_pattern is well formed");
   check(well_formed(precond), "aJacobian_precond_csr_pattern is well formed");
+
+  check(
+    lu_pattern_ok<JacobianLU>(full),
+    "JacobianLU: the factors' pattern of aJacobian_csr_pattern, and its "
+    "entries' positions in aJacobian_csr");
+  check(
+    lu_pattern_ok<JacobianPrecondLU>(precond),
+    "JacobianPrecondLU: the factors' pattern of "
+    "aJacobian_precond_csr_pattern, and its entries' positions in "
+    "aJacobian_precond_csr");
 
   for (const int consP : {0, 1}) {
     const std::string tag = " (consP " + std::to_string(consP) + ")";
@@ -179,6 +452,9 @@ run()
   };
   bool full_ok = true;
   bool precond_ok = true;
+  LuResult lu_full;
+  LuResult lu_simplified;
+  std::mt19937 rhs_gen(7);
   for (int state = 0; state < 20; ++state) {
     amrex::Real sc[NUM_SPECIES];
     for (auto& c : sc) {
@@ -191,6 +467,12 @@ run()
       precond_ok = precond_ok && matches(
                                    precond, sc, T, consP, aJacobian_precond,
                                    aJacobian_precond_csr);
+      // gamma = h l0 of CVODE, from small steps to large ones
+      for (const amrex::Real gamma : {1e-9, 1e-7, 1e-5, 1e-3}) {
+        check_lu<JacobianLU>(lu_full, sc, T, consP, gamma, rhs_gen, aJacobian);
+        check_lu<JacobianPrecondLU>(
+          lu_simplified, sc, T, consP, gamma, rhs_gen, aJacobian_precond);
+      }
     }
   }
   check(full_ok, "aJacobian_csr matches aJacobian, zero outside the pattern");
@@ -198,6 +480,21 @@ run()
     precond_ok, "aJacobian_precond_csr matches aJacobian_precond, zero outside "
                 "the pattern");
 
+  check(
+    lu_full.ok, "sparse_lu_factor and sparse_lu_solve solve I - gamma "
+                "aJacobian (residual " +
+                  sci(lu_full.worst_residual) + ", against pivoted " +
+                  sci(lu_full.worst_error) + ", " + sci(lu_full.worst_ratio) +
+                  " times a pivoted solve's)");
+  check(
+    lu_simplified.ok,
+    "sparse_lu_factor and sparse_lu_solve solve I - gamma aJacobian_precond "
+    "(residual " +
+      sci(lu_simplified.worst_residual) + ", against pivoted " +
+      sci(lu_simplified.worst_error) + ", " + sci(lu_simplified.worst_ratio) +
+      " times a pivoted solve's)");
+  amrex::Print() << "LU nonzeros: " << JacobianLU::nnz << ", precond "
+                 << JacobianPrecondLU::nnz << "\n";
   amrex::Print() << "nonzeros: aJacobian " << NUM_JAC_ENTRIES
                  << ", aJacobian_precond " << NUM_PRECOND_JAC_ENTRIES
                  << ", dense " << N * N << "\n";

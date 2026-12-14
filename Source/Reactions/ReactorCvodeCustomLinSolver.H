@@ -2,73 +2,266 @@
 #define REACTORCVODECUSTOMLINSOLVER_H
 
 #include <AMReX_BLProfiler.H>
+#include <AMReX_Gpu.H>
 #include <AMReX_REAL.H>
-#include <nvector/nvector_serial.h>
-#include <sunmatrix/sunmatrix_dense.h>
-#include <sunmatrix/sunmatrix_sparse.h>
-#include <sunlinsol/sunlinsol_dense.h>
-#include <sunlinsol/sunlinsol_spgmr.h>
-#ifdef AMREX_USE_CUDA
-#include <nvector/nvector_cuda.h>
-#include <sunmatrix/sunmatrix_cusparse.h>
-#include <sunlinsol/sunlinsol_cusolversp_batchqr.h>
-#endif
+#include <string>
+#include <sundials/sundials_linearsolver.h>
+#include <sundials/sundials_matrix.h>
+#include <sundials/sundials_nvector.h>
+#include "PelePhysics.H"
+#include "ReactorTypes.H"
+#include "SparseLU.H"
 #include "mechanism.H"
 
+// The custom solvers: solve_type custom_direct and precond_type
+// custom_simplified_AJacobian. Each factors I - gamma J, cell by cell, with
+// the sparse LU of SparseLU.H in the pattern CEPTR writes (JacobianLU and
+// JacobianPrecondLU, mechanism.H). The same code runs on CPUs and on every
+// GPU backend: kernels over the cells, one cell per thread. For each cell, J
+// is kept as LU::jacobian writes it (LU::njac values), so that CVODE can reuse
+// it, and the factors in their pattern (LU::nnz values).
+
 namespace pele::physics::reactions::cvode {
-#ifdef AMREX_USE_GPU
-struct SUNLinearSolverContent_Dense_custom_struct
+
+// Stands in for the patterns of a mechanism that predates them, so that the
+// custom solvers compile; check_sparse_lu stops them before they use it
+struct MissingSparseLU
 {
-  sunindextype last_flag;
-  int nsubsys;
-  int subsys_size;
-  int subsys_nnz;
-  int nbBlocks;
-  int nbThreads;
-  amrex::gpuStream_t stream;
+  static constexpr int n = NUM_SPECIES + 1;
+  static constexpr int nnz = 1;
+  static constexpr bool csr = false;
+  static constexpr int njac = 1;
+  static constexpr bool available = false;
+  AMREX_GPU_HOST_DEVICE static const int* row_ptr() noexcept
+  {
+    static constexpr int a[2] = {0, 1};
+    return a;
+  }
+  AMREX_GPU_HOST_DEVICE static const int* col_idx() noexcept
+  {
+    static constexpr int a[1] = {0};
+    return a;
+  }
+  AMREX_GPU_HOST_DEVICE static const int* diag() noexcept { return col_idx(); }
+  AMREX_GPU_HOST_DEVICE static const int* order() noexcept { return col_idx(); }
+  AMREX_GPU_HOST_DEVICE static const int* jac_entry() noexcept
+  {
+    static constexpr int a[1] = {-1};
+    return a;
+  }
+  AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE static void jacobian(
+    amrex::Real* /*J*/,
+    amrex::Real* /*sc*/,
+    const amrex::Real /*T*/,
+    const int /*consP*/) noexcept
+  {
+    amrex::Abort("The mechanism predates the custom solvers' LU patterns");
+  }
 };
 
-using SUNLinearSolverContent_Dense_custom =
-  SUNLinearSolverContent_Dense_custom_struct*;
-
-SUNLinearSolver SUNLinSol_dense_custom(
-  N_Vector y, SUNMatrix A, amrex::gpuStream_t stream, SUNContext sunctx);
-
-SUNLinearSolver_Type SUNLinSolGetType_Dense_custom(SUNLinearSolver S);
-
-int SUNLinSolSolve_Dense_custom(
-  SUNLinearSolver S, SUNMatrix A, N_Vector x, N_Vector b, amrex::Real tol);
-
-int SUNLinSolSetup_Dense_custom(SUNLinearSolver S, SUNMatrix A);
-
-int SUNLinSolFree_Dense_custom(SUNLinearSolver S);
-
+// The patterns of the custom direct solver and of the custom preconditioner.
+// Mechanisms generated before CEPTR wrote them still build: the custom
+// solvers then compile against MissingSparseLU, and check_sparse_lu stops a
+// run that asks for one.
+#ifdef PELE_MECHANISM_HAS_SPARSE_LU
+inline constexpr bool has_sparse_lu = true;
+using SystemLU = ::JacobianLU;
+using PrecondLU = ::JacobianPrecondLU;
 #else
-struct SUNLinearSolverContent_Sparse_custom_struct
+inline constexpr bool has_sparse_lu = false;
+using SystemLU = MissingSparseLU;
+using PrecondLU = MissingSparseLU;
+#endif
+
+// Stop if the mechanism predates the pattern a custom solver needs
+inline void
+check_sparse_lu(const bool precond)
 {
-  sunindextype last_flag;
+  const std::string option =
+    precond ? "cvode.precond_type=custom_simplified_AJacobian"
+            : "cvode.solve_type=custom_direct";
+#if defined(AMREX_USE_HIP) && !defined(PELE_COMPILE_AJACOBIAN)
+  amrex::Abort(
+    option +
+    " needs the mechanism's analytical Jacobian, which HIP builds compile"
+    " only with PELE_COMPILE_AJACOBIAN (PELE_COMPILE_AJACOBIAN = TRUE in the"
+    " GNUmakefile).");
+#endif
+  if (!has_sparse_lu) {
+    amrex::Abort(
+      option +
+      " needs the pattern of the LU factors that CEPTR writes in mechanism.H"
+      " (JacobianLU, JacobianPrecondLU). This mechanism predates them:"
+      " regenerate it with CEPTR (Support/ceptr), or choose another solver.");
+  }
+  if (!(precond ? PrecondLU::available : SystemLU::available)) {
+    amrex::Abort(
+      option + " needs " + (precond ? "aJacobian_precond" : "aJacobian") +
+      ", which this mechanism does not compute. With QSS species, "
+      "aJacobian_precond never is, and aJacobian only if CEPTR generated it "
+      "with -qsj; otherwise, the mechanism was generated without the "
+      "Jacobian (-nj). Choose another solver, or regenerate the mechanism.");
+  }
+}
+
+// The data of a vector: on the device with a GPU backend
+AMREX_FORCE_INLINE amrex::Real*
+vector_data(N_Vector v)
+{
+#ifdef AMREX_USE_GPU
+  return N_VGetDeviceArrayPointer(v);
+#else
+  return N_VGetArrayPointer(v);
+#endif
+}
+
+// The scaling of entry (row, col) of J from the mechanism's d(wdot)/d[c] (SI
+// concentrations) to the system's d(d(rho Y)/dt)/d(rho Y), with T last: as
+// DWDOT, then the reactors' scaling by the molecular weights
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE amrex::Real
+jacobian_scale(const int row, const int col) noexcept
+{
+  if (row < NUM_SPECIES) {
+    return col < NUM_SPECIES ? mw(row) * imw(col) : 1.0e-6 * mw(row);
+  }
+  return col < NUM_SPECIES ? 1.0e6 * imw(col) : 1.0;
+}
+
+// Evaluate J of each cell at y (YCOrder: rho Y then T, cell by cell), scaled
+// to the system's variables (jacobian_scale), so that forming I - gamma J,
+// which CVODE asks for more often, needs no scaling
+template <typename LU>
+void
+sparse_lu_jacobian(
+  const int ncells,
+  const int reactor_type,
+  const amrex::Real* AMREX_RESTRICT y,
+  amrex::Real* AMREX_RESTRICT jac)
+{
+  const int consP =
+    static_cast<int>(reactor_type == ReactorTypes::h_reactor_type);
+  amrex::ParallelFor(ncells, [=] AMREX_GPU_DEVICE(int icell) noexcept {
+    const amrex::Real* yc = y + static_cast<amrex::Long>(icell) * LU::n;
+    amrex::Real rho = 0.0;
+    for (int k = 0; k < NUM_SPECIES; ++k) {
+      rho += yc[k];
+    }
+    amrex::Real massfrac[NUM_SPECIES];
+    for (int k = 0; k < NUM_SPECIES; ++k) {
+      massfrac[k] = yc[k] / rho;
+    }
+    const amrex::Real T = yc[NUM_SPECIES];
+    amrex::Real c[NUM_SPECIES];
+    auto eos = pele::physics::PhysicsType::eos();
+    eos.RTY2C(rho, T, massfrac, c);
+    // SI concentrations, as DWDOT
+    for (int k = 0; k < NUM_SPECIES; ++k) {
+      c[k] *= 1.0e6;
+    }
+    amrex::Real* J = jac + static_cast<amrex::Long>(icell) * LU::njac;
+    LU::jacobian(J, c, T, consP);
+    const int* row_ptr = LU::row_ptr();
+    const int* col_idx = LU::col_idx();
+    const int* jac_entry = LU::jac_entry();
+    for (int i = 0; i < LU::n; ++i) {
+      for (int s = row_ptr[i]; s < row_ptr[i + 1]; ++s) {
+        const int e = jac_entry[s];
+        if (e >= 0) {
+          J[e] *= jacobian_scale(i, col_idx[s]);
+        }
+      }
+    }
+  });
+}
+
+// Form I - gamma J of each cell in the pattern of its factors: one entry per
+// thread, so that neighbouring threads touch neighbouring entries
+template <typename LU>
+void
+sparse_lu_assemble(
+  const int ncells,
+  const amrex::Real gamma,
+  const amrex::Real* AMREX_RESTRICT jac,
+  amrex::Real* AMREX_RESTRICT lu)
+{
+  const amrex::Long n_entries = static_cast<amrex::Long>(ncells) * LU::nnz;
+  amrex::ParallelFor(n_entries, [=] AMREX_GPU_DEVICE(amrex::Long t) noexcept {
+    const amrex::Long icell = t / LU::nnz;
+    const int s = static_cast<int>(t - icell * LU::nnz);
+    const int e = LU::jac_entry()[s];
+    lu[t] = e < 0 ? 0.0 : -gamma * jac[icell * LU::njac + e];
+  });
+  const amrex::Long n_diag = static_cast<amrex::Long>(ncells) * LU::n;
+  amrex::ParallelFor(n_diag, [=] AMREX_GPU_DEVICE(amrex::Long t) noexcept {
+    const amrex::Long icell = t / LU::n;
+    const int i = static_cast<int>(t - icell * LU::n);
+    lu[icell * LU::nnz + LU::diag()[i]] += 1.0;
+  });
+}
+
+// Factor each cell's I - gamma J in place. Returns whether a cell met a zero
+// pivot.
+template <typename LU>
+bool
+sparse_lu_factor_cells(const int ncells, amrex::Real* lu)
+{
+  // A flag rather than a reduction: a reduction evaluates several cells per
+  // thread, which made the factorization ~4x slower on a GPU
+  amrex::Gpu::DeviceScalar<int> failed(0);
+  int* failed_p = failed.dataPtr();
+  amrex::ParallelFor(ncells, [=] AMREX_GPU_DEVICE(int icell) noexcept {
+    if (
+      sparse_lu_factor<LU>(lu + static_cast<amrex::Long>(icell) * LU::nnz) !=
+      0) {
+      *failed_p = 1;
+    }
+  });
+  return failed.dataValue() != 0;
+}
+
+// Solve each cell's system with its factors: x and b may be the same
+template <typename LU>
+void
+sparse_lu_solve_cells(
+  const int ncells, const amrex::Real* lu, amrex::Real* x, const amrex::Real* b)
+{
+  amrex::ParallelFor(ncells, [=] AMREX_GPU_DEVICE(int icell) noexcept {
+    sparse_lu_solve<LU>(
+      lu + static_cast<amrex::Long>(icell) * LU::nnz,
+      x + static_cast<amrex::Long>(icell) * LU::n,
+      b + static_cast<amrex::Long>(icell) * LU::n);
+  });
+  amrex::Gpu::streamSynchronize();
+}
+
+// custom_direct: the matrix, which holds J and the factors of I - gamma J of
+// each cell; the linear system function CVODE calls in place of a Jacobian
+// function (CVodeSetLinSysFn), which forms I - gamma J; and the linear solver,
+// whose setup factors it and whose solve solves with the factors.
+struct SparseLUMatrixContent
+{
+  int ncells;
   int reactor_type;
-  int nsubsys;     // number of subsystems
-  int subsys_size; // size of each subsystem
-  int subsys_nnz;
+  amrex::Real* jac;
+  amrex::Real* lu;
 };
 
-using SUNLinearSolverContent_Sparse_custom =
-  SUNLinearSolverContent_Sparse_custom_struct*;
+SUNMatrix SUNMatrix_SparseLU(int ncells, int reactor_type, SUNContext sunctx);
 
-SUNLinearSolver SUNLinSol_sparse_custom(
+int cLinSys_SparseLU(
+  amrex::Real t,
   N_Vector y,
+  N_Vector fy,
   SUNMatrix A,
-  int reactor_type,
-  int nsubsys,
-  int subsys_size,
-  int subsys_nnz,
-  SUNContext sunctx);
+  sunbooleantype jok,
+  sunbooleantype* jcur,
+  amrex::Real gamma,
+  void* user_data,
+  N_Vector tmp1,
+  N_Vector tmp2,
+  N_Vector tmp3);
 
-SUNLinearSolver_Type SUNLinSolGetType_Sparse_custom(SUNLinearSolver S);
+SUNLinearSolver SUNLinSol_SparseLU(SUNContext sunctx);
 
-int SUNLinSolSolve_Sparse_custom(
-  SUNLinearSolver S, SUNMatrix A, N_Vector x, N_Vector b, amrex::Real tol);
-#endif
 } // namespace pele::physics::reactions::cvode
 #endif

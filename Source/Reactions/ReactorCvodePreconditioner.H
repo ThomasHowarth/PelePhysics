@@ -6,6 +6,7 @@
 #include <sunlinsol/sunlinsol_dense.h>
 #include "PelePhysics.H"
 #include "mechanism.H"
+#include "ReactorCvodeCustomLinSolver.H"
 #include "ReactorCvodeUtils.H"
 
 #ifdef AMREX_USE_HIP
@@ -42,8 +43,8 @@ int PSolve(
   int lr,
   void* user_data);
 
-#ifndef AMREX_USE_GPU
-// Custom SGS preconditioner functions
+// The custom preconditioner (custom_simplified_AJacobian, CPUs and GPUs): the
+// sparse LU factors of each cell's I - gamma J, with J aJacobian_precond
 int PSolve_custom(
   amrex::Real tn,
   N_Vector u,
@@ -64,6 +65,7 @@ int Precond_custom(
   amrex::Real gamma,
   void* user_data);
 
+#ifndef AMREX_USE_GPU
 #ifdef PELE_USE_KLU
 // KLU preconditioner functions
 int PSolve_sparse(

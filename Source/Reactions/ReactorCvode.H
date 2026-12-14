@@ -191,6 +191,21 @@ private:
 #endif
   ) const;
   static void freeUserData(CVODEUserData* data_wk);
+  // Attach the custom direct solver (a_A from cvode::SUNMatrix_SparseLU)
+  static int
+  setCustomDirect(SUNMatrix a_A, SUNLinearSolver& a_LS, void* a_cvode_mem);
+  // Print the size of the factors of a custom solver
+  template <typename LU>
+  void printSparseLU(const std::string& a_what) const
+  {
+    if (verbose > 0) {
+      amrex::Print() << "--> custom sparse LU " << a_what << " -- " << LU::nnz
+                     << " entries with the factorization's fill-in, "
+                     << 100.0 * static_cast<amrex::Real>(LU::nnz) /
+                          static_cast<amrex::Real>(LU::n * LU::n)
+                     << " % of the dense matrix\n";
+    }
+  }
 
   amrex::Real relTol{1e-6};
   amrex::Real absTol{1e-10};

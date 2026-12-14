@@ -151,25 +151,12 @@ ReactorCvode::initCvode(
       "solve_type=sparse_direct only available with CUDA with YCOrder");
 #endif
   } else if (a_udata->solve_type == cvode::customDirect) {
-#if defined(AMREX_USE_CUDA) && defined(PELE_CVODE_FORCE_YCORDER)
-    a_LS = cvode::SUNLinSol_dense_custom(
-      a_y, a_A, stream, *amrex::sundials::The_Sundials_Context());
-    if (
-      utils::check_flag(
-        static_cast<void*>(a_LS), "SUNLinSol_dense_custom", 0)) {
-      return (1);
-    }
-    flag = CVodeSetLinearSolver(a_cvode_mem, a_LS, a_A);
-    if (utils::check_flag(&flag, "CVodeSetLinearSolver", 1)) {
-      return (1);
-    }
-    flag = CVodeSetJacFn(a_cvode_mem, cvode::cJac);
-    if (utils::check_flag(&flag, "CVodeSetJacFn", 1)) {
+#ifdef PELE_CVODE_FORCE_YCORDER
+    if (setCustomDirect(a_A, a_LS, a_cvode_mem) != 0) {
       return (1);
     }
 #else
-    amrex::Abort(
-      "solve_type=custom_direct only available with CUDA with YCOrder");
+    amrex::Abort("solve_type=custom_direct only available with YCOrder");
 #endif
   } else if (a_udata->solve_type == cvode::magmaDirect) {
 #if defined(PELE_USE_MAGMA) && defined(PELE_CVODE_FORCE_YCORDER)
@@ -222,9 +209,11 @@ ReactorCvode::initCvode(
 #endif
   }
 
-  // Analytical Jac. data for direct solver
-  // Sparse/custom/magma direct uses the same Jacobian functions
-  if (a_udata->analytical_jacobian == 1) {
+  // Analytical Jac. data for direct solver: sparse/magma direct use the same
+  // Jacobian function (custom direct forms its linear system itself)
+  if (
+    a_udata->analytical_jacobian == 1 &&
+    a_udata->solve_type != cvode::customDirect) {
 #ifdef PELE_CVODE_FORCE_YCORDER
     flag = CVodeSetJacFn(a_cvode_mem, cvode::cJac);
     if (utils::check_flag(&flag, "CVodeSetJacFn", 1)) {
@@ -244,6 +233,17 @@ ReactorCvode::initCvode(
     }
 #else
     amrex::Abort("precond_type=sparseSimpleAJack only available with YCOrder");
+#endif
+  } else if (a_udata->precond_type == cvode::customSimpleAJac) {
+#ifdef PELE_CVODE_FORCE_YCORDER
+    flag = CVodeSetPreconditioner(
+      a_cvode_mem, cvode::Precond_custom, cvode::PSolve_custom);
+    if (utils::check_flag(&flag, "CVodeSetPreconditioner", 1)) {
+      return (1);
+    }
+#else
+    amrex::Abort(
+      "precond_type=custom_simplified_AJacobian only available with YCOrder");
 #endif
   }
 
@@ -384,27 +384,9 @@ ReactorCvode::initCvode(
 
   } else if (a_udata->solve_type == cvode::customDirect) {
 #ifdef PELE_CVODE_FORCE_YCORDER
-    // Create sparse SUNMatrix for use in linear solves
-    a_A = SUNSparseMatrix(
-      neq_tot, neq_tot, (a_udata->NNZ) * a_udata->ncells, SUN_CSR_MAT,
-      *amrex::sundials::The_Sundials_Context());
-    if (utils::check_flag(static_cast<void*>(a_A), "SUNSparseMatrix", 0) != 0) {
-      return (1);
-    }
-
-    // Create dense SUNLinearSolver object for use by CVode
-    a_LS = cvode::SUNLinSol_sparse_custom(
-      a_y, a_A, m_reactor_type, a_udata->ncells, (NUM_SPECIES + 1),
-      a_udata->NNZ, *amrex::sundials::The_Sundials_Context());
-    if (
-      utils::check_flag(
-        static_cast<void*>(a_LS), "SUNLinSol_sparse_custom", 0) != 0) {
-      return (1);
-    }
-
-    // Call CVodeSetLinearSolver to attach the matrix and linear solver to CVode
-    flag = CVodeSetLinearSolver(a_cvode_mem, a_LS, a_A);
-    if (utils::check_flag(&flag, "CVodeSetLinearSolver", 1) != 0) {
+    a_A = cvode::SUNMatrix_SparseLU(
+      ncells, m_reactor_type, *amrex::sundials::The_Sundials_Context());
+    if (setCustomDirect(a_A, a_LS, a_cvode_mem) != 0) {
       return (1);
     }
 #else
@@ -457,17 +439,9 @@ ReactorCvode::initCvode(
     amrex::Abort(
       "solve_type=sparse_direct not valid without KLU library and YCOrder");
 #endif
-  } else if (a_udata->solve_type == cvode::customDirect) {
-#ifdef PELE_CVODE_FORCE_YCORDER
-    // Set the user-supplied Jacobian routine Jac
-    flag = CVodeSetJacFn(a_cvode_mem, cvode::cJac_sps);
-    if (utils::check_flag(&flag, "CVodeSetJacFn", 1) != 0) {
-      return (1);
-    }
-#else
-    amrex::Abort("solve_type=custom_direct only available with YCOrder");
-#endif
-  } else if (a_udata->analytical_jacobian == 1) {
+  } else if (
+    a_udata->analytical_jacobian == 1 &&
+    a_udata->solve_type != cvode::customDirect) {
 #ifdef PELE_CVODE_FORCE_YCORDER
     if (a_udata->solve_type == cvode::denseDirect) {
       // Set the user-supplied Jacobian routine Jac
@@ -514,6 +488,10 @@ ReactorCvode::initCvode(
       "and YCOrder");
 #endif
   } else if (a_udata->precond_type == cvode::customSimpleAJac) {
+#ifndef PELE_CVODE_FORCE_YCORDER
+    amrex::Abort(
+      "precond_type=custom_simplified_AJacobian only available with YCOrder");
+#endif
     // Set the JAcobian-times-vector function
     flag = CVodeSetJacTimes(a_cvode_mem, nullptr, nullptr);
     if (utils::check_flag(&flag, "CVodeSetJacTimes", 1) != 0) {
@@ -550,6 +528,29 @@ ReactorCvode::initCvode(
 }
 
 #endif // End check GPU for initCvode method
+
+int
+ReactorCvode::setCustomDirect(
+  SUNMatrix a_A, SUNLinearSolver& a_LS, void* a_cvode_mem)
+{
+  if (utils::check_flag(static_cast<void*>(a_A), "SUNMatrix_SparseLU", 0)) {
+    return (1);
+  }
+  a_LS = cvode::SUNLinSol_SparseLU(*amrex::sundials::The_Sundials_Context());
+  if (utils::check_flag(static_cast<void*>(a_LS), "SUNLinSol_SparseLU", 0)) {
+    return (1);
+  }
+  int flag = CVodeSetLinearSolver(a_cvode_mem, a_LS, a_A);
+  if (utils::check_flag(&flag, "CVodeSetLinearSolver", 1)) {
+    return (1);
+  }
+  // In place of a Jacobian function: forms I - gamma J itself
+  flag = CVodeSetLinSysFn(a_cvode_mem, cvode::cLinSys_SparseLU);
+  if (utils::check_flag(&flag, "CVodeSetLinSysFn", 1)) {
+    return (1);
+  }
+  return (0);
+}
 
 void
 ReactorCvode::checkCvodeOptions(
@@ -600,6 +601,15 @@ ReactorCvode::checkCvodeOptions(
         "precond_type 'cuSparse_simplified_AJacobian' only available with "
         "CUDA");
 #endif
+    } else if (a_precond_type_str == "custom_simplified_AJacobian") {
+      a_precond_type = cvode::customSimpleAJac;
+      if (verbose > 0) {
+        amrex::Print() << " with a custom simplified AJ-based preconditioner\n";
+      }
+    } else {
+      amrex::Abort(
+        "Wrong precond_type. Options are: 'cuSparse_simplified_AJacobian', "
+        "'custom_simplified_AJacobian'");
     }
 #else
     if (a_precond_type_str == "dense_simplified_AJacobian") {
@@ -620,7 +630,7 @@ ReactorCvode::checkCvodeOptions(
     } else if (a_precond_type_str == "custom_simplified_AJacobian") {
       a_precond_type = cvode::customSimpleAJac;
       if (verbose > 0) {
-        amrex::Print() << " with a custom simplified AJ-based preconditioner";
+        amrex::Print() << " with a custom simplified AJ-based preconditioner\n";
       }
     } else {
       amrex::Abort(
@@ -632,23 +642,10 @@ ReactorCvode::checkCvodeOptions(
   } else if (a_solve_type_str == "custom_direct") {
     a_solve_type = cvode::customDirect;
     a_ajac = 1;
-#ifdef AMREX_USE_GPU
-#if defined(AMREX_USE_CUDA) && defined(PELE_CVODE_FORCE_YCORDER)
     if (verbose > 0) {
-      amrex::Print()
-        << " Using a custom direct linear solve with analytical Jacobian\n";
+      amrex::Print() << " Using a custom sparse LU direct linear solve with "
+                        "analytical Jacobian\n";
     }
-#else
-    amrex::Abort(
-      "solve_type=custom_direct only available with CUDA with YCOrder");
-#endif
-#else
-    if (verbose > 0) {
-      amrex::Print()
-        << " Using a sparse custom direct linear solve with Analytical "
-           "Jacobian\n";
-    }
-#endif
 
   } else if (a_solve_type_str == "sparse_direct") {
     a_solve_type = cvode::sparseDirect;
@@ -765,24 +762,14 @@ ReactorCvode::checkCvodeOptions(
         << " % fill-in pattern\n";
     }
 #endif
-#ifndef AMREX_USE_GPU
   } else if (a_precond_type == cvode::customSimpleAJac) {
-    int nJdata = 0;
-    const int HP =
-      static_cast<int>(m_reactor_type == ReactorTypes::h_reactor_type);
-    // Simplified AJ precond data
-    SPARSITY_INFO_SYST_SIMPLIFIED(&nJdata, &HP);
-    if (verbose > 0) {
-      amrex::Print()
-        << "--> custom sparse AJ based matrix Preconditioner -- non zero "
-           "entries: "
-        << nJdata << ", which represents "
-        << static_cast<amrex::Real>(nJdata) /
-             static_cast<amrex::Real>((NUM_SPECIES + 1) * (NUM_SPECIES + 1)) *
-             100.0
-        << " % fill-in pattern\n";
-    }
-#endif
+    cvode::check_sparse_lu(true);
+    printSparseLU<cvode::PrecondLU>("Preconditioner");
+  }
+
+  if (a_solve_type == cvode::customDirect) {
+    cvode::check_sparse_lu(false);
+    printSparseLU<cvode::SystemLU>("Solver");
   }
 
   if (a_ajac == 1) {
@@ -816,18 +803,7 @@ ReactorCvode::checkCvodeOptions(
     }
 
 #else
-    if (a_solve_type == cvode::customDirect) {
-      SPARSITY_INFO_SYST(&nJdata, &HP, ncells);
-      if (verbose > 0) {
-        amrex::Print()
-          << "--> sparse AJ-based matrix custom Solver -- non zero entries: "
-          << nJdata << ", which represents "
-          << static_cast<amrex::Real>(nJdata) /
-               static_cast<amrex::Real>((NUM_SPECIES + 1) * (NUM_SPECIES + 1)) *
-               100.0
-          << " % fill-in pattern\n";
-      }
-    } else if (a_solve_type == cvode::sparseDirect) {
+    if (a_solve_type == cvode::sparseDirect) {
 #ifdef PELE_USE_KLU
       SPARSITY_INFO(&nJdata, &HP, ncells);
       if (verbose > 0) {
@@ -846,6 +822,17 @@ ReactorCvode::checkCvodeOptions(
 #endif
     }
 #endif
+  }
+
+  // The custom solvers' Jacobians are those of ideal gases
+  if (
+    (a_solve_type == cvode::customDirect ||
+     (a_solve_type == cvode::precGMRES &&
+      a_precond_type == cvode::customSimpleAJac)) &&
+    pele::physics::PhysicsType::eos_type::identifier() != "Fuego") {
+    amrex::Abort(
+      "solve_type=custom_direct and precond_type=custom_simplified_AJacobian "
+      "need the Fuego EOS");
   }
 
 #ifndef AMREX_USE_GPU
@@ -1014,35 +1001,9 @@ ReactorCvode::allocUserData(
     amrex::Abort("solver_type=sparse_direct is only available with CUDA");
 #endif
   } else if (udata->solve_type == cvode::customDirect) {
-#if defined(AMREX_USE_CUDA) && defined(PELE_CVODE_FORCE_YCORDER)
-    SPARSITY_INFO_SYST(&(udata->NNZ), &HP, 1);
-    udata->csr_row_count_h =
-      (int*)amrex::The_Arena()->alloc((NUM_SPECIES + 2) * sizeof(int));
-    udata->csr_col_index_h =
-      (int*)amrex::The_Arena()->alloc(udata->NNZ * sizeof(int));
-
-    cusparseStatus_t cusparse_status = CUSPARSE_STATUS_SUCCESS;
-    cusparse_status = cusparseCreate(&(udata->cuSPHandle));
-    AMREX_ASSERT(cusparse_status == CUSPARSE_STATUS_SUCCESS);
-    cusparse_status = cusparseSetStream(udata->cuSPHandle, stream);
-    AMREX_ASSERT(cusparse_status == CUSPARSE_STATUS_SUCCESS);
-
-    a_A = SUNMatrix_cuSparse_NewBlockCSR(
-      a_ncells, (NUM_SPECIES + 1), (NUM_SPECIES + 1), udata->NNZ,
-      udata->cuSPHandle, *amrex::sundials::The_Sundials_Context());
-    // if (utils::check_flag((void *)a_A, "SUNMatrix_cuSparse_NewBlockCSR",
-    // 0)) return(1);
-
-    int retval = SUNMatrix_cuSparse_SetFixedPattern(a_A, 1);
-    // if(utils::check_flag(&retval, "SUNMatrix_cuSparse_SetFixedPattern", 1))
-    // return(1);
-
-    SPARSITY_PREPROC_SYST_CSR(
-      udata->csr_col_index_h, udata->csr_row_count_h, &HP, 1, 0);
-#else
-    amrex::Abort(
-      "solve_type=custom_direct is only available with CUDA with YCOrder");
-#endif
+    udata->NNZ = cvode::SystemLU::nnz;
+    a_A = cvode::SUNMatrix_SparseLU(
+      a_ncells, m_reactor_type, *amrex::sundials::The_Sundials_Context());
   } else if (udata->solve_type == cvode::magmaDirect) {
 #ifdef PELE_USE_MAGMA
     a_A = SUNMatrix_MagmaDenseBlock(
@@ -1079,19 +1040,7 @@ ReactorCvode::allocUserData(
       udata->rowVals[0], udata->colPtrs[0], &HP, udata->ncells);
 #endif
   } else if (udata->solve_type == cvode::customDirect) {
-    // Number of non zero elements per cell in ODE system
-    SPARSITY_INFO_SYST(&(udata->NNZ), &HP, 1);
-    // Build the SUNmatrix as CSR sparse and fill ptrs to row/Vals
-    udata->PSc = SUNSparseMatrix(
-      (NUM_SPECIES + 1) * udata->ncells, (NUM_SPECIES + 1) * udata->ncells,
-      udata->NNZ * udata->ncells, SUN_CSR_MAT,
-      *amrex::sundials::The_Sundials_Context());
-    udata->rowPtrs_c =
-      static_cast<int*>(SUNSparseMatrix_IndexPointers(udata->PSc));
-    udata->colVals_c =
-      static_cast<int*>(SUNSparseMatrix_IndexValues(udata->PSc));
-    SPARSITY_PREPROC_SYST_CSR(
-      udata->colVals_c, udata->rowPtrs_c, &HP, udata->ncells, 0);
+    udata->NNZ = cvode::SystemLU::nnz;
   }
 #endif
 
@@ -1232,31 +1181,19 @@ ReactorCvode::allocUserData(
         &(udata->Common[i]));
     }
 #endif
-  } else if (udata->precond_type == cvode::customSimpleAJac) {
-    // CSR matrices data for each submatrix (cells)
-    udata->colVals = new int*[udata->ncells];
-    udata->rowPtrs = new int*[udata->ncells];
-    // Matrices for each sparse custom block-solve
-    udata->PS = new SUNMatrix[udata->ncells];
-    udata->JSPSmat = new amrex::Real*[udata->ncells];
-    // Number of non zero elements
-    SPARSITY_INFO_SYST_SIMPLIFIED(&(udata->NNZ), &HP);
-    for (int i = 0; i < udata->ncells; ++i) {
-      (udata->PS)[i] = SUNSparseMatrix(
-        NUM_SPECIES + 1, NUM_SPECIES + 1, udata->NNZ, SUN_CSR_MAT,
-        *amrex::sundials::The_Sundials_Context());
-      udata->rowPtrs[i] =
-        static_cast<int*>(SUNSparseMatrix_IndexPointers((udata->PS)[i]));
-      udata->colVals[i] =
-        static_cast<int*>(SUNSparseMatrix_IndexValues((udata->PS)[i]));
-      udata->Jdata[i] = SUNSparseMatrix_Data((udata->PS)[i]);
-      SPARSITY_PREPROC_SYST_SIMPLIFIED_CSR(
-        udata->colVals[i], udata->rowPtrs[i], &HP, 0);
-      udata->JSPSmat[i] =
-        new amrex::Real[(NUM_SPECIES + 1) * (NUM_SPECIES + 1)];
-    }
   }
 #endif
+
+  // The custom preconditioner, on CPUs and GPUs
+  if (udata->precond_type == cvode::customSimpleAJac) {
+    udata->NNZ = cvode::PrecondLU::nnz;
+    udata->precond_jac = static_cast<amrex::Real*>(amrex::The_Arena()->alloc(
+      static_cast<std::size_t>(a_ncells) * cvode::PrecondLU::njac *
+      sizeof(amrex::Real)));
+    udata->precond_lu = static_cast<amrex::Real*>(amrex::The_Arena()->alloc(
+      static_cast<std::size_t>(a_ncells) * cvode::PrecondLU::nnz *
+      sizeof(amrex::Real)));
+  }
 }
 
 int
@@ -1771,6 +1708,9 @@ ReactorCvode::cF_RHS(
 void
 ReactorCvode::freeUserData(CVODEUserData* data_wk)
 {
+  // The custom preconditioner, on CPUs and GPUs
+  amrex::The_Arena()->free(data_wk->precond_jac);
+  amrex::The_Arena()->free(data_wk->precond_lu);
   amrex::The_Arena()->free(data_wk->rYsrc_ext);
   amrex::The_Arena()->free(data_wk->rhoe_init);
   amrex::The_Arena()->free(data_wk->rhoesrc_ext);
@@ -1785,13 +1725,6 @@ ReactorCvode::freeUserData(CVODEUserData* data_wk)
     cusolverStatus_t cusolver_status =
       cusolverSpDestroy(data_wk->cusolverHandle);
     AMREX_ASSERT(cusolver_status == CUSOLVER_STATUS_SUCCESS);
-    cusparseStatus_t cusparse_status = cusparseDestroy(data_wk->cuSPHandle);
-    AMREX_ASSERT(cusparse_status == CUSPARSE_STATUS_SUCCESS);
-#endif
-  } else if (data_wk->solve_type == cvode::customDirect) {
-#ifdef AMREX_USE_CUDA
-    amrex::The_Pinned_Arena()->free(data_wk->csr_row_count_h);
-    amrex::The_Pinned_Arena()->free(data_wk->csr_col_index_h);
     cusparseStatus_t cusparse_status = cusparseDestroy(data_wk->cuSPHandle);
     AMREX_ASSERT(cusparse_status == CUSPARSE_STATUS_SUCCESS);
 #endif
@@ -1829,8 +1762,6 @@ ReactorCvode::freeUserData(CVODEUserData* data_wk)
     SUNMatDestroy((data_wk->PS)[0]);
     delete[] (data_wk->PS);
 #endif
-  } else if (data_wk->solve_type == cvode::customDirect) {
-    SUNMatDestroy(data_wk->PSc);
   }
 
   // Preconditionner Jac. data
@@ -1865,15 +1796,6 @@ ReactorCvode::freeUserData(CVODEUserData* data_wk)
     delete[] data_wk->Numeric;
     delete[] data_wk->PS;
 #endif
-  } else if (data_wk->precond_type == cvode::customSimpleAJac) {
-    for (int i = 0; i < data_wk->ncells; ++i) {
-      delete[] data_wk->JSPSmat[i];
-      SUNMatDestroy((data_wk->PS)[i]);
-    }
-    delete[] data_wk->colVals;
-    delete[] data_wk->rowPtrs;
-    delete[] data_wk->PS;
-    delete[] data_wk->JSPSmat;
   }
 
   delete data_wk;

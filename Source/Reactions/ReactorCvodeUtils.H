@@ -104,6 +104,10 @@ struct CVODEUserData
   amrex::Real gamma;    // System Chem. jacobian coefficient
   int nbBlocks;         // GPU kernel launch parameter
   int nbThreads;        // GPU kernel launch parameter
+  // custom_simplified_AJacobian: each cell's approximate J and the factors of
+  // P = I - gamma J (ReactorCvodeCustomLinSolver.H)
+  amrex::Real* precond_jac = nullptr;
+  amrex::Real* precond_lu = nullptr;
 
 #ifdef AMREX_USE_GPU
   // Matrix data
@@ -145,10 +149,6 @@ struct CVODEUserData
   amrex::Real**** Jbd;
   amrex::Real**** P;
   sunindextype*** pivot;
-  // Custom direct linear solve: a CSR SUNMatrix and ptrs
-  SUNMatrix PSc;
-  int* colVals_c;
-  int* rowPtrs_c;
 #endif
 };
 
@@ -163,7 +163,7 @@ enum linSolveType {
   GMRES,
   precGMRES
 };
-enum precondType { sparseSimpleAJac };
+enum precondType { sparseSimpleAJac, customSimpleAJac };
 #else
 enum linSolveType {
   fixedPoint,
