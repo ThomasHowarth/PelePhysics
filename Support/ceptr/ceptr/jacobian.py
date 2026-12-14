@@ -45,6 +45,8 @@ class JacobianPattern:
             | {(k, n) for k in range(n + 1)}
         )
         self.entries = {v: set(base) for v in self.VARIANTS}
+        # the CSR forms of aJacobian and aJacobian_precond abort
+        self.qss = qss
         if qss:
             # The symbolic QSS aJacobian's entries are not recorded: its
             # pattern is dense, which keeps NUM_JAC_ENTRIES and the pattern

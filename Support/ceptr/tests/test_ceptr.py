@@ -22,6 +22,7 @@ import yaml
 import ceptr.ceptr as ceptr_cli
 import ceptr.constants as cc
 import ceptr.converter as converter
+import ceptr.gjs as cgjs
 import ceptr.jacobian as cj
 import ceptr.reaction_info as cri
 import ceptr.utilities as cu
@@ -161,6 +162,112 @@ def test_jacobian_pattern_rows():
     assert {(k, 1) for k in range(3)} <= pattern.entries["f"]
     # row 0 holds the diagonal and the temperature column before row 1
     assert pattern.resolve("@R1_fp@") == "4*k + 1, 2 + k, 2 + k"
+
+
+def lu_rows(lu):
+    """Return the columns of each row of a SparseLU, as stored."""
+    return [lu.col_idx[lu.row_ptr[m] : lu.row_ptr[m + 1]] for m in range(lu.n)]
+
+
+def test_elimination_order_minimum_degree():
+    """The order takes the species of least degree first, then T.
+
+    Species 0 is a hub joined to 1, 2 and 3: eliminating it first would fill
+    the whole species block. Two leaves go first; then the hub and the last
+    leaf both have degree 1, and the tie goes to the lower index. Nothing
+    fills in.
+    """
+    n = 5
+    entries = {(i, i) for i in range(n)}
+    entries |= {(4, m) for m in range(n)} | {(k, 4) for k in range(n)}
+    entries |= {(0, m) for m in (1, 2, 3)} | {(k, 0) for k in (1, 2, 3)}
+    assert cgjs.elimination_order(n, entries) == [1, 2, 0, 3, 4]
+    lu = cgjs.SparseLU(n, entries)
+    assert lu.nnz() == len(entries)
+
+
+def test_sparse_lu_pattern():
+    """The factors' pattern is well formed and closed under factorization.
+
+    Each row lists its columns in the order of elimination, its diagonal at
+    diag; the pattern holds the matrix's.
+    """
+    rng = random.Random(3)
+    n = 12
+    entries = {(i, i) for i in range(n)}
+    entries |= {(n - 1, m) for m in range(n)} | {(k, n - 1) for k in range(n)}
+    entries |= {(rng.randrange(n - 1), rng.randrange(n - 1)) for _ in range(25)}
+    lu = cgjs.SparseLU(n, entries)
+    assert sorted(lu.order) == list(range(n))
+    assert lu.order[-1] == n - 1
+    rank = {v: t for t, v in enumerate(lu.order)}
+    rows = lu_rows(lu)
+    for m, cols in enumerate(rows):
+        assert [rank[k] for k in cols] == sorted(rank[k] for k in cols)
+        assert lu.col_idx[lu.diag[m]] == m
+        assert lu.row_ptr[m] <= lu.diag[m] < lu.row_ptr[m + 1]
+    assert all(k in rows[m] for k, m in entries)
+    for i in range(n):
+        for k in rows[i]:
+            if rank[k] < rank[i]:
+                assert all(j in rows[i] for j in rows[k] if rank[j] > rank[k])
+
+
+def test_sparse_lu_jacobian_entries():
+    """jac_entry maps the factors' entries to the Jacobian's.
+
+    Each goes to the same entry of the CSR Jacobian, which it uses once, and
+    fill-in to -1; with QSS, to the dense Jacobian (column-major).
+    """
+    pattern = cj.JacobianPattern(3)
+    for k, m in ((0, 1), (1, 0), (2, 0), (0, 2)):
+        pattern.entry(k, m, "fp")
+    lu = cgjs.SparseLU(4, pattern.entries["f"])
+    csr, size, entries = cgjs.jacobian_entries(lu, pattern, "f")
+    row_ptr, col_idx, _ = pattern.layout("f")
+    assert csr
+    assert size == len(col_idx)
+    rows = lu_rows(lu)
+    used = []
+    for m, cols in enumerate(rows):
+        for k, e in zip(cols, entries[lu.row_ptr[m] : lu.row_ptr[m + 1]], strict=True):
+            if e < 0:
+                assert (k, m) not in pattern.entries["f"]
+            else:
+                assert row_ptr[m] <= e < row_ptr[m + 1] and col_idx[e] == k
+                used.append(e)
+    assert sorted(used) == list(range(size))
+
+    qss = cj.JacobianPattern(3, qss=True)
+    lu = cgjs.SparseLU(4, qss.entries["f"])
+    csr, size, entries = cgjs.jacobian_entries(lu, qss, "f")
+    assert not csr
+    assert size == 16
+    for m, cols in enumerate(lu_rows(lu)):
+        for k, e in zip(cols, entries[lu.row_ptr[m] : lu.row_ptr[m + 1]], strict=True):
+            assert e == k * 4 + m
+
+
+def test_sparse_lu_struct():
+    """The struct names the Jacobian that fills it, in its layout."""
+    for qss, call in (
+        (False, "aJacobian_csr(J, sc, T, consP);"),
+        (True, "aJacobian(J, sc, T, consP);"),
+    ):
+        pattern = cj.JacobianPattern(2, qss=qss)
+        out = io.StringIO()
+        cgjs.sparse_lu(out, pattern, {"f": True, "p": not qss})
+        text = out.getvalue()
+        assert "struct JacobianLU" in text
+        assert "struct JacobianPrecondLU" in text
+        assert f"static constexpr bool csr = {'false' if qss else 'true'};" in text
+        assert call in text
+        assert "jac_entry()" in text
+        assert text.count("static constexpr bool available = true;") == (
+            1 if qss else 2
+        )
+        # QSS's aJacobian takes non-const concentrations
+        assert "jacobian(amrex::Real * AMREX_RESTRICT J, amrex::Real *" in text
 
 
 def test_csr_jacobian(tmp_path):
