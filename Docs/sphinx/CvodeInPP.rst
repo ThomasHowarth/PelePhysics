@@ -528,11 +528,11 @@ The input file
 
 In the input file, the same main keywords control the algorithm (``ode.reactor_type``, ``cvode.solve_type``, ``cvode.precond_type``). However, note that there are less linear solver options available. 
 
-- Both preconditioned or non-preconditioned GMRES options are available (``cvode.solve_type = precGMRES`` or ``cvode.solve_type = GMRES``). The preconditioned version requires ``cvode.precond_type = cuSparse_simplified_AJacobian``.
+- Both preconditioned or non-preconditioned GMRES options are available (``cvode.solve_type = precGMRES`` or ``cvode.solve_type = GMRES``). The preconditioned version requires ``cvode.precond_type = custom_simplified_AJacobian`` or (CUDA only) ``cuSparse_simplified_AJacobian``.
 - The user has the choice between different direct solvers. 
 
   - Sundials offers one option (the SUNLinSol_cuSolverSp_batchQR) relying upon the cuSolver to perform batched sparse QR factorizations. This version is enabled via ``cvode.solve_type = sparse_direct``. 
-  - Another version is selected via ``cvode.solve_type = custom_direct``. This version relies upon a pre-computed Gauss-Jordan `Solver <https://github.com/accelerated-odes/gauss-jordan-solver>`_. Note that the corresponding solve is currently disabled in the source code.
+  - Another version is selected via ``cvode.solve_type = custom_direct``. It factors each cell's matrix with a sparse LU in the pattern that CEPTR writes in the mechanism, one cell per thread, on every GPU backend (see :ref:`sec:reactions`).
   - A batched dense solver from the `MAGMA` library is enabled via ``cvode.solve_type = magma_direct``, if ``PELE_USE_MAGMA = TRUE`` is added to the ``GNUmakefile``.
 
 All of these options but the non-preconditioned GMRES require a specific ordering of the unknowns, see :ref:`sec:reactions`.

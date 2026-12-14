@@ -164,7 +164,7 @@ In terms of speed, the analytical Jacobian 0D reactor is faster on CPU than fini
 Using the Analytical Jacobian
 -----------------------------
 
-To use the analytic Jacobian QSS mechanisms in a Pele run, one must specify the correct ``solve_type``. The choice of the ``solve_type`` will determine whether or not the analytic Jacobian is used. With CUDA, both ``magma_direct`` and ``sparse_direct`` will use the analytic Jacobian, while on HIP only ``magma_direct``  will trigger the use of the analytic Jacobian parts.
+To use the analytic Jacobian QSS mechanisms in a Pele run, one must specify the correct ``solve_type``. The choice of the ``solve_type`` will determine whether or not the analytic Jacobian is used. With CUDA, both ``magma_direct`` and ``sparse_direct`` will use the analytic Jacobian, while on HIP only ``magma_direct``  will trigger the use of the analytic Jacobian parts. ``custom_direct`` uses it on CPUs and on every GPU backend, if the mechanism was generated with the symbolic Jacobian (``-qsj``); QSS mechanisms have no ``aJacobian_precond``, so ``custom_simplified_AJacobian`` is not available with them.
 
 
 .. [DRG2005] T. Lu, C. K. Law, A directed relation graph method for mechanism reduction, Proceedings of the combustion institute, 30(1):1333-1341, 2005.
