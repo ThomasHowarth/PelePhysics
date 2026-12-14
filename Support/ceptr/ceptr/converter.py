@@ -555,7 +555,16 @@ class Converter:
             ctr.transport(hdr, self.mechanism, self.species_info)
             ctr.critical_parameters(hdr, self.mechanism, self.species_info)
             # GS routines
-            cgjs.emptygjs(hdr)
+            # the Jacobians computed, not stubs (with QSS, aJacobian_precond
+            # is a stub and aJacobian needs the symbolic Jacobian)
+            if self.species_info.n_qssa_species > 0:
+                available = {
+                    "f": self.jacobian and self.qss_symbolic_jacobian,
+                    "p": False,
+                }
+            else:
+                available = {"f": self.jacobian, "p": self.jacobian}
+            cgjs.sparse_lu(hdr, pattern, available)
             cw.writer(hdr)
             cw.writer(hdr, "#endif")
 
