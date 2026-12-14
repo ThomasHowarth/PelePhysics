@@ -454,7 +454,7 @@ For example, the matrix
 
 has the values :math:`(a, b, c, d, e)`, ``col_idx`` :math:`(0, 2, 1, 0, 2)` and ``row_ptr`` :math:`(0, 2, 3, 5)`. Indices start at 0. In the Jacobians, the rows are ``dwdot[k]/dt`` then ``dTdot`` and the columns ``d/d[k]`` then ``d/dT``, so :math:`n` is ``NUM_SPECIES+1``.
 
-Each mechanism provides ``aJacobian_csr_pattern`` and ``aJacobian_precond_csr_pattern``, which give ``row_ptr`` and ``col_idx`` (``NUM_JAC_ENTRIES`` and ``NUM_PRECOND_JAC_ENTRIES`` entries), and ``aJacobian_csr`` and ``aJacobian_precond_csr``, which compute only those values. The ``SPARSITY_*`` functions build the patterns the sparse solvers use from them. The reactors do not use the CSR functions yet: when a sparse solver is chosen, the dense AJ is computed and then "sparsified", a series of loops in the cpp that can take a significant amount of the CPU time. It is always good to verify whether this is the case. `AMREX`'s ``TINY_PROFILER`` features is a handy tool to do so.
+Each mechanism provides ``aJacobian_csr_pattern`` and ``aJacobian_precond_csr_pattern``, which give ``row_ptr`` and ``col_idx`` (``NUM_JAC_ENTRIES`` and ``NUM_PRECOND_JAC_ENTRIES`` entries), and ``aJacobian_csr`` and ``aJacobian_precond_csr``, which compute only those values. The ``SPARSITY_*`` functions build the patterns the sparse solvers use from them. The custom solvers (``custom_direct`` and ``custom_simplified_AJacobian``) compute the CSR values directly. The other sparse solvers compute the dense AJ and then "sparsify" it, a series of loops in the cpp that can take a significant amount of the CPU time. It is always good to verify whether this is the case. `AMREX`'s ``TINY_PROFILER`` features is a handy tool to do so.
 
 .. _sec:subssubsTricks:
 
@@ -544,11 +544,11 @@ The input file
 
 In the input file, the same main keywords control the algorithm (``ode.reactor_type``, ``cvode.solve_type``, ``cvode.precond_type``). However, note that there are less linear solver options available. 
 
-- Both preconditioned or non-preconditioned GMRES options are available (``cvode.solve_type = precGMRES`` or ``cvode.solve_type = GMRES``). The preconditioned version requires ``cvode.precond_type = cuSparse_simplified_AJacobian``.
+- Both preconditioned or non-preconditioned GMRES options are available (``cvode.solve_type = precGMRES`` or ``cvode.solve_type = GMRES``). The preconditioned version requires ``cvode.precond_type = custom_simplified_AJacobian`` or (CUDA only) ``cuSparse_simplified_AJacobian``.
 - The user has the choice between different direct solvers. 
 
   - Sundials offers one option (the SUNLinSol_cuSolverSp_batchQR) relying upon the cuSolver to perform batched sparse QR factorizations. This version is enabled via ``cvode.solve_type = sparse_direct``. 
-  - Another version is selected via ``cvode.solve_type = custom_direct``. This version relies upon a pre-computed Gauss-Jordan `Solver <https://github.com/accelerated-odes/gauss-jordan-solver>`_. Note that the corresponding solve is currently disabled in the source code.
+  - Another version is selected via ``cvode.solve_type = custom_direct``. It factors each cell's matrix with a sparse LU in the pattern that CEPTR writes in the mechanism, one cell per thread, on every GPU backend (see :ref:`sec:reactions`).
   - A batched dense solver from the `MAGMA` library is enabled via ``cvode.solve_type = magma_direct``, if ``PELE_USE_MAGMA = TRUE`` is added to the ``GNUmakefile``.
 
 All of these options but the non-preconditioned GMRES require a specific ordering of the unknowns, see :ref:`sec:reactions`.
