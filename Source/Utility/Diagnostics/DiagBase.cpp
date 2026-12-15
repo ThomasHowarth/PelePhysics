@@ -221,14 +221,41 @@ DiagBase::levelCells(const amrex::Vector<const amrex::MultiFab*>& a_state) const
       vfrac.ok() ? &vfrac : nullptr);
     applyFilters(cells[lev].mask, state);
 
-    // Geometric volume (accounts for 2D-RZ) times the volume fraction
-    cells[lev].volume.define(ba, dm, 1, 0);
-    m_geoms[lev].GetVolume(cells[lev].volume);
-    if (vfrac.ok()) {
-      amrex::MultiFab::Multiply(cells[lev].volume, vfrac, 0, 0, 1, 0);
-    }
+    cells[lev].volume = fluidVolume(lev, ba, dm, vfrac.ok() ? &vfrac : nullptr);
   }
   return cells;
+}
+
+amrex::MultiFab
+DiagBase::fluidVolume(
+  int a_lev,
+  const amrex::BoxArray& a_grids,
+  const amrex::DistributionMapping& a_dmap) const
+{
+  return fluidVolume(a_lev, a_grids, a_dmap, nullptr);
+}
+
+amrex::MultiFab
+DiagBase::fluidVolume(
+  int a_lev,
+  const amrex::BoxArray& a_grids,
+  const amrex::DistributionMapping& a_dmap,
+  const amrex::MultiFab* a_vfrac) const
+{
+  checkLevel(a_lev);
+  // Geometric volume (accounts for 2D-RZ) times the volume fraction
+  amrex::MultiFab volume(a_grids, a_dmap, 1, 0);
+  m_geoms[a_lev].GetVolume(volume);
+  amrex::MultiFab vfracLocal;
+  if (a_vfrac == nullptr && hasEB()) {
+    vfracLocal.define(a_grids, a_dmap, 1, 0);
+    fillVolumeFraction(m_geoms[a_lev], vfracLocal);
+    a_vfrac = &vfracLocal;
+  }
+  if (a_vfrac != nullptr) {
+    amrex::MultiFab::Multiply(volume, *a_vfrac, 0, 0, 1, 0);
+  }
+  return volume;
 }
 
 std::pair<amrex::Real, amrex::Real>

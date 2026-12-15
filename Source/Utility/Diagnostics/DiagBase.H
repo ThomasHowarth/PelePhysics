@@ -64,6 +64,13 @@ public:
     const amrex::MultiFab& a_data,
     int a_firstFilterComp = -1) const;
 
+  // Fluid volume of the cells of level a_lev: the geometric volume (which
+  // accounts for 2D-RZ) times the EB volume fraction, 0 in covered cells.
+  amrex::MultiFab fluidVolume(
+    int a_lev,
+    const amrex::BoxArray& a_grids,
+    const amrex::DistributionMapping& a_dmap) const;
+
   // Per level, the cells to process (coveredMask and applyFilters) and their
   // fluid volume: the geometric volume (which accounts for 2D-RZ) times the
   // EB volume fraction.
@@ -92,6 +99,14 @@ protected:
     const amrex::Vector<std::string>& a_varList);
 
   void checkLevel(int a_lev) const;
+
+  // fluidVolume with the volume fraction given (nullptr: computed if there
+  // is an EB)
+  amrex::MultiFab fluidVolume(
+    int a_lev,
+    const amrex::BoxArray& a_grids,
+    const amrex::DistributionMapping& a_dmap,
+    const amrex::MultiFab* a_vfrac) const;
 
   std::string m_diagfile;
   int m_verbose{0};

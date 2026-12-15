@@ -492,6 +492,12 @@ Currently, the list of diagnostic contains:
 * ``DiagPDF`` : extract the PDF of a given variable and write it to an ASCII file.
 * ``DiagConditional`` : extract statistics (average and standard deviation, integral or sum) of a
   set of variables conditioned on the value of given variable and write it to an ASCII file.
+* ``DiagAverage`` : running time averages (and rms) of a set of variables. The AMR hierarchy is
+  averaged down onto the base level, weighted by the fluid volume, at each sample, and each sample
+  is weighted by the time since the previous one. The averages are written as a base-level plotfile,
+  or reduced in space: averaged along one direction (a 2D plotfile), about an axis (a 2D
+  (r, axial) plotfile with RZ coordinates) or along two directions (a 1D profile in an ASCII ``.dat``
+  file). The base-level plotfile can be given back as ``restart_file`` to carry on the averages.
 * ``DiagSummary`` : append one row per call to a CSV file (``<file>.csv``) with the volume integrals, the
   min/max and the error norms (L1 and L2, volume weighted and divided by the total fluid volume, and Linf)
   of given variables. Used by the regression and verification tests: conservation from the integrals of
@@ -558,6 +564,21 @@ The following provide examples for each diagnostic in PeleLMeX (in PeleC, all di
     peleLM.pdfTest.volume_weighted = 1                              # [OPT, DEF=1] Computation of the PDF is volume weighted ?
     peleLM.pdfTest.range = 0.0 2.0                                  # [OPT, DEF=min/max over the kept cells] Specify the range of the PDF
     peleLM.pdfTest.field_name = x_velocity                          # Variable of interest
+
+    peleLM.avgU.type = DiagAverage                                  # Diagnostic type
+    peleLM.avgU.file = avgU                                         # Output file prefix
+    peleLM.avgU.int  = 100                                          # Frequency (as step #) for writing the averages
+    peleLM.avgU.sample_int = 2                                      # [OPT, DEF=1] Frequency (as step #) for sampling
+    peleLM.avgU.begin_time = 0.01                                   # [OPT, DEF=start] Time of the first sample
+    peleLM.avgU.field_names = x_velocity temp Y(*)                  # Time-averaged variables ("(*)" for each species): mean_<var>
+    peleLM.avgU.rms_field_names = x_velocity                        # [OPT] Also their rms, sqrt(<v^2> - <v>^2): rms_<var>
+    peleLM.avgU.average_directions = 2                              # [OPT] Also average along these directions: one gives a 2D plotfile, two a .dat profile
+    peleLM.avgU.azimuthal_axis = 2                                  # [OPT, 3D, instead of average_directions] Average about this axis: a 2D (r, axial) plotfile
+    peleLM.avgU.center = 0.0 0.0 0.0                                # Point of the axis (with azimuthal_axis)
+    peleLM.avgU.rmax = 0.01                                         # [OPT, DEF=farthest domain corner] Outer radius (with azimuthal_axis)
+    peleLM.avgU.nr = 64                                             # [OPT, DEF=rmax/dx] Number of radial bins (with azimuthal_axis)
+    peleLM.avgU.checkpoint_int = 1000                               # [OPT] When reducing, also write the base-level averages (for a restart) at this step frequency
+    peleLM.avgU.restart_file = avgU_chk001000                       # [OPT] Carry on the averages of this base-level plotfile
 
     peleLM.summary.type = DiagSummary                               # Diagnostic type
     peleLM.summary.file = summary                                   # Output file prefix (summary.csv)

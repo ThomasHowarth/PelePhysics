@@ -37,12 +37,12 @@ public:
   const amrex::Geometry& getGeom(int a_lev) { return m_geoms[a_lev]; }
   int getRefRatio(int a_lev) { return m_refRatio[a_lev]; }
 
-protected:
   // Read components [a_comp, a_comp + a_ncomp) of PltFile level a_lev into
   // a_mf, which is defined here
   void readPlotFileComponents(
     int a_lev, int a_comp, int a_ncomp, amrex::MultiFab& a_mf);
 
+protected:
   // Plot metadata
   std::string m_pltFile;             // pltfile name
   int m_nvars{0};                    // number of variables
