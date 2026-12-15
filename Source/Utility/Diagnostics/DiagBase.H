@@ -66,10 +66,28 @@ public:
 
   // Fluid volume of the cells of level a_lev: the geometric volume (which
   // accounts for 2D-RZ) times the EB volume fraction, 0 in covered cells.
+  // a_vfrac, if given, holds the volume fraction (else computed if there is
+  // an EB).
   amrex::MultiFab fluidVolume(
     int a_lev,
     const amrex::BoxArray& a_grids,
-    const amrex::DistributionMapping& a_dmap) const;
+    const amrex::DistributionMapping& a_dmap,
+    const amrex::MultiFab* a_vfrac = nullptr) const;
+
+  // Average components 0..a_ncomp-1 of a_fine (on level a_fineLev) down onto
+  // a_crse (level a_fineLev - 1) where it covers it, weighted by the fluid
+  // volume a_fineVol of the fine cells: the covered coarse cells' values
+  // are replaced. Ghost cells are left as they are.
+  void averageDown(
+    const amrex::MultiFab& a_fine,
+    const amrex::MultiFab& a_fineVol,
+    amrex::MultiFab& a_crse,
+    int a_fineLev,
+    int a_ncomp) const;
+
+  // a_names with each "(*)" name replaced by one name per species
+  static amrex::Vector<std::string>
+  expandSpecies(const amrex::Vector<std::string>& a_names);
 
   // Per level, the cells to process (coveredMask and applyFilters) and their
   // fluid volume: the geometric volume (which accounts for 2D-RZ) times the
@@ -89,9 +107,10 @@ public:
     int a_comp);
 
 protected:
-  // Output name for the current call: the file prefix with the step number
-  // (int) or the time (per)
-  std::string outputName(int a_nstep, amrex::Real a_time) const;
+  // Output name for the current call: the file prefix (then a_suffix) with
+  // the step number (int) or the time (per)
+  std::string outputName(
+    int a_nstep, amrex::Real a_time, const std::string& a_suffix = "") const;
 
   // Indices in a_varList of the fields a_names, on the device
   static amrex::Gpu::DeviceVector<int> fieldIndices(
@@ -99,14 +118,6 @@ protected:
     const amrex::Vector<std::string>& a_varList);
 
   void checkLevel(int a_lev) const;
-
-  // fluidVolume with the volume fraction given (nullptr: computed if there
-  // is an EB)
-  amrex::MultiFab fluidVolume(
-    int a_lev,
-    const amrex::BoxArray& a_grids,
-    const amrex::DistributionMapping& a_dmap,
-    const amrex::MultiFab* a_vfrac) const;
 
   std::string m_diagfile;
   int m_verbose{0};

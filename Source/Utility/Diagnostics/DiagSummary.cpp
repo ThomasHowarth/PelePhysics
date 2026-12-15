@@ -1,5 +1,4 @@
 #include "DiagSummary.H"
-#include "mechanism.H"
 
 #include <AMReX_Math.H>
 
@@ -28,32 +27,6 @@ DiagSummary::init(const std::string& a_prefix, std::string_view a_diagName)
     amrex::Abort(
       "DiagSummary " + a_prefix + ": give integrals, extrema or norms");
   }
-}
-
-amrex::Vector<std::string>
-DiagSummary::expandSpecies(const amrex::Vector<std::string>& a_names)
-{
-  amrex::Vector<std::string> species;
-  CKSYMS_STR(species);
-  amrex::Vector<std::string> out;
-  for (const auto& name : a_names) {
-    // "(*)", not a bare '*': species names such as CH2* contain one
-    const std::string token = "(*)";
-    if (name.find(token) == std::string::npos) {
-      out.push_back(name);
-      continue;
-    }
-    for (const auto& sp : species) {
-      const std::string with = "(" + sp + ")";
-      std::string expanded = name;
-      for (auto pos = expanded.find(token); pos != std::string::npos;
-           pos = expanded.find(token, pos + with.size())) {
-        expanded.replace(pos, token.size(), with);
-      }
-      out.push_back(expanded);
-    }
-  }
-  return out;
 }
 
 void

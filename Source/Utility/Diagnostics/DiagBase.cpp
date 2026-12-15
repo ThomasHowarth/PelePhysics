@@ -1,5 +1,6 @@
 #include "DiagBase.H"
 #include "AMReX_MultiFabUtil.H"
+#include "mechanism.H"
 #ifdef AMREX_USE_EB
 #include "AMReX_EB2.H"
 #endif
@@ -88,16 +89,44 @@ fillVolumeFraction(const amrex::Geometry& a_geom, amrex::MultiFab& a_vfrac)
 } // namespace
 
 std::string
-DiagBase::outputName(int a_nstep, amrex::Real a_time) const
+DiagBase::outputName(
+  int a_nstep, amrex::Real a_time, const std::string& a_suffix) const
 {
+  const std::string prefix = m_diagfile + a_suffix;
   std::string name;
   if (m_interval > 0) {
-    name = amrex::Concatenate(m_diagfile, a_nstep, 6);
+    name = amrex::Concatenate(prefix, a_nstep, 6);
   }
   if (m_per > 0.0) {
-    name = m_diagfile + std::to_string(a_time);
+    name = prefix + std::to_string(a_time);
   }
   return name;
+}
+
+amrex::Vector<std::string>
+DiagBase::expandSpecies(const amrex::Vector<std::string>& a_names)
+{
+  amrex::Vector<std::string> species;
+  CKSYMS_STR(species);
+  amrex::Vector<std::string> out;
+  for (const auto& name : a_names) {
+    // "(*)", not a bare '*': species names such as CH2* contain one
+    const std::string token = "(*)";
+    if (name.find(token) == std::string::npos) {
+      out.push_back(name);
+      continue;
+    }
+    for (const auto& sp : species) {
+      const std::string with = "(" + sp + ")";
+      std::string expanded = name;
+      for (auto pos = expanded.find(token); pos != std::string::npos;
+           pos = expanded.find(token, pos + with.size())) {
+        expanded.replace(pos, token.size(), with);
+      }
+      out.push_back(expanded);
+    }
+  }
+  return out;
 }
 
 amrex::Gpu::DeviceVector<int>
@@ -230,15 +259,6 @@ amrex::MultiFab
 DiagBase::fluidVolume(
   int a_lev,
   const amrex::BoxArray& a_grids,
-  const amrex::DistributionMapping& a_dmap) const
-{
-  return fluidVolume(a_lev, a_grids, a_dmap, nullptr);
-}
-
-amrex::MultiFab
-DiagBase::fluidVolume(
-  int a_lev,
-  const amrex::BoxArray& a_grids,
   const amrex::DistributionMapping& a_dmap,
   const amrex::MultiFab* a_vfrac) const
 {
@@ -256,6 +276,46 @@ DiagBase::fluidVolume(
     amrex::MultiFab::Multiply(volume, *a_vfrac, 0, 0, 1, 0);
   }
   return volume;
+}
+
+void
+DiagBase::averageDown(
+  const amrex::MultiFab& a_fine,
+  const amrex::MultiFab& a_fineVol,
+  amrex::MultiFab& a_crse,
+  int a_fineLev,
+  int a_ncomp) const
+{
+  checkLevel(a_fineLev);
+  const amrex::IntVect ratio = m_refRatio[a_fineLev - 1];
+  // The coarse cells under the fine level, on the fine level's ranks
+  amrex::MultiFab crse(
+    amrex::coarsen(a_fine.boxArray(), ratio), a_fine.DistributionMap(), a_ncomp,
+    0);
+  auto const& carrs = crse.arrays();
+  auto const& farrs = a_fine.const_arrays();
+  auto const& varrs = a_fineVol.const_arrays();
+  amrex::ParallelFor(
+    crse, amrex::IntVect(0), a_ncomp,
+    [=] AMREX_GPU_DEVICE(int box_no, int i, int j, int k, int n) noexcept {
+      const amrex::IntVect lo = amrex::IntVect(AMREX_D_DECL(i, j, k)) * ratio;
+      const amrex::Box children(lo, lo + ratio - 1);
+      amrex::Real sum = 0.0;
+      amrex::Real wsum = 0.0;
+      amrex::Real plain = 0.0;
+      amrex::Loop(children, [&](int ii, int jj, int kk) noexcept {
+        const amrex::Real w = varrs[box_no](ii, jj, kk);
+        const amrex::Real v = farrs[box_no](ii, jj, kk, n);
+        sum += w * v;
+        wsum += w;
+        plain += v;
+      });
+      const auto count = static_cast<amrex::Real>(children.numPts());
+      // Covered by the EB everywhere: the plain average, as meaningless
+      // as the coarse cell's own value
+      carrs[box_no](i, j, k, n) = wsum > 0.0 ? sum / wsum : plain / count;
+    });
+  a_crse.ParallelCopy(crse, 0, 0, a_ncomp);
 }
 
 std::pair<amrex::Real, amrex::Real>

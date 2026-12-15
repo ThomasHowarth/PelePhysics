@@ -4,6 +4,8 @@
 #include "DiagBase.H"
 #include <AMReX_VisMF.H>
 
+#include <functional>
+
 class DiagFramePlane : public DiagBase::Register<DiagFramePlane>
 {
 
@@ -39,6 +41,21 @@ public:
     const amrex::Vector<int>& a_steps,
     const amrex::Vector<amrex::IntVect>& a_rref,
     int nOutFiles);
+
+  // A 2D plotfile of the (z-normal, one cell thick) a_slice: the header,
+  // then a_extraFiles(a_pltfile) on the rank writing it, if given, to add
+  // files, then the data
+  static void Write2DPlotfile(
+    const std::string& a_pltfile,
+    int a_nlevels,
+    const amrex::Vector<const amrex::MultiFab*>& a_slice,
+    const amrex::Vector<std::string>& a_varnames,
+    const amrex::Vector<amrex::Geometry>& a_geoms,
+    const amrex::Real& a_time,
+    const amrex::Vector<int>& a_steps,
+    const amrex::Vector<amrex::IntVect>& a_rref,
+    int nOutFiles,
+    const std::function<void(const std::string&)>& a_extraFiles = {});
 
   // MPI_Comm, or amrex::mpidatatypes::MPI_Comm without MPI
   using Comm = decltype(amrex::ParallelDescriptor::Communicator());

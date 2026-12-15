@@ -55,10 +55,6 @@ public:
     const amrex::Vector<const amrex::MultiFab*>& a_state,
     const amrex::Vector<std::string>& a_stateVar) const;
 
-  // a_names with each "(*)" name replaced by one name per species
-  static amrex::Vector<std::string>
-  expandSpecies(const amrex::Vector<std::string>& a_names);
-
 private:
   void write(int a_nstep, amrex::Real a_time, const Summary& a_summary);
 

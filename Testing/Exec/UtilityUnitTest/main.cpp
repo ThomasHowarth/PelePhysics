@@ -1,5 +1,6 @@
 #include <AMReX.H>
 #include <AMReX_Print.H>
+#include <AMReX_MultiFabUtil.H>
 #include "Utilities.H"
 #include "Table.H"
 #include "BlackBoxFunction.H"
@@ -38,30 +39,42 @@ fillSummaryFields(amrex::MultiFab& a_mf, const amrex::Geometry& a_geom)
   amrex::Gpu::streamSynchronize();
 }
 
-// DiagSummary on two levels: [0,1]^d at 16^d cells, refined by 2 on
-// [1/4,3/4]^d, so that the extrema are on the coarse level and the fine
-// level hides the coarse cells under it.
+// Two levels, two fields: [0,1]^d at 16^d cells, refined by 2 on
+// [1/4,3/4]^d, in boxes of 8^d
+struct TwoLevels
+{
+  amrex::Vector<amrex::Geometry> geoms;
+  amrex::Vector<amrex::BoxArray> grids;
+  amrex::Vector<amrex::DistributionMapping> dmaps;
+  amrex::Vector<amrex::MultiFab> state;
+
+  explicit TwoLevels(int a_nGrow)
+  {
+    const amrex::RealBox rb(
+      {AMREX_D_DECL(0.0, 0.0, 0.0)}, {AMREX_D_DECL(1.0, 1.0, 1.0)});
+    const amrex::Array<int, AMREX_SPACEDIM> notPeriodic{AMREX_D_DECL(0, 0, 0)};
+    const amrex::Box dom0(amrex::IntVect(0), amrex::IntVect(15));
+    const amrex::Box fine(amrex::IntVect(8), amrex::IntVect(23));
+    for (int lev = 0; lev < 2; ++lev) {
+      const amrex::Box dom = lev == 0 ? dom0 : amrex::refine(dom0, 2);
+      geoms.emplace_back(dom, rb, amrex::CoordSys::cartesian, notPeriodic);
+      grids.emplace_back(lev == 0 ? dom0 : fine);
+      grids[lev].maxSize(8);
+      dmaps.emplace_back(grids[lev]);
+      state.emplace_back(grids[lev], dmaps[lev], 2, a_nGrow);
+    }
+  }
+};
+
+// DiagSummary on two levels (TwoLevels), so that the extrema are on the coarse
+// level and the fine level hides the coarse cells under it.
 void
 testDiagSummary()
 {
-  const amrex::RealBox rb(
-    {AMREX_D_DECL(0.0, 0.0, 0.0)}, {AMREX_D_DECL(1.0, 1.0, 1.0)});
-  const amrex::Array<int, AMREX_SPACEDIM> notPeriodic{AMREX_D_DECL(0, 0, 0)};
-  const amrex::Box dom0(amrex::IntVect(0), amrex::IntVect(15));
-  const amrex::Vector<amrex::Geometry> geoms{
-    amrex::Geometry(dom0, rb, amrex::CoordSys::cartesian, notPeriodic),
-    amrex::Geometry(
-      amrex::refine(dom0, 2), rb, amrex::CoordSys::cartesian, notPeriodic)};
-  amrex::Vector<amrex::BoxArray> grids{
-    amrex::BoxArray(dom0),
-    amrex::BoxArray(amrex::Box(amrex::IntVect(8), amrex::IntVect(23)))};
-  amrex::Vector<amrex::DistributionMapping> dmaps;
-  amrex::Vector<amrex::MultiFab> state(2);
+  TwoLevels h(0);
+  const auto& [geoms, grids, dmaps, state] = h;
   for (int lev = 0; lev < 2; ++lev) {
-    grids[lev].maxSize(8);
-    dmaps.emplace_back(grids[lev]);
-    state[lev].define(grids[lev], dmaps[lev], 2, 0);
-    fillSummaryFields(state[lev], geoms[lev]);
+    fillSummaryFields(h.state[lev], geoms[lev]);
   }
   const auto statePtrs = amrex::GetVecOfConstPtrs(state);
   const amrex::Vector<std::string> vars{"f", "g"};
@@ -147,11 +160,11 @@ testDiagSummary()
 
   // A NaN in one coarse cell (amrex::min and max would drop it): NaN
   // integral, extrema and norms
-  for (amrex::MFIter mfi(state[0]); mfi.isValid(); ++mfi) {
+  for (amrex::MFIter mfi(h.state[0]); mfi.isValid(); ++mfi) {
     if (mfi.validbox().contains(amrex::IntVect(0))) {
       amrex::Real nanValue = std::numeric_limits<amrex::Real>::quiet_NaN();
       amrex::Gpu::htod_memcpy(
-        state[0].array(mfi).ptr(amrex::IntVect(0), 0), &nanValue,
+        h.state[0].array(mfi).ptr(amrex::IntVect(0), 0), &nanValue,
         sizeof(amrex::Real));
     }
   }
@@ -204,13 +217,8 @@ fillAverageFields(
 amrex::Real
 cellValue(const amrex::MultiFab& a_mf, const amrex::IntVect& a_iv, int a_comp)
 {
-  amrex::Real v = 0.0;
-  for (amrex::MFIter mfi(a_mf); mfi.isValid(); ++mfi) {
-    if (mfi.validbox().contains(a_iv)) {
-      amrex::Gpu::dtoh_memcpy(
-        &v, a_mf.const_array(mfi).ptr(a_iv, a_comp), sizeof(amrex::Real));
-    }
-  }
+  const auto data = amrex::get_cell_data(a_mf, a_iv);
+  amrex::Real v = data.empty() ? 0.0 : data[a_comp];
   amrex::ParallelDescriptor::ReduceRealSum(v);
   return v;
 }
@@ -218,30 +226,14 @@ cellValue(const amrex::MultiFab& a_mf, const amrex::IntVect& a_iv, int a_comp)
 void
 testDiagAverage()
 {
-  const amrex::RealBox rb(
-    {AMREX_D_DECL(0.0, 0.0, 0.0)}, {AMREX_D_DECL(1.0, 1.0, 1.0)});
-  const amrex::Array<int, AMREX_SPACEDIM> notPeriodic{AMREX_D_DECL(0, 0, 0)};
-  const amrex::Box dom0(amrex::IntVect(0), amrex::IntVect(15));
-  const amrex::Vector<amrex::Geometry> geoms{
-    amrex::Geometry(dom0, rb, amrex::CoordSys::cartesian, notPeriodic),
-    amrex::Geometry(
-      amrex::refine(dom0, 2), rb, amrex::CoordSys::cartesian, notPeriodic)};
-  amrex::Vector<amrex::BoxArray> grids{
-    amrex::BoxArray(dom0),
-    amrex::BoxArray(amrex::Box(amrex::IntVect(8), amrex::IntVect(23)))};
-  amrex::Vector<amrex::DistributionMapping> dmaps;
-  amrex::Vector<amrex::MultiFab> state(2);
-  for (int lev = 0; lev < 2; ++lev) {
-    grids[lev].maxSize(8);
-    dmaps.emplace_back(grids[lev]);
-    state[lev].define(grids[lev], dmaps[lev], 2, 1);
-  }
+  TwoLevels h(1);
+  const auto& [geoms, grids, dmaps, state] = h;
   const auto statePtrs = amrex::GetVecOfConstPtrs(state);
   const amrex::Vector<std::string> vars{"f", "g"};
   amrex::Real fineSlope = 0.0;
   auto fill = [&](amrex::Real a_s, amrex::Real a_g) {
     for (int lev = 0; lev < 2; ++lev) {
-      fillAverageFields(state[lev], geoms[lev], lev, a_s, a_g, fineSlope);
+      fillAverageFields(h.state[lev], geoms[lev], lev, a_s, a_g, fineSlope);
     }
   };
 

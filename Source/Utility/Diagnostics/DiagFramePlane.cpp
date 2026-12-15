@@ -381,6 +381,53 @@ DiagFramePlane::Write2DMultiLevelPlotfile(
   const amrex::Vector<amrex::IntVect>& a_rref,
   int nOutFiles)
 {
+  Write2DPlotfile(
+    a_pltfile, a_nlevels, a_slice, a_varnames, a_geoms, a_time, a_steps, a_rref,
+    nOutFiles, [&](const std::string& a_dir) {
+      // Add extra file providing the plane information
+      // because the output is always a z-normal plane at z=0
+      std::string PlaneFileName(a_dir + "/PlaneData");
+      std::ofstream PlaneFile;
+      PlaneFile.open(
+        PlaneFileName.c_str(),
+        std::ofstream::out | std::ofstream::trunc | std::ofstream::binary);
+      if (!PlaneFile.good()) {
+        amrex::FileOpenFailed(PlaneFileName);
+      }
+
+      PlaneFile << "Pele plane definition: \n";
+      PlaneFile << m_normal << "\n";
+      PlaneFile << AMREX_D_TERM(
+                     m_center[0], << " " << m_center[1], << " " << m_center[2])
+                << "\n";
+      if (m_center_is_physical) {
+        // The lines above are the grid (Xi) coordinates the plane was
+        // located with; record what the user asked for and the map used.
+        PlaneFile << "center_is_physical " << m_map_kind << "\n";
+        PlaneFile << AMREX_D_TERM(
+                       m_center_phys[0], << " " << m_center_phys[1],
+                                         << " " << m_center_phys[2])
+                  << "\n";
+      }
+
+      PlaneFile.flush();
+      PlaneFile.close();
+    });
+}
+
+void
+DiagFramePlane::Write2DPlotfile(
+  const std::string& a_pltfile,
+  int a_nlevels,
+  const amrex::Vector<const amrex::MultiFab*>& a_slice,
+  const amrex::Vector<std::string>& a_varnames,
+  const amrex::Vector<amrex::Geometry>& a_geoms,
+  const amrex::Real& a_time,
+  const amrex::Vector<int>& a_steps,
+  const amrex::Vector<amrex::IntVect>& a_rref,
+  int nOutFiles,
+  const std::function<void(const std::string&)>& a_extraFiles)
+{
   const std::string levelPrefix = "Level_";
   const std::string mfPrefix = "Cell";
   const std::string versionName = "HyperCLaw-V1.1";
@@ -416,35 +463,9 @@ DiagFramePlane::Write2DMultiLevelPlotfile(
     HeaderFile.flush();
     HeaderFile.close();
 
-    // Add extra file providing the plane information
-    // because the output is always a z-normal plane at z=0
-    std::string PlaneFileName(a_pltfile + "/PlaneData");
-    std::ofstream PlaneFile;
-    PlaneFile.rdbuf()->pubsetbuf(io_buffer.dataPtr(), io_buffer.size());
-    PlaneFile.open(
-      PlaneFileName.c_str(),
-      std::ofstream::out | std::ofstream::trunc | std::ofstream::binary);
-    if (!PlaneFile.good()) {
-      amrex::FileOpenFailed(PlaneFileName);
+    if (a_extraFiles) {
+      a_extraFiles(a_pltfile);
     }
-
-    PlaneFile << "Pele plane definition: \n";
-    PlaneFile << m_normal << "\n";
-    PlaneFile << AMREX_D_TERM(
-                   m_center[0], << " " << m_center[1], << " " << m_center[2])
-              << "\n";
-    if (m_center_is_physical) {
-      // The lines above are the grid (Xi) coordinates the plane was
-      // located with; record what the user asked for and the map used.
-      PlaneFile << "center_is_physical " << m_map_kind << "\n";
-      PlaneFile << AMREX_D_TERM(
-                     m_center_phys[0], << " " << m_center_phys[1],
-                                       << " " << m_center_phys[2])
-                << "\n";
-    }
-
-    PlaneFile.flush();
-    PlaneFile.close();
   }
 
   // Write a 2D version of the MF at each level
