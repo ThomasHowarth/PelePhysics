@@ -117,3 +117,16 @@ $(BUILD)/bench_reactor_gpu: bench_reactor_gpu.cu chem_kernels.H reactor_data.H s
                             $(BUILD)/mechanism_amrex.H $(BUILD)/mechanism_arrays.H $(BUILD)/gpu/AMReX_Config.H
 	$(NVCC) $(NVCCFLAGS) $(GPU_DEFINES) -I. -I$(BUILD)/gpu -I$(BUILD) \
 	  -I$(PELE_PHYSICS_HOME)/Source -I$(AMREX_HOME)/Src/Base $< -o $@ 2> $@.ptxas || (cat $@.ptxas; false)
+
+# CVODE with one cell per solve against several, scalar or on SIMD packs
+# (bench_cvode.cpp).   make MECH=drm19 SUNDIALS=/path/to/install cvode
+SUNDIALS ?= $(PELE_PHYSICS_HOME)/ThirdParty/INSTALL/gnu
+.PHONY: cvode
+cvode: $(BUILD)/bench_cvode
+
+$(BUILD)/bench_cvode: bench_cvode.cpp cvode_kernels.H simd_math.H $(BUILD)/mechanism_simd.H \
+                      $(BUILD)/AMReX_Config.H
+	$(CXX) $(CXXFLAGS) $(AMREX_DEFINES) -I. -I$(BUILD) -I$(PELE_PHYSICS_HOME)/Source \
+	  -I$(AMREX_HOME)/Src/Base -I$(SUNDIALS)/include $< -o $@ -L$(SUNDIALS)/lib \
+	  -Wl,-rpath,$(SUNDIALS)/lib -lsundials_cvode -lsundials_nvecserial \
+	  -lsundials_sunlinsoldense -lsundials_sunmatrixdense -lsundials_core -lmvec
