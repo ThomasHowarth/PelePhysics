@@ -493,9 +493,11 @@ Currently, the list of diagnostic contains:
 * ``DiagConditional`` : extract statistics (average and standard deviation, integral or sum) of a
   set of variables conditioned on the value of given variable and write it to an ASCII file.
 * ``DiagAverage`` : running time averages, rms, covariances and Reynolds stresses (or their Favre,
-  density-weighted, counterparts) of a set of variables. The AMR hierarchy is
-  averaged down onto the base level, weighted by the fluid volume, at each sample, and each sample
-  is weighted by the time since the previous one. The averages are written as a base-level plotfile,
+  density-weighted, counterparts) of a set of variables. At each sample, every moment (each variable,
+  each product of two, times the density for Favre averages) is formed on every level and averaged down
+  onto the base level, weighted by the fluid volume: a covered cell holds the average of its fine cells'
+  moments, so its second moments keep the fluctuations between them. Each sample is weighted by the time
+  since the previous one. The averages are written as a base-level plotfile,
   or reduced in space: averaged along one direction (a 2D plotfile), about an axis (a 2D
   (r, axial) plotfile with RZ coordinates) or along two directions (a 1D profile in an ASCII ``.dat``
   file). The base-level plotfile can be given back as ``restart_file`` to carry on the averages.

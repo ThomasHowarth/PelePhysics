@@ -311,51 +311,59 @@ DiagAverage::sample(
     return; // the same time again (or a step back): nothing to add
   }
 
-  // The fields (and the density, last, with favre) on every level, then
-  // averaged down onto the averaging levels
+  // On every level, the sampled terms of each running sum: w, w f and
+  // w f g per unit time (w = rho with favre, else 1), formed on that level,
+  // then averaged down onto the averaging levels. A covered cell then holds
+  // the fine cells' average of each term, second moments included: they
+  // keep the fluctuations between the fine cells under it, rather than
+  // being the products of its averaged-down fields.
   amrex::Vector<std::string> names = m_fields;
   if (m_favre) {
     names.push_back(m_densityName);
   }
   const int nD = static_cast<int>(names.size());
-  const int nlev = static_cast<int>(a_state.size());
-  amrex::Vector<amrex::MultiFab> data(nlev);
-  for (int lev = 0; lev < nlev; ++lev) {
-    data[lev].define(
-      a_state[lev]->boxArray(), a_state[lev]->DistributionMap(), nD, 0);
-    for (int n = 0; n < nD; ++n) {
-      amrex::MultiFab::Copy(
-        data[lev], *a_state[lev], getFieldIndex(names[n], a_stateVar), n, 1, 0);
-    }
-  }
-  averageDown(data, m_nAvgLevels - 1, nD);
-
   const int nF = static_cast<int>(m_fields.size());
   const int nP = static_cast<int>(m_pairs.size());
+  const int nC = numComps();
   const bool favre = m_favre;
   const int m0 = meanComp();
   const int p0 = pairComp();
   const int* pa = m_pairsD.a.data();
   const int* pb = m_pairsD.b.data();
-  for (int lev = 0; lev < m_nAvgLevels; ++lev) {
-    auto const& sarrs = m_sums[lev].arrays();
-    auto const& darrs = data[lev].const_arrays();
+  const int nlev = static_cast<int>(a_state.size());
+  amrex::Vector<amrex::MultiFab> terms(nlev);
+  for (int lev = 0; lev < nlev; ++lev) {
+    const auto& ba = a_state[lev]->boxArray();
+    const auto& dm = a_state[lev]->DistributionMap();
+    amrex::MultiFab data(ba, dm, nD, 0);
+    for (int n = 0; n < nD; ++n) {
+      amrex::MultiFab::Copy(
+        data, *a_state[lev], getFieldIndex(names[n], a_stateVar), n, 1, 0);
+    }
+    terms[lev].define(ba, dm, nC, 0);
+    auto const& tarrs = terms[lev].arrays();
+    auto const& darrs = data.const_arrays();
     amrex::ParallelFor(
-      m_sums[lev], amrex::IntVect(0),
+      terms[lev],
       [=] AMREX_GPU_DEVICE(int box_no, int i, int j, int k) noexcept {
         auto const& d = darrs[box_no];
-        auto const& sum = sarrs[box_no];
-        const amrex::Real w = favre ? dt * d(i, j, k, nF) : dt;
+        auto const& t = tarrs[box_no];
+        const amrex::Real w = favre ? d(i, j, k, nF) : 1.0;
         if (favre) {
-          sum(i, j, k, 0) += w;
+          t(i, j, k, 0) = w;
         }
         for (int n = 0; n < nF; ++n) {
-          sum(i, j, k, m0 + n) += w * d(i, j, k, n);
+          t(i, j, k, m0 + n) = w * d(i, j, k, n);
         }
         for (int p = 0; p < nP; ++p) {
-          sum(i, j, k, p0 + p) += w * d(i, j, k, pa[p]) * d(i, j, k, pb[p]);
+          t(i, j, k, p0 + p) = w * d(i, j, k, pa[p]) * d(i, j, k, pb[p]);
         }
       });
+  }
+  averageDown(terms, m_nAvgLevels - 1, nC);
+
+  for (int lev = 0; lev < m_nAvgLevels; ++lev) {
+    amrex::MultiFab::Saxpy(m_sums[lev], dt, terms[lev], 0, 0, nC, 0);
   }
   amrex::Gpu::streamSynchronize();
   m_tSum += dt;

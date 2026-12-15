@@ -9,14 +9,16 @@
 // when they are written.
 //
 // Every `sample_int` steps (from `begin_time` on) the fields are sampled:
-// the AMR hierarchy is averaged down (weighted by the fluid volume, so 2D-RZ
-// and EB cells count by their volume) onto the averaging levels, and each
-// field f, and each product f g of the second moments, is added to the
-// running sums weighted by the time since the previous sample (the first
-// sample only starts the clock). The running sums live on the averaging
-// levels: for now only the base level (level 0); see m_nAvgLevels. The
-// products are of the averaged-down values: the second moments are those
-// of the flow as resolved on the averaging levels.
+// each field f, and each product f g of the second moments, is formed on
+// every level (times the density with favre), averaged down (weighted by
+// the fluid volume, so 2D-RZ and EB cells count by their volume) onto the
+// averaging levels, and added to the running sums weighted by the time
+// since the previous sample (the first sample only starts the clock). A
+// covered cell thus holds the fine cells' average of each moment: its
+// second moments include the fluctuations between the fine cells under it,
+// not the product of its averaged-down fields. The running sums live on the
+// averaging levels: for now only the base level (level 0); see
+// m_nAvgLevels.
 //
 // Statistics, with <.> the time average (and the space average when
 // reduced, so that the second moments then hold the spatial fluctuations

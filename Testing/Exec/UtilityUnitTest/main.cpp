@@ -176,15 +176,16 @@ testDiagSummary()
 }
 
 // DiagAverage: the DiagSummary hierarchy, f = s (x + 2) on level 0 and
-// f = 10 s on level 1 (so that the coarse cells under it must take 10 s),
-// g uniform
+// f = s (10 + a_slope x) on level 1 (so that the coarse cells under it must
+// take the fine values), g uniform
 void
 fillAverageFields(
   amrex::MultiFab& a_mf,
   const amrex::Geometry& a_geom,
   int a_lev,
   amrex::Real a_s,
-  amrex::Real a_g)
+  amrex::Real a_g,
+  amrex::Real a_slope)
 {
   const auto plo = a_geom.ProbLoArray();
   const auto dx = a_geom.CellSizeArray();
@@ -192,7 +193,8 @@ fillAverageFields(
   amrex::ParallelFor(
     a_mf, [=] AMREX_GPU_DEVICE(int box_no, int i, int j, int k) noexcept {
       const amrex::Real x = plo[0] + (i + 0.5) * dx[0];
-      arrs[box_no](i, j, k, 0) = a_lev == 0 ? a_s * (x + 2.0) : 10.0 * a_s;
+      arrs[box_no](i, j, k, 0) =
+        a_lev == 0 ? a_s * (x + 2.0) : a_s * (10.0 + a_slope * x);
       arrs[box_no](i, j, k, 1) = a_g;
     });
   amrex::Gpu::streamSynchronize();
@@ -236,9 +238,10 @@ testDiagAverage()
   }
   const auto statePtrs = amrex::GetVecOfConstPtrs(state);
   const amrex::Vector<std::string> vars{"f", "g"};
+  amrex::Real fineSlope = 0.0;
   auto fill = [&](amrex::Real a_s, amrex::Real a_g) {
     for (int lev = 0; lev < 2; ++lev) {
-      fillAverageFields(state[lev], geoms[lev], lev, a_s, a_g);
+      fillAverageFields(state[lev], geoms[lev], lev, a_s, a_g, fineSlope);
     }
   };
 
@@ -324,6 +327,29 @@ testDiagAverage()
     AMREX_ALWAYS_ASSERT(close(
       cellValue(more, amrex::IntVect(0), 3), 9.0 / 16.0 * (2.0 + 0.5 * h0),
       1e-10));
+  }
+
+  // The second moments of a covered cell are the fine cells' average: with
+  // f = s (10 + x) on the fine level, rms_f^2 = avg <f_i^2> - (avg <f_i>)^2
+  // = 2/9 X^2 + 3/4 h1^2 (X = 10 + x of the coarse cell; the children are
+  // h1 / 2 either side of it in x), where the product of the averaged-down
+  // f would give 2/9 X^2 only
+  {
+    amrex::ParmParse pp("avg_fine");
+    pp.add("int", 3);
+    pp.addarr("rms_field_names", amrex::Vector<std::string>{"f"});
+    fineSlope = 1.0;
+    DiagAverage avg;
+    run(avg, "avg_fine");
+    fineSlope = 0.0;
+    const amrex::MultiFab base = avg.baseAverages();
+    const amrex::Real X = 10.0 + 8.5 * h0;
+    const amrex::Real h1 = 0.5 * h0;
+    AMREX_ALWAYS_ASSERT(
+      close(cellValue(base, amrex::IntVect(8), 0), meanScale * X));
+    AMREX_ALWAYS_ASSERT(close(
+      cellValue(base, amrex::IntVect(8), 1),
+      std::sqrt(2.0 / 9.0 * X * X + 0.75 * h1 * h1), 1e-10));
   }
 
   // Favre, with g as the density: mass weights 1 and 8, and the Reynolds
