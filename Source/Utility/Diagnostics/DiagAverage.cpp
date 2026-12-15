@@ -23,18 +23,54 @@ DiagAverage::init(const std::string& a_prefix, std::string_view a_diagName)
     m_filters.empty(), "DiagAverage " + a_prefix + ": filters are not used");
 
   amrex::ParmParse pp(a_prefix);
-  pp.getarr("field_names", m_fields);
-  pp.queryarr("rms_field_names", m_rmsFields);
-  m_fields = DiagSummary::expandSpecies(m_fields);
-  m_rmsFields = DiagSummary::expandSpecies(m_rmsFields);
-  // An rms field is also averaged: its mean is needed
-  for (const auto& f : m_rmsFields) {
-    if (std::find(m_fields.begin(), m_fields.end(), f) == m_fields.end()) {
-      m_fields.push_back(f);
+  amrex::Vector<std::string> fields;
+  amrex::Vector<std::string> rmsFields;
+  amrex::Vector<std::string> stressFields;
+  amrex::Vector<std::string> covariances;
+  pp.queryarr("field_names", fields);
+  pp.queryarr("rms_field_names", rmsFields);
+  pp.queryarr("reynolds_stress_fields", stressFields);
+  pp.queryarr("covariances", covariances);
+  pp.query("favre", m_favre);
+  pp.query("density_name", m_densityName);
+  for (const auto& f : DiagSummary::expandSpecies(fields)) {
+    fieldSlot(f);
+  }
+  // A second moment's fields are averaged too: their means are needed
+  for (const auto& f : DiagSummary::expandSpecies(rmsFields)) {
+    addPair(f, f, true);
+  }
+  for (const auto& f : stressFields) {
+    addPair(f, f, true);
+  }
+  for (int i = 0; i < static_cast<int>(stressFields.size()); ++i) {
+    for (int j = i + 1; j < static_cast<int>(stressFields.size()); ++j) {
+      addPair(stressFields[i], stressFields[j], false);
     }
-    m_rmsIdx.push_back(
-      static_cast<int>(
-        std::find(m_fields.begin(), m_fields.end(), f) - m_fields.begin()));
+  }
+  for (const auto& c : covariances) {
+    const auto colon = c.find(':');
+    AMREX_ALWAYS_ASSERT_WITH_MESSAGE(
+      colon != std::string::npos && colon > 0 && colon + 1 < c.size(),
+      "DiagAverage " + a_prefix + ": covariances are given as f:g, not " + c);
+    addPair(c.substr(0, colon), c.substr(colon + 1), false);
+  }
+  AMREX_ALWAYS_ASSERT_WITH_MESSAGE(
+    !m_fields.empty(), "DiagAverage " + a_prefix + ": no fields to average");
+  amrex::Vector<int> pa;
+  amrex::Vector<int> pb;
+  amrex::Vector<int> prms;
+  for (const auto& pr : m_pairs) {
+    pa.push_back(pr.a);
+    pb.push_back(pr.b);
+    prms.push_back(pr.rms ? 1 : 0);
+  }
+  for (auto [host, dev] :
+       {std::pair{&pa, &m_pairsD.a}, std::pair{&pb, &m_pairsD.b},
+        std::pair{&prms, &m_pairsD.rms}}) {
+    dev->resize(host->size());
+    amrex::Gpu::copy(
+      amrex::Gpu::hostToDevice, host->begin(), host->end(), dev->begin());
   }
 
   pp.query("sample_int", m_sampleInt);
@@ -78,11 +114,42 @@ DiagAverage::init(const std::string& a_prefix, std::string_view a_diagName)
     "DiagAverage " + a_prefix + ": cannot average along every direction");
 }
 
+int
+DiagAverage::fieldSlot(const std::string& a_field)
+{
+  const auto it = std::find(m_fields.begin(), m_fields.end(), a_field);
+  if (it != m_fields.end()) {
+    return static_cast<int>(it - m_fields.begin());
+  }
+  m_fields.push_back(a_field);
+  return static_cast<int>(m_fields.size()) - 1;
+}
+
+void
+DiagAverage::addPair(const std::string& a_f, const std::string& a_g, bool a_rms)
+{
+  int a = fieldSlot(a_f);
+  int b = fieldSlot(a_g);
+  if (a > b) {
+    std::swap(a, b);
+  }
+  // Each pair once: an rms and a covariance of f:f are the same moment
+  for (const auto& pr : m_pairs) {
+    if (pr.a == a && pr.b == b) {
+      return;
+    }
+  }
+  m_pairs.push_back({a, b, a_rms && a == b});
+}
+
 void
 DiagAverage::addVars(amrex::Vector<std::string>& a_varList)
 {
   DiagBase::addVars(a_varList);
   a_varList.insert(a_varList.end(), m_fields.begin(), m_fields.end());
+  if (m_favre) {
+    a_varList.push_back(m_densityName);
+  }
 }
 
 bool
@@ -150,8 +217,7 @@ void
 DiagAverage::defineSums(const amrex::Vector<const amrex::MultiFab*>& a_state)
 {
   AMREX_ALWAYS_ASSERT(static_cast<int>(a_state.size()) >= m_nAvgLevels);
-  const int ncomp =
-    static_cast<int>(m_fields.size()) + static_cast<int>(m_rmsFields.size());
+  const int ncomp = numComps();
   m_sums.resize(m_nAvgLevels);
   for (int lev = 0; lev < m_nAvgLevels; ++lev) {
     const auto& ba = a_state[lev]->boxArray();
@@ -245,38 +311,49 @@ DiagAverage::sample(
     return; // the same time again (or a step back): nothing to add
   }
 
-  // The fields on every level, then averaged down onto the averaging levels
-  const int nF = static_cast<int>(m_fields.size());
+  // The fields (and the density, last, with favre) on every level, then
+  // averaged down onto the averaging levels
+  amrex::Vector<std::string> names = m_fields;
+  if (m_favre) {
+    names.push_back(m_densityName);
+  }
+  const int nD = static_cast<int>(names.size());
   const int nlev = static_cast<int>(a_state.size());
   amrex::Vector<amrex::MultiFab> data(nlev);
   for (int lev = 0; lev < nlev; ++lev) {
     data[lev].define(
-      a_state[lev]->boxArray(), a_state[lev]->DistributionMap(), nF, 0);
-    for (int n = 0; n < nF; ++n) {
+      a_state[lev]->boxArray(), a_state[lev]->DistributionMap(), nD, 0);
+    for (int n = 0; n < nD; ++n) {
       amrex::MultiFab::Copy(
-        data[lev], *a_state[lev], getFieldIndex(m_fields[n], a_stateVar), n, 1,
-        0);
+        data[lev], *a_state[lev], getFieldIndex(names[n], a_stateVar), n, 1, 0);
     }
   }
-  averageDown(data, m_nAvgLevels - 1, nF);
+  averageDown(data, m_nAvgLevels - 1, nD);
 
-  const int nR = static_cast<int>(m_rmsFields.size());
-  amrex::Gpu::DeviceVector<int> rmsIdx(nR);
-  amrex::Gpu::copy(
-    amrex::Gpu::hostToDevice, m_rmsIdx.begin(), m_rmsIdx.end(), rmsIdx.begin());
-  const int* rmsIdx_p = rmsIdx.data();
+  const int nF = static_cast<int>(m_fields.size());
+  const int nP = static_cast<int>(m_pairs.size());
+  const bool favre = m_favre;
+  const int m0 = meanComp();
+  const int p0 = pairComp();
+  const int* pa = m_pairsD.a.data();
+  const int* pb = m_pairsD.b.data();
   for (int lev = 0; lev < m_nAvgLevels; ++lev) {
     auto const& sarrs = m_sums[lev].arrays();
     auto const& darrs = data[lev].const_arrays();
     amrex::ParallelFor(
       m_sums[lev], amrex::IntVect(0),
       [=] AMREX_GPU_DEVICE(int box_no, int i, int j, int k) noexcept {
-        for (int n = 0; n < nF; ++n) {
-          sarrs[box_no](i, j, k, n) += dt * darrs[box_no](i, j, k, n);
+        auto const& d = darrs[box_no];
+        auto const& sum = sarrs[box_no];
+        const amrex::Real w = favre ? dt * d(i, j, k, nF) : dt;
+        if (favre) {
+          sum(i, j, k, 0) += w;
         }
-        for (int r = 0; r < nR; ++r) {
-          const amrex::Real v = darrs[box_no](i, j, k, rmsIdx_p[r]);
-          sarrs[box_no](i, j, k, nF + r) += dt * v * v;
+        for (int n = 0; n < nF; ++n) {
+          sum(i, j, k, m0 + n) += w * d(i, j, k, n);
+        }
+        for (int p = 0; p < nP; ++p) {
+          sum(i, j, k, p0 + p) += w * d(i, j, k, pa[p]) * d(i, j, k, pb[p]);
         }
       });
   }
@@ -289,51 +366,86 @@ DiagAverage::sample(
 amrex::Vector<std::string>
 DiagAverage::baseNames() const
 {
+  // The Favre statistics are named apart, so that a restart cannot mix them
+  // up with Reynolds ones
+  const std::string pre = m_favre ? "favre_" : "";
   amrex::Vector<std::string> names;
-  for (const auto& f : m_fields) {
-    names.push_back("mean_" + f);
+  if (m_favre) {
+    names.push_back("mean_" + m_densityName);
   }
-  for (const auto& f : m_rmsFields) {
-    names.push_back("rms_" + f);
+  for (const auto& f : m_fields) {
+    names.push_back((m_favre ? pre : std::string("mean_")) + f);
+  }
+  for (const auto& pr : m_pairs) {
+    names.push_back(
+      pr.rms ? pre + "rms_" + m_fields[pr.a]
+             : pre + "cov_" + m_fields[pr.a] + "_" + m_fields[pr.b]);
   }
   return names;
 }
 
 namespace {
-// rms from the mean and the mean of the square, 0 where round-off makes the
-// variance negative
-AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE amrex::Real
-rmsOf(amrex::Real a_mean, amrex::Real a_meanSq) noexcept
+// The layout of the running sums (DiagAverage::numComps)
+struct Moments
 {
-  return std::sqrt(amrex::max(a_meanSq - a_mean * a_mean, amrex::Real(0.0)));
-}
+  int nF{0};
+  int nP{0};
+  bool favre{false};
+  const int* pa{nullptr};
+  const int* pb{nullptr};
+  const int* rms{nullptr};
+
+  // The statistics (in the order of baseNames) from the time-averaged sums
+  // a_s(c) (sum c / T), over a volume a_vol: 1 for a cell, whose a_s are
+  // then per unit volume, or a bin's, whose a_s are its volume integrals.
+  // Written by a_out(c, value).
+  template <typename S, typename O>
+  AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void
+  stats(amrex::Real a_vol, const S& a_s, const O& a_out) const noexcept
+  {
+    const int m0 = favre ? 1 : 0;
+    const int p0 = m0 + nF;
+    // The weight: the volume (Reynolds) or the mass (Favre)
+    const amrex::Real w = favre ? a_s(0) : a_vol;
+    if (favre) {
+      a_out(0, a_s(0) / a_vol);
+    }
+    for (int n = 0; n < nF; ++n) {
+      a_out(m0 + n, a_s(m0 + n) / w);
+    }
+    for (int p = 0; p < nP; ++p) {
+      const amrex::Real c =
+        a_s(p0 + p) / w - a_s(m0 + pa[p]) / w * a_s(m0 + pb[p]) / w;
+      // 0 where round-off makes a variance negative
+      a_out(
+        p0 + p, rms[p] != 0 ? std::sqrt(amrex::max(c, amrex::Real(0.0))) : c);
+    }
+  }
+};
 } // namespace
 
 amrex::MultiFab
 DiagAverage::baseAverages() const
 {
   AMREX_ALWAYS_ASSERT(!m_sums.empty() && m_tSum > 0.0);
-  const int nF = static_cast<int>(m_fields.size());
-  const int nR = static_cast<int>(m_rmsFields.size());
   const amrex::MultiFab& sums = m_sums[0];
-  amrex::MultiFab avg(sums.boxArray(), sums.DistributionMap(), nF + nR, 0);
-  amrex::Gpu::DeviceVector<int> rmsIdx(nR);
-  amrex::Gpu::copy(
-    amrex::Gpu::hostToDevice, m_rmsIdx.begin(), m_rmsIdx.end(), rmsIdx.begin());
-  const int* rmsIdx_p = rmsIdx.data();
+  const int ncomp = numComps();
+  amrex::MultiFab avg(sums.boxArray(), sums.DistributionMap(), ncomp, 0);
+  const Moments mom{
+    static_cast<int>(m_fields.size()),
+    static_cast<int>(m_pairs.size()),
+    m_favre,
+    m_pairsD.a.data(),
+    m_pairsD.b.data(),
+    m_pairsD.rms.data()};
   const amrex::Real invT = 1.0 / m_tSum;
   auto const& aarrs = avg.arrays();
   auto const& sarrs = sums.const_arrays();
   amrex::ParallelFor(
     avg, [=] AMREX_GPU_DEVICE(int box_no, int i, int j, int k) noexcept {
-      for (int n = 0; n < nF; ++n) {
-        aarrs[box_no](i, j, k, n) = sarrs[box_no](i, j, k, n) * invT;
-      }
-      for (int r = 0; r < nR; ++r) {
-        aarrs[box_no](i, j, k, nF + r) = rmsOf(
-          sarrs[box_no](i, j, k, rmsIdx_p[r]) * invT,
-          sarrs[box_no](i, j, k, nF + r) * invT);
-      }
+      mom.stats(
+        1.0, [&](int c) { return sarrs[box_no](i, j, k, c) * invT; },
+        [&](int c, amrex::Real v) { aarrs[box_no](i, j, k, c) = v; });
     });
   amrex::Gpu::streamSynchronize();
   return avg;
@@ -490,10 +602,8 @@ DiagAverage::reduce() const
   const int nbins = out.na * out.nb;
 
   // Per bin, the fluid volume then the volume integral of each time-averaged
-  // moment: the means, then the means of the squares
-  const int nF = static_cast<int>(m_fields.size());
-  const int nR = static_cast<int>(m_rmsFields.size());
-  const int nM = nF + nR;
+  // sum
+  const int nM = numComps();
   const amrex::MultiFab& sums = m_sums[0];
   const amrex::MultiFab vol =
     fluidVolume(0, sums.boxArray(), sums.DistributionMap());
@@ -534,18 +644,35 @@ DiagAverage::reduce() const
   out.names = baseNames();
   out.values.assign(static_cast<std::size_t>(nbins) * out.names.size(), 0.0);
   out.volume.assign(nbins, 0.0);
+  amrex::Vector<int> pa;
+  amrex::Vector<int> pb;
+  amrex::Vector<int> prms;
+  for (const auto& pr : m_pairs) {
+    pa.push_back(pr.a);
+    pb.push_back(pr.b);
+    prms.push_back(pr.rms ? 1 : 0);
+  }
+  const Moments mom{
+    static_cast<int>(m_fields.size()),
+    static_cast<int>(m_pairs.size()),
+    m_favre,
+    pa.data(),
+    pb.data(),
+    prms.data()};
   const amrex::Real nan = std::numeric_limits<amrex::Real>::quiet_NaN();
   for (int bin = 0; bin < nbins; ++bin) {
     const amrex::Real* a = &host[static_cast<std::size_t>(bin) * (nM + 1)];
-    const amrex::Real w = a[0];
-    out.volume[bin] = w;
-    for (int n = 0; n < nF; ++n) {
-      out.values[static_cast<std::size_t>(n) * nbins + bin] =
-        w > 0.0 ? a[1 + n] / w : nan;
-    }
-    for (int r = 0; r < nR; ++r) {
-      out.values[static_cast<std::size_t>(nF + r) * nbins + bin] =
-        w > 0.0 ? rmsOf(a[1 + m_rmsIdx[r]] / w, a[1 + nF + r] / w) : nan;
+    out.volume[bin] = a[0];
+    auto put = [&](int c, amrex::Real v) {
+      out.values[static_cast<std::size_t>(c) * nbins + bin] =
+        a[0] > 0.0 ? v : nan;
+    };
+    if (a[0] > 0.0) {
+      mom.stats(a[0], [&](int c) { return a[1 + c]; }, put);
+    } else {
+      for (int c = 0; c < nM; ++c) {
+        put(c, nan);
+      }
     }
   }
   return out;
@@ -727,24 +854,34 @@ DiagAverage::restart(const std::string& a_plotfile)
     pf.readPlotFileComponents(0, static_cast<int>(it - vars.begin()), 1, comp);
     sums.ParallelCopy(comp, 0, n, 1);
   }
+  // The inverse of Moments::stats, per cell
   const int nF = static_cast<int>(m_fields.size());
-  const int nR = static_cast<int>(m_rmsFields.size());
-  amrex::Gpu::DeviceVector<int> rmsIdx(nR);
-  amrex::Gpu::copy(
-    amrex::Gpu::hostToDevice, m_rmsIdx.begin(), m_rmsIdx.end(), rmsIdx.begin());
-  const int* rmsIdx_p = rmsIdx.data();
+  const int nP = static_cast<int>(m_pairs.size());
+  const bool favre = m_favre;
+  const int m0 = meanComp();
+  const int p0 = pairComp();
+  const int* pa = m_pairsD.a.data();
+  const int* pb = m_pairsD.b.data();
+  const int* prms = m_pairsD.rms.data();
   const amrex::Real T = m_tSum;
   auto const& sarrs = sums.arrays();
   amrex::ParallelFor(
     sums, [=] AMREX_GPU_DEVICE(int box_no, int i, int j, int k) noexcept {
-      // rms^2 + mean^2 is the mean of the square
-      for (int r = 0; r < nR; ++r) {
-        const amrex::Real mean = sarrs[box_no](i, j, k, rmsIdx_p[r]);
-        const amrex::Real rms = sarrs[box_no](i, j, k, nF + r);
-        sarrs[box_no](i, j, k, nF + r) = (rms * rms + mean * mean) * T;
+      auto const& s = sarrs[box_no];
+      // Sum of the weights: T <rho> (Favre) or T
+      const amrex::Real w = favre ? s(i, j, k, 0) * T : T;
+      // The second moments first: they need the means
+      for (int p = 0; p < nP; ++p) {
+        const amrex::Real v = s(i, j, k, p0 + p);
+        const amrex::Real c = prms[p] != 0 ? v * v : v;
+        s(i, j, k, p0 + p) =
+          (c + s(i, j, k, m0 + pa[p]) * s(i, j, k, m0 + pb[p])) * w;
       }
       for (int n = 0; n < nF; ++n) {
-        sarrs[box_no](i, j, k, n) *= T;
+        s(i, j, k, m0 + n) *= w;
+      }
+      if (favre) {
+        s(i, j, k, 0) = w;
       }
     });
   amrex::Gpu::streamSynchronize();

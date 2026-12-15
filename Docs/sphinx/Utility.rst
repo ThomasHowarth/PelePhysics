@@ -492,7 +492,8 @@ Currently, the list of diagnostic contains:
 * ``DiagPDF`` : extract the PDF of a given variable and write it to an ASCII file.
 * ``DiagConditional`` : extract statistics (average and standard deviation, integral or sum) of a
   set of variables conditioned on the value of given variable and write it to an ASCII file.
-* ``DiagAverage`` : running time averages (and rms) of a set of variables. The AMR hierarchy is
+* ``DiagAverage`` : running time averages, rms, covariances and Reynolds stresses (or their Favre,
+  density-weighted, counterparts) of a set of variables. The AMR hierarchy is
   averaged down onto the base level, weighted by the fluid volume, at each sample, and each sample
   is weighted by the time since the previous one. The averages are written as a base-level plotfile,
   or reduced in space: averaged along one direction (a 2D plotfile), about an axis (a 2D
@@ -571,7 +572,11 @@ The following provide examples for each diagnostic in PeleLMeX (in PeleC, all di
     peleLM.avgU.sample_int = 2                                      # [OPT, DEF=1] Frequency (as step #) for sampling
     peleLM.avgU.begin_time = 0.01                                   # [OPT, DEF=start] Time of the first sample
     peleLM.avgU.field_names = x_velocity temp Y(*)                  # Time-averaged variables ("(*)" for each species): mean_<var>
-    peleLM.avgU.rms_field_names = x_velocity                        # [OPT] Also their rms, sqrt(<v^2> - <v>^2): rms_<var>
+    peleLM.avgU.rms_field_names = temp                              # [OPT] Also their rms, sqrt(<v v> - <v><v>): rms_<var>
+    peleLM.avgU.covariances = temp:Y(OH)                            # [OPT] Covariances <a b> - <a><b> of pairs a:b: cov_<a>_<b>
+    peleLM.avgU.reynolds_stress_fields = x_velocity y_velocity z_velocity # [OPT] rms of each and covariance of each pair
+    peleLM.avgU.favre = 1                                           # [OPT, DEF=0] Density-weighted averages: favre_<var>, favre_rms_<var>, favre_cov_<a>_<b>, and mean_<density>
+    peleLM.avgU.density_name = density                              # [OPT, DEF=density] The density, for favre
     peleLM.avgU.average_directions = 2                              # [OPT] Also average along these directions: one gives a 2D plotfile, two a .dat profile
     peleLM.avgU.azimuthal_axis = 2                                  # [OPT, 3D, instead of average_directions] Average about this axis: a 2D (r, axial) plotfile
     peleLM.avgU.center = 0.0 0.0 0.0                                # Point of the axis (with azimuthal_axis)

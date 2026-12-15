@@ -249,6 +249,7 @@ testDiagAverage()
     pp.add("int", 3);
     pp.addarr("field_names", amrex::Vector<std::string>{"f"});
     pp.addarr("rms_field_names", amrex::Vector<std::string>{"g"});
+    pp.addarr("covariances", amrex::Vector<std::string>{"f:g"});
     return pp;
   };
   auto run = [&](DiagAverage& a_diag, const std::string& a_name) {
@@ -272,7 +273,9 @@ testDiagAverage()
     AMREX_ALWAYS_ASSERT(avg.numSamples() == 2);
     AMREX_ALWAYS_ASSERT(close(avg.windowLength(), 3.0));
     const auto names = avg.baseNames();
-    AMREX_ALWAYS_ASSERT(names.size() == 3 && names[1] == "mean_g");
+    AMREX_ALWAYS_ASSERT(
+      names.size() == 4 && names[1] == "mean_g" && names[2] == "rms_g" &&
+      names[3] == "cov_f_g");
     const amrex::MultiFab base = avg.baseAverages();
     // Outside the fine level, and under it (averaged down)
     AMREX_ALWAYS_ASSERT(close(
@@ -281,6 +284,10 @@ testDiagAverage()
       close(cellValue(base, amrex::IntVect(8), 0), meanScale * 10.0));
     AMREX_ALWAYS_ASSERT(close(cellValue(base, amrex::IntVect(8), 1), 3.0));
     AMREX_ALWAYS_ASSERT(close(cellValue(base, amrex::IntVect(3), 2), rmsG));
+    // <f g> - <f><g> = (17/3 - 5) (x + 2)
+    AMREX_ALWAYS_ASSERT(close(
+      cellValue(base, amrex::IntVect(0), 3), 2.0 / 3.0 * (2.0 + 0.5 * h0),
+      1e-10));
 
     // Written at step 3 (int = 3), with its window
     if (amrex::ParallelDescriptor::IOProcessor()) {
@@ -313,6 +320,37 @@ testDiagAverage()
     // <g> = 13/4, <g^2> = 49/4
     AMREX_ALWAYS_ASSERT(close(
       cellValue(more, amrex::IntVect(0), 2), std::sqrt(27.0) / 4.0, 1e-10));
+    // <f g> = 25/4 (x + 2), <f><g> = 91/16 (x + 2)
+    AMREX_ALWAYS_ASSERT(close(
+      cellValue(more, amrex::IntVect(0), 3), 9.0 / 16.0 * (2.0 + 0.5 * h0),
+      1e-10));
+  }
+
+  // Favre, with g as the density: mass weights 1 and 8, and the Reynolds
+  // stresses of f and g
+  {
+    amrex::ParmParse pp("avg_favre");
+    pp.add("int", 3);
+    pp.add("favre", 1);
+    pp.add("density_name", std::string("g"));
+    pp.addarr("reynolds_stress_fields", amrex::Vector<std::string>{"f", "g"});
+    DiagAverage avg;
+    run(avg, "avg_favre");
+    const auto names = avg.baseNames();
+    AMREX_ALWAYS_ASSERT(
+      names.size() == 6 && names[0] == "mean_g" && names[1] == "favre_f" &&
+      names[3] == "favre_rms_f" && names[5] == "favre_cov_f_g");
+    const amrex::MultiFab base = avg.baseAverages();
+    const amrex::Real x2 = 2.0 + 0.5 * h0;
+    AMREX_ALWAYS_ASSERT(close(cellValue(base, amrex::IntVect(0), 0), 3.0));
+    AMREX_ALWAYS_ASSERT(
+      close(cellValue(base, amrex::IntVect(0), 1), 17.0 / 9.0 * x2));
+    // {g} = <g g> / <g> = 11 / 3
+    AMREX_ALWAYS_ASSERT(
+      close(cellValue(base, amrex::IntVect(0), 2), 11.0 / 3.0));
+    // {f f} - {f}^2 = (33/9 - 289/81) (x + 2)^2
+    AMREX_ALWAYS_ASSERT(close(
+      cellValue(base, amrex::IntVect(0), 3), std::sqrt(8.0) / 9.0 * x2, 1e-10));
   }
 
   // Averaged along every direction but x: a profile along x. The columns
@@ -375,7 +413,7 @@ testDiagAverage()
         header >> version;
       }
       header >> dim;
-      AMREX_ALWAYS_ASSERT(nvars == 3 && dim == 2);
+      AMREX_ALWAYS_ASSERT(nvars == 4 && dim == 2);
     }
   }
 
