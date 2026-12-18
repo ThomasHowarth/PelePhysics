@@ -4,8 +4,9 @@
 #   drm19            small, a dense block over nearly all of it
 #   NUIGalway        the largest patterns (update_pos: 33661 entries)
 #   dodecane_lu_qss  QSS: dense pattern, the block the whole matrix
-# CUDA for sm_89 (L40S) and sm_90 (H100), HIP for gfx90a (MI250X), SYCL for
-# Intel GPUs (JIT). The custom solvers need YCOrder; HIP compiles the
+# CUDA for sm_89 (L40S; one architecture: the SUNDIALS build takes
+# CUDA_ARCH as one value), HIP for gfx90a (MI250X), SYCL for Intel GPUs
+# (JIT). The custom solvers need YCOrder; HIP compiles the
 # analytical Jacobian only with PELE_COMPILE_AJACOBIAN.
 # Each job reports its wall time and the largest compiler process's memory.
 name: GPU-Compile
@@ -31,7 +32,7 @@ jobs:
         backend:
           - label: CUDA
             deps: dependencies_cuda.sh
-            args: COMP=gnu USE_CUDA=TRUE CUDA_ARCH="89 90"
+            args: COMP=gnu USE_CUDA=TRUE CUDA_ARCH=89
           - label: HIP
             deps: dependencies_hip.sh
             args: COMP=gnu USE_HIP=TRUE AMD_ARCH=gfx90a PELE_COMPILE_AJACOBIAN=TRUE
