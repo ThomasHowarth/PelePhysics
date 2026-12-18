@@ -326,12 +326,8 @@ class Converter:
             cck.ckubms_cvbs(hdr, self.mechanism, self.species_info)
             cck.cksbml(hdr, self.mechanism, self.species_info)
             cck.cksbms(hdr, self.mechanism, self.species_info)
-            cck.temp_given_ey(
-                hdr, self.mechanism, self.species_info.nonqssa_species_list
-            )
-            cck.temp_given_hy(
-                hdr, self.mechanism, self.species_info.nonqssa_species_list
-            )
+            cck.temp_given_ey(hdr)
+            cck.temp_given_hy(hdr)
             cck.ckpx(hdr, self.mechanism, self.species_info)
             cck.ckpy(hdr, self.mechanism, self.species_info)
             cck.ckpc(hdr, self.mechanism, self.species_info)
@@ -830,3 +826,15 @@ class Converter:
         cw.writer(fstream, f"#define NUM_IONS {nb_ions}")
         cw.writer(fstream)
         cw.writer(fstream, "#define NUM_FIT 4")
+        cw.writer(fstream)
+        tmin, tmax = cck.thermo_range(
+            self.mechanism, self.species_info.nonqssa_species_list
+        )
+        cw.writer(
+            fstream,
+            cw.comment(
+                "thermo fits hold in [TMIN, TMAX]; GET_T_GIVEN_EY/HY extrapolate"
+            ),
+        )
+        cw.writer(fstream, f"#define PELE_THERMO_TMIN {tmin}")
+        cw.writer(fstream, f"#define PELE_THERMO_TMAX {tmax}")

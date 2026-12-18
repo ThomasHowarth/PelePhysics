@@ -2339,19 +2339,19 @@ def thermo_range(mechanism, species_list):
     return max(t.min_temp for t in thermos), min(t.max_temp for t in thermos)
 
 
-def write_temp_given(fstream, mechanism, species_list, quantity, v, mean, cap):
+def write_temp_given(fstream, quantity, v, mean, cap):
     """Write GET_T_GIVEN_{v.upper()}Y: the temperature given a mean energy v.
 
     Newton iterations on the mean energy v (CK{mean}BMS) with heat capacity c
     (CK{cap}BS), from the guess t, with a linear extrapolation outside the
-    range [tmin, tmax] where every species' thermo is defined. The mean energy
+    range [tmin, tmax] where every species' thermo is defined (PELE_THERMO_TMIN
+    and PELE_THERMO_TMAX, which mechanism.H defines). The mean energy
     rises with T, so v lies below (above) its value at tmin (tmax) exactly when
     the solution does: the bounds are evaluated only when the guess or an
     iterate leaves the range, and each iteration evaluates v and c in one pass.
     A guess that is not a number takes the bounds branch, which replaces it
     with a linear interpolation, or extrapolates if v is out of range.
     """
-    tmin, tmax = thermo_range(mechanism, species_list)
     c = "cv" if v == "e" else "cp"
     vmean = f"CK{mean}BMS"
     ccap = f"CK{cap}BS"
@@ -2373,16 +2373,8 @@ def write_temp_given(fstream, mechanism, species_list, quantity, v, mean, cap):
     cw.writer(fstream, "const int maxiter = 200;")
     cw.writer(fstream, "const amrex::Real tol = 1.e-6;")
     cw.writer(fstream, "#endif")
-    cw.writer(
-        fstream,
-        f"const amrex::Real tmin = {tmin};"
-        + cw.comment("max lower bound for thermo def"),
-    )
-    cw.writer(
-        fstream,
-        f"const amrex::Real tmax = {tmax};"
-        + cw.comment("min upper bound for thermo def"),
-    )
+    cw.writer(fstream, "const amrex::Real tmin = PELE_THERMO_TMIN;")
+    cw.writer(fstream, "const amrex::Real tmax = PELE_THERMO_TMAX;")
 
     def write_extrapolation(where, bound, v_bound):
         """Write the linear extrapolation from bound, where v is v_bound."""
@@ -2444,16 +2436,14 @@ def write_temp_given(fstream, mechanism, species_list, quantity, v, mean, cap):
     cw.writer(fstream)
 
 
-def temp_given_ey(fstream, mechanism, species_list):
+def temp_given_ey(fstream):
     """Write temperature given internal energy."""
-    write_temp_given(
-        fstream, mechanism, species_list, "internal energy", "e", "U", "CV"
-    )
+    write_temp_given(fstream, "internal energy", "e", "U", "CV")
 
 
-def temp_given_hy(fstream, mechanism, species_list):
+def temp_given_hy(fstream):
     """Write temperature given enthalpy."""
-    write_temp_given(fstream, mechanism, species_list, "enthalpy", "h", "H", "CP")
+    write_temp_given(fstream, "enthalpy", "h", "H", "CP")
 
 
 # NEED TO DEAL WITH THIS WHEN QSS
