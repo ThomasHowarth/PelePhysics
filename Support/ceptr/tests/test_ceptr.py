@@ -143,7 +143,7 @@ def test_jacobian_pattern_layout():
     base = {(0, 0), (1, 1), (2, 2), (2, 0), (2, 1), (0, 2), (1, 2)}
     assert pattern.entries["f"] == base
     assert pattern.entries["p"] == base
-    assert pattern.entry(1, 0, "f") == "J[jacobian_entry<Precond, Csr>(@E1_0_f@)]"
+    assert pattern.entry(1, 0, "f") == "J[at(@E1_0_f@)]"
     row_ptr, col_idx, _ = pattern.layout("f")
     assert row_ptr == [0, 3, 5, 8]
     assert col_idx == [0, 1, 2, 1, 2, 0, 1, 2]
@@ -283,8 +283,15 @@ def test_csr_jacobian(tmp_path):
     for function in ("aJacobian_csr", "aJacobian_precond_csr"):
         assert f"void {function}(" in text
         assert f"void {function}_pattern(" in text
-    full = int(re.search(r"NUM_JAC_ENTRIES = (\d+);", text).group(1))
-    precond = int(re.search(r"NUM_PRECOND_JAC_ENTRIES = (\d+);", text).group(1))
+    assert "constexpr int NUM_JAC_ENTRIES = JacobianCSR::nnz;" in text
+    assert "constexpr int NUM_PRECOND_JAC_ENTRIES = JacobianPrecondCSR::nnz;" in text
+
+    def nnz(struct):
+        pattern = rf"struct {struct}\s*{{\s*static constexpr int n = \d+;"
+        pattern += r"\s*static constexpr int nnz = (\d+);"
+        return int(re.search(pattern, text).group(1))
+
+    full, precond = nnz("JacobianCSR"), nnz("JacobianPrecondCSR")
     n = conv.species_info.n_species + 1
     assert precond < full < n * n
     cpp = (tmp_path / "mechanism.cpp").read_text()

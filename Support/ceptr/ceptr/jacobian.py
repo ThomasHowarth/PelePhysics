@@ -63,7 +63,7 @@ class JacobianPattern:
         """Return the C++ lvalue of entry (k, m), written by the variants."""
         for v in variants:
             self.entries[v].add((k, m))
-        return f"J[jacobian_entry<Precond, Csr>(@E{k}_{m}_{variants}@)]"
+        return f"J[at(@E{k}_{m}_{variants}@)]"
 
     def row_entry(self, m, variants="fp"):
         """Return the C++ lvalue of entry (k, m) for the loop variable k.
@@ -73,7 +73,7 @@ class JacobianPattern:
         """
         for v in variants:
             self.entries[v].update((k, m) for k in range(self.n_species))
-        return f"J[jacobian_entry<Precond, Csr>(@R{m}_{variants}@)]"
+        return f"J[at(@R{m}_{variants}@)]"
 
     def layout(self, variant):
         """Return the CSR row pointers, column indices and slots (base 0)."""
@@ -163,6 +163,7 @@ def ajac(
             )
         else:
             pattern = JacobianPattern(n_species, qss=species_info.n_qssa_species > 0)
+            write_csr_structs(fstream, pattern)
     elif pattern is None:
         raise ValueError("ajac needs the pattern of the precond call")
 
@@ -293,40 +294,73 @@ def csr_stub(fstream, function, flag, aborts, nnz=0):
     cw.writer(fstream, "}")
 
 
+CSR_STRUCTS = {"f": "JacobianCSR", "p": "JacobianPrecondCSR"}
+
+
+def write_csr_structs(fstream, pattern):
+    """Write the CSR patterns of aJacobian and aJacobian_precond as structs.
+
+    Their arrays are static constexpr in host-device functions, as in
+    JacobianLU, so that both host and device code read them: the CSR
+    temperature row of aJacobian_impl and the *_csr_pattern functions.
+    """
+    for variant, name in CSR_STRUCTS.items():
+        row_ptr, col_idx, _ = pattern.layout(variant)
+        function = "aJacobian_precond" if variant == "p" else "aJacobian"
+        cw.writer(fstream)
+        cw.writer(
+            fstream,
+            cw.comment(
+                f"the CSR pattern (base 0) of {function}_csr: rows dwdot[k]/dt"
+                " then dTdot, columns d/d[k] then d/dT"
+            ),
+        )
+        cw.writer(fstream, f"struct {name}")
+        cw.writer(fstream, "{")
+        cw.writer(fstream, f"static constexpr int n = {pattern.n_species + 1};")
+        cw.writer(fstream, f"static constexpr int nnz = {pattern.nnz(variant)};")
+        for member, values in (("row_ptr", row_ptr), ("col_idx", col_idx)):
+            cw.writer(
+                fstream,
+                f"AMREX_GPU_HOST_DEVICE static const int* {member}() noexcept",
+            )
+            cw.writer(fstream, "{")
+            cw.writer(
+                fstream,
+                f"static constexpr int a[{len(values)}] = "
+                f"{{{', '.join(map(str, values))}}};",
+            )
+            cw.writer(fstream, "return a;")
+            cw.writer(fstream, "}")
+        cw.writer(fstream, "};")
+
+
 def csr_pattern(fstream, pattern, precond):
     """Write the number of entries and the CSR pattern of a Jacobian."""
     variant = "p" if precond else "f"
     function = "aJacobian_precond" if precond else "aJacobian"
-    row_ptr, col_idx, _ = pattern.layout(variant)
+    struct = CSR_STRUCTS[variant]
     count = "NUM_PRECOND_JAC_ENTRIES" if precond else "NUM_JAC_ENTRIES"
     cw.writer(fstream)
     for line in (
-        f"the compressed sparse row (CSR) pattern of {function}_csr, base 0:",
-        f"the values of row i are entries row_ptr[i] to row_ptr[i+1]-1 of"
+        f"the compressed sparse row (CSR) pattern of {function}_csr ({struct}),",
+        f"base 0: the values of row i are entries row_ptr[i] to row_ptr[i+1]-1 of"
         f" {function}_csr,",
         "and col_idx holds the column of each. Rows dwdot[k]/dt then dTdot,",
         "columns d/d[k] then d/dT; row_ptr has NUM_SPECIES+2 entries.",
     ):
         cw.writer(fstream, cw.comment(line))
-    cw.writer(fstream, f"constexpr int {count} = {pattern.nnz(variant)};")
+    cw.writer(fstream, f"constexpr int {count} = {struct}::nnz;")
     cw.writer(
         fstream,
         f"inline void {function}_csr_pattern(int * row_ptr, int * col_idx)",
     )
     cw.writer(fstream, "{")
-    cw.writer(
-        fstream,
-        f"constexpr int rp[{len(row_ptr)}] = {{{', '.join(map(str, row_ptr))}}};",
-    )
-    cw.writer(
-        fstream,
-        f"constexpr int ci[{len(col_idx)}] = {{{', '.join(map(str, col_idx))}}};",
-    )
-    cw.writer(fstream, f"for (int i = 0; i < {len(row_ptr)}; ++i) {{")
-    cw.writer(fstream, "row_ptr[i] = rp[i];")
+    cw.writer(fstream, f"for (int i = 0; i <= {struct}::n; ++i) {{")
+    cw.writer(fstream, f"row_ptr[i] = {struct}::row_ptr()[i];")
     cw.writer(fstream, "}")
-    cw.writer(fstream, f"for (int i = 0; i < {len(col_idx)}; ++i) {{")
-    cw.writer(fstream, "col_idx[i] = ci[i];")
+    cw.writer(fstream, f"for (int i = 0; i < {struct}::nnz; ++i) {{")
+    cw.writer(fstream, f"col_idx[i] = {struct}::col_idx()[i];")
     cw.writer(fstream, "}")
     cw.writer(fstream, "}")
 
@@ -346,24 +380,6 @@ def write_ajac_template(fstream, mechanism, species_info, reaction_info, syms=No
     pattern = JacobianPattern(n_species)
     # The positions are known once every entry is: write to a buffer
     out, fstream = fstream, io.StringIO()
-
-    cw.writer(fstream)
-    cw.writer(
-        fstream,
-        cw.comment(
-            "the position of a Jacobian entry: in the dense matrix, or in the"
-            " CSR layout of aJacobian or aJacobian_precond"
-        ),
-    )
-    cw.writer(fstream, "template <bool Precond, bool Csr>")
-    cw.writer(
-        fstream,
-        "AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE constexpr int"
-        " jacobian_entry(const int dense, const int full, const int precond)",
-    )
-    cw.writer(fstream, "{")
-    cw.writer(fstream, "return !Csr ? dense : (Precond ? precond : full);")
-    cw.writer(fstream, "}")
 
     cw.writer(fstream)
     cw.writer(
@@ -389,8 +405,18 @@ def write_ajac_template(fstream, mechanism, species_info, reaction_info, syms=No
     )
     cw.writer(
         fstream,
-        "constexpr int n_entries = jacobian_entry<Precond, Csr>(@NNZ@);",
+        cw.comment(
+            "the position of an entry: in the dense matrix, or in the CSR"
+            " layout of aJacobian (full) or aJacobian_precond (precond)"
+        ),
     )
+    cw.writer(
+        fstream,
+        "constexpr auto at = [](const int dense, const int full, const int precond) {",
+    )
+    cw.writer(fstream, "return !Csr ? dense : (Precond ? precond : full);")
+    cw.writer(fstream, "};")
+    cw.writer(fstream, "constexpr int n_entries = at(@NNZ@);")
     cw.writer(fstream, "for (int i=0; i<n_entries; i++) {")
     cw.writer(fstream, "J[i] = 0.0;")
     cw.writer(fstream, "}")
@@ -561,6 +587,7 @@ def write_ajac_template(fstream, mechanism, species_info, reaction_info, syms=No
     cw.writer(fstream, "}")
 
     fstream, body = out, fstream.getvalue()
+    write_csr_structs(fstream, pattern)
     fstream.write(pattern.resolve(body))
     return pattern
 
@@ -568,84 +595,69 @@ def write_ajac_template(fstream, mechanism, species_info, reaction_info, syms=No
 def write_temperature_row(fstream, n_species, pattern):
     """Write dTdot/d[X] and dTdot/dT from the species rows of the Jacobian.
 
-    The dense form loops over the matrix. The CSR forms sum only the entries
-    of each variant's pattern, in the same order, which gives the same values.
+    The dense form loops over the matrix. The CSR forms loop over the pattern
+    (JacobianCSR, JacobianPrecondCSR), in which each species row ends with its
+    d/dT entry and the dTdot row is complete: they sum the same entries in the
+    same order, which gives the same values.
     """
     n = n_species
+    dense_t = n * (n + 1)
 
-    def per_variant(write):
-        """Write the CSR form of each variant, write(variant), in Precond."""
-        cw.writer(fstream, "if constexpr (Precond) {")
-        write("p")
-        cw.writer(fstream, "} else {")
-        write("f")
-        cw.writer(fstream, "}")
-
-    def mixture_sums(dehmixdt):
+    def mixture_sums(dhdt_entry):
         cw.writer(fstream, f"for (int k = 0; k < {n}; ++k) {{")
         cw.writer(fstream, "cmix += c_R[k]*sc[k];")
         cw.writer(fstream, "dcmixdT += dcRdT[k]*sc[k];")
         cw.writer(fstream, "ehmix += eh_RT[k]*wdot[k];")
-        if dehmixdt:
-            cw.writer(fstream, dehmixdt)
+        cw.writer(
+            fstream,
+            f"dehmixdT += invT*(c_R[k]-eh_RT[k])*wdot[k] + eh_RT[k]*J[{dhdt_entry}];",
+        )
         cw.writer(fstream, "}")
 
-    def dehmixdt(variant):
-        for k in range(n):
-            cw.writer(
-                fstream,
-                f"dehmixdT += invT*(c_R[{k}]-eh_RT[{k}])*wdot[{k}] +"
-                f" eh_RT[{k}]*J[{pattern.slot(variant, n, k)}];",
-            )
-
-    # dehmixdT stays in the dense loop: splitting the loop changes how the
-    # compiler evaluates it, and the dense values must not change
     cw.writer(
         fstream,
         "amrex::Real cmix = 0.0, ehmix = 0.0, dcmixdT=0.0, dehmixdT=0.0;",
     )
     cw.writer(fstream, "if constexpr (Csr) {")
-    mixture_sums(None)
-    per_variant(dehmixdt)
-    cw.writer(fstream, "} else {")
-    mixture_sums(
-        f"dehmixdT += invT*(c_R[k]-eh_RT[k])*wdot[k] + eh_RT[k]*J[{n * (n + 1)}+k];"
+    for name in ("row_ptr", "col_idx"):
+        cw.writer(
+            fstream,
+            f"const int* {name} = Precond ? {CSR_STRUCTS['p']}::{name}()"
+            f" : {CSR_STRUCTS['f']}::{name}();",
+        )
+    mixture_sums("row_ptr[k+1]-1")
+    cw.writer(fstream)
+    cw.writer(fstream, "const amrex::Real cmixinv = 1.0/cmix;")
+    cw.writer(fstream, "const amrex::Real tmp1 = ehmix*cmixinv;")
+    cw.writer(fstream, "const amrex::Real tmp3 = cmixinv*T;")
+    cw.writer(fstream, "const amrex::Real tmp2 = tmp1*tmp3;")
+    cw.writer(
+        fstream,
+        cw.comment(
+            "dTdot/d[X]: sum eh_RT[m]*d(wdot[m])/d[X] into the dTdot row, which"
+            " is still 0, row by row"
+        ),
     )
+    cw.writer(fstream, f"amrex::Real* AMREX_RESTRICT Jt = J + row_ptr[{n}];")
+    cw.writer(fstream, f"for (int m = 0; m < {n}; ++m) {{")
+    cw.writer(fstream, "for (int i = row_ptr[m]; i < row_ptr[m+1]-1; ++i) {")
+    cw.writer(fstream, "Jt[col_idx[i]] += eh_RT[m]*J[i];")
     cw.writer(fstream, "}")
-
+    cw.writer(fstream, "}")
+    cw.writer(fstream, f"for (int k = 0; k < {n}; ++k) {{")
+    cw.writer(fstream, "Jt[k] = tmp2*c_R[k] - tmp3*Jt[k];")
+    cw.writer(fstream, "}")
+    cw.writer(fstream, cw.comment("dTdot/dT"))
+    cw.writer(fstream, f"Jt[{n}] = -tmp1 + tmp2*dcmixdT - tmp3*dehmixdT;")
+    cw.writer(fstream, "} else {")
+    mixture_sums(f"{dense_t}+k")
     cw.writer(fstream)
     cw.writer(fstream, "amrex::Real cmixinv = 1.0/cmix;")
     cw.writer(fstream, "amrex::Real tmp1 = ehmix*cmixinv;")
     cw.writer(fstream, "amrex::Real tmp3 = cmixinv*T;")
     cw.writer(fstream, "amrex::Real tmp2 = tmp1*tmp3;")
     cw.writer(fstream, "amrex::Real dehmixdc;")
-
-    def temperature_row(variant):
-        # the species entries of each column k, rows in order
-        columns = [[] for _ in range(n)]
-        row_ptr, col_idx, _ = pattern.layout(variant)
-        for m in range(n):
-            for pos in range(row_ptr[m], row_ptr[m + 1]):
-                if col_idx[pos] < n:
-                    columns[col_idx[pos]].append((m, pos))
-        for k in range(n):
-            cw.writer(fstream, "dehmixdc = 0.0;")
-            for m, pos in columns[k]:
-                cw.writer(fstream, f"dehmixdc += eh_RT[{m}]*J[{pos}];")
-            cw.writer(
-                fstream,
-                f"J[{pattern.slot(variant, k, n)}] = tmp2*c_R[{k}] - tmp3*dehmixdc;",
-            )
-        cw.writer(fstream, cw.comment("dTdot/dT"))
-        cw.writer(
-            fstream,
-            f"J[{pattern.slot(variant, n, n)}] = -tmp1 + tmp2*dcmixdT - tmp3*dehmixdT;",
-        )
-
     cw.writer(fstream, cw.comment("dTdot/d[X]"))
-    cw.writer(fstream, "if constexpr (Csr) {")
-    per_variant(temperature_row)
-    cw.writer(fstream, "} else {")
     cw.writer(fstream, f"for (int k = 0; k < {n}; ++k) {{")
     cw.writer(fstream, "dehmixdc = 0.0;")
     cw.writer(fstream, f"for (int m = 0; m < {n}; ++m) {{")
@@ -656,7 +668,7 @@ def write_temperature_row(fstream, n_species, pattern):
     cw.writer(fstream, cw.comment("dTdot/dT"))
     cw.writer(
         fstream,
-        f"J[{n * (n + 1) + n}] = -tmp1 + tmp2*dcmixdT - tmp3*dehmixdT;",
+        f"J[{dense_t + n}] = -tmp1 + tmp2*dcmixdT - tmp3*dehmixdT;",
     )
     cw.writer(fstream, "}")
 
