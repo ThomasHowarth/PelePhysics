@@ -140,6 +140,27 @@ class SparseLU:
         """Return the number of entries of the factors."""
         return len(self.col_idx)
 
+    def update_positions(self):
+        """Return the position of the entry each sparse update changes.
+
+        The factorization eliminates each row's lower entries through the
+        pattern (all of them before the dense block, those of pivots before
+        it in the block's rows) in order; pivot k's update of row i takes
+        each entry of k's upper part from the entry of the same column in
+        row i. This lists, update by update, the position of that entry, so
+        that rows are eliminated in place.
+        """
+        positions = []
+        for t, i in enumerate(self.order):
+            begin, end = self.row_ptr[i], self.row_ptr[i + 1]
+            where = {self.col_idx[s]: s for s in range(begin, end)}
+            lower_end = self.diag[i] if t < self.dense_start else end - self.dense_n
+            for s in range(begin, lower_end):
+                k = self.col_idx[s]
+                for u in range(self.diag[k] + 1, self.row_ptr[k + 1]):
+                    positions.append(where[self.col_idx[u]])
+        return positions
+
 
 def jacobian_entries(lu, pattern, variant):
     """Return the layout of J and the position in it of each entry of lu.
@@ -190,14 +211,15 @@ def sparse_lu(fstream, pattern, available):
 def write_pattern(fstream, lu, struct, matrix, csr, size, entries, available):
     """Write the struct of the pattern of the factors of I - gamma matrix."""
 
-    def array(name, values):
+    def array(name, values, ctype="int"):
         cw.writer(
             fstream,
-            f"AMREX_GPU_HOST_DEVICE static const int * {name}() noexcept {{",
+            f"AMREX_GPU_HOST_DEVICE static const {ctype} * {name}() noexcept {{",
         )
         cw.writer(
             fstream,
-            f"static constexpr int a[{len(values)}] = {{{', '.join(map(str, values))}}};",
+            f"static constexpr {ctype} a[{max(len(values), 1)}] ="
+            f" {{{', '.join(map(str, values or [0]))}}};",
         )
         cw.writer(fstream, "return a;")
         cw.writer(fstream, "}")
@@ -230,6 +252,18 @@ def write_pattern(fstream, lu, struct, matrix, csr, size, entries, available):
     array("col_idx", lu.col_idx)
     array("diag", lu.diag)
     array("order", lu.order)
+    positions = lu.update_positions()
+    # 16 bits while every position fits, which halves the table
+    ctype = "unsigned short" if lu.nnz() <= 65536 else "int"
+    cw.writer(
+        fstream,
+        cw.comment(
+            "the position of the entry each update through the pattern changes,"
+            " in the order of the factorization, which eliminates rows in place"
+        ),
+    )
+    cw.writer(fstream, f"static constexpr int n_update = {len(positions)};")
+    array("update_pos", positions, ctype)
     layout = "CSR" if csr else "dense"
     cw.writer(
         fstream,

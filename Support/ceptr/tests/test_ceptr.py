@@ -265,6 +265,66 @@ def test_sparse_lu_dense_block():
                 assert all(j in rows[i] for j in rows[k] if rank[j] > rank[k])
 
 
+def sparse_lu_factor(lu, values, positions):
+    """Factor as sparse_lu_factor does (SparseLU.H), with update_pos."""
+    a = list(values)
+    nb, start = lu.dense_n, lu.dense_start
+    nxt = 0
+    for t, i in enumerate(lu.order):
+        begin, end = lu.row_ptr[i], lu.row_ptr[i + 1]
+        for s in range(begin, lu.diag[i] if t < start else end - nb):
+            k = lu.col_idx[s]
+            a[s] *= a[lu.diag[k]]
+            for u in range(lu.diag[k] + 1, lu.row_ptr[k + 1]):
+                a[positions[nxt]] -= a[s] * a[u]
+                nxt += 1
+        if t >= start:
+            ai = end - nb
+            for p in range(t - start):
+                ak = lu.row_ptr[lu.order[start + p] + 1] - nb
+                a[ai + p] *= a[ak + p]
+                for j in range(p + 1, nb):
+                    a[ai + j] -= a[ai + p] * a[ak + j]
+        a[lu.diag[i]] = 1.0 / a[lu.diag[i]]
+    assert nxt == len(positions)
+    return a
+
+
+@pytest.mark.parametrize("dense", [False, True])
+def test_sparse_lu_update_positions(dense):
+    """Factoring in place at update_pos gives the dense LU's factors."""
+    rng = random.Random(11)
+    n = 24
+    entries = {(i, i) for i in range(n)}
+    entries |= {(n - 1, m) for m in range(n)} | {(k, n - 1) for k in range(n)}
+    entries |= {(rng.randrange(n - 1), rng.randrange(n - 1)) for _ in range(70)}
+    lu = cgjs.SparseLU(n, entries, dense=dense)
+    assert (lu.dense_n > 0) == dense
+    matrix = [[0.0] * n for _ in range(n)]
+    for k, m in entries:
+        matrix[m][k] = (n + 1.0) if k == m else rng.uniform(-1.0, 1.0)
+    values = [
+        matrix[m][lu.col_idx[s]]
+        for m in range(n)
+        for s in range(lu.row_ptr[m], lu.row_ptr[m + 1])
+    ]
+    factors = sparse_lu_factor(lu, values, lu.update_positions())
+    # the dense LU, unit lower, without pivoting, in the same order
+    dense_lu = [[matrix[i][j] for j in lu.order] for i in lu.order]
+    for p in range(n):
+        for r in range(p + 1, n):
+            dense_lu[r][p] /= dense_lu[p][p]
+            for c in range(p + 1, n):
+                dense_lu[r][c] -= dense_lu[r][p] * dense_lu[p][c]
+    rank = {v: t for t, v in enumerate(lu.order)}
+    for m in range(n):
+        for s in range(lu.row_ptr[m], lu.row_ptr[m + 1]):
+            expected = dense_lu[rank[m]][rank[lu.col_idx[s]]]
+            if s == lu.diag[m]:
+                expected = 1.0 / expected
+            assert math.isclose(factors[s], expected, rel_tol=1e-12, abs_tol=1e-14)
+
+
 def test_sparse_lu_jacobian_entries():
     """jac_entry maps the factors' entries to the Jacobian's.
 
@@ -317,6 +377,8 @@ def test_sparse_lu_struct():
         assert "jac_entry()" in text
         assert "static constexpr int dense_start = " in text
         assert "static constexpr int dense_n = " in text
+        assert "static constexpr int n_update = " in text
+        assert "static const unsigned short * update_pos() noexcept" in text
         assert text.count("static constexpr bool available = true;") == (
             1 if qss else 2
         )
