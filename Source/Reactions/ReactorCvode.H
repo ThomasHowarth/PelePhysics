@@ -48,7 +48,8 @@
 // We default to CYOrder in the specific case below,
 // while defining PELE_CVODE_FORCE_YCORDER enables more solvers but less GMRES
 // performance.
-#if !defined(AMREX_USE_GPU) || defined(PELE_USE_MAGMA)
+#if (!defined(AMREX_USE_GPU) || defined(PELE_USE_MAGMA)) &&                   \
+  !defined(PELE_CVODE_FORCE_YCORDER)
 #define PELE_CVODE_FORCE_YCORDER
 #endif
 
