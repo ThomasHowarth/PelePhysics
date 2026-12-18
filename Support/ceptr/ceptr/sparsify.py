@@ -74,7 +74,13 @@ def ignition_states(gas, fuel, oxidizer, phi, temperature, pressure, t_end):
     """
     gas.set_equivalence_ratio(phi, fuel, oxidizer)
     gas.TP = temperature, pressure
-    reactor = ct.IdealGasConstPressureReactor(gas, clone=False)
+    # the reactor must work on gas itself, whose Jacobian is sampled: Cantera
+    # 3.2 clones it unless told not to; earlier versions share it, and do not
+    # take clone
+    try:
+        reactor = ct.IdealGasConstPressureReactor(gas, clone=False)
+    except TypeError:
+        reactor = ct.IdealGasConstPressureReactor(gas)
     net = ct.ReactorNet([reactor])
     net.rtol = 1.0e-8
     net.atol = 1.0e-15
