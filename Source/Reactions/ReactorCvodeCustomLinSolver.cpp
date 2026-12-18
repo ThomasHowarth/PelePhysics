@@ -43,15 +43,16 @@ solver_id(SUNLinearSolver /*S*/)
   return SUNLINEARSOLVER_CUSTOM;
 }
 
-// Factor each cell's I - gamma J (cLinSys_SparseLU). A zero pivot is a
+// Form and factor each cell's I - gamma J, with the gamma cLinSys_SparseLU
+// was given: CVODE calls the setup right after it. A zero pivot is a
 // recoverable failure: CVODE retries with a smaller step.
 int
 solver_setup(SUNLinearSolver /*S*/, SUNMatrix A)
 {
   BL_PROFILE("Pele::ReactorCvode::SparseLUFactor()");
   auto* content = matrix_content(A);
-  const bool failed =
-    sparse_lu_factor_cells<SystemLU>(content->ncells, content->lu);
+  const bool failed = sparse_lu_form_factor_cells<SystemLU>(
+    content->ncells, content->gamma, content->jac, content->lu);
   return failed ? SUNLS_PACKAGE_FAIL_REC : SUN_SUCCESS;
 }
 
@@ -90,6 +91,7 @@ SUNMatrix_SparseLU(const int ncells, const int reactor_type, SUNContext sunctx)
   auto* content = new SparseLUMatrixContent;
   content->ncells = ncells;
   content->reactor_type = reactor_type;
+  content->gamma = 0.0;
   content->jac = static_cast<amrex::Real*>(amrex::The_Arena()->alloc(
     static_cast<std::size_t>(ncells) * SystemLU::njac * sizeof(amrex::Real)));
   content->lu = static_cast<amrex::Real*>(amrex::The_Arena()->alloc(
@@ -98,8 +100,9 @@ SUNMatrix_SparseLU(const int ncells, const int reactor_type, SUNContext sunctx)
   return A;
 }
 
-// Form A = I - gamma J, with J evaluated again unless CVODE says it can be
-// reused (jok)
+// Evaluate J again unless CVODE says it can be reused (jok), and keep gamma:
+// the solver's setup, which CVODE calls next, forms I - gamma J as it factors
+// it
 int
 cLinSys_SparseLU(
   amrex::Real /*t*/,
@@ -124,8 +127,7 @@ cLinSys_SparseLU(
   } else {
     *jcur = SUNFALSE;
   }
-  sparse_lu_assemble<SystemLU>(
-    content->ncells, gamma, content->jac, content->lu);
+  content->gamma = gamma;
   return 0;
 }
 

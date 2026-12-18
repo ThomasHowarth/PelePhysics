@@ -475,11 +475,9 @@ Precond_custom(
   } else {
     *jcurPtr = SUNFALSE;
   }
-  sparse_lu_assemble<PrecondLU>(
-    ncells, gamma, udata->precond_jac, udata->precond_lu);
   BL_PROFILE_VAR("Pele::ReactorCvode::SparseLUFactor", SparseLUFactor);
-  const bool failed =
-    sparse_lu_factor_cells<PrecondLU>(ncells, udata->precond_lu);
+  const bool failed = sparse_lu_form_factor_cells<PrecondLU>(
+    ncells, gamma, udata->precond_jac, udata->precond_lu);
   BL_PROFILE_VAR_STOP(SparseLUFactor);
   return failed ? 1 : 0;
 }

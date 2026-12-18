@@ -174,16 +174,42 @@ sparse_lu_jacobian(
   });
 }
 
-// Form I - gamma J of each cell in the pattern of its factors: one entry per
-// thread, so that neighbouring threads touch neighbouring entries
+// Form I - gamma J of one cell in the pattern of its factors
 template <typename LU>
-void
-sparse_lu_assemble(
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void
+sparse_lu_form(
+  const amrex::Real gamma,
+  const amrex::Real* AMREX_RESTRICT J,
+  amrex::Real* AMREX_RESTRICT A) noexcept
+{
+  const int* jac_entry = LU::jac_entry();
+  for (int s = 0; s < LU::nnz; ++s) {
+    const int e = jac_entry[s];
+    A[s] = e < 0 ? 0.0 : -gamma * J[e];
+  }
+  const int* diag = LU::diag();
+  for (int i = 0; i < LU::n; ++i) {
+    A[diag[i]] += 1.0;
+  }
+}
+
+// Form and factor each cell's I - gamma J in place. Returns whether a cell
+// met a zero pivot.
+template <typename LU>
+bool
+sparse_lu_form_factor_cells(
   const int ncells,
   const amrex::Real gamma,
   const amrex::Real* AMREX_RESTRICT jac,
   amrex::Real* AMREX_RESTRICT lu)
 {
+  // A flag rather than a reduction: a reduction evaluates several cells per
+  // thread, which made the factorization ~4x slower on a GPU
+  amrex::Gpu::DeviceScalar<int> failed(0);
+  int* failed_p = failed.dataPtr();
+#ifdef AMREX_USE_GPU
+  // One entry per thread, so that neighbouring threads touch neighbouring
+  // entries, then the factorization, one cell per thread
   const amrex::Long n_entries = static_cast<amrex::Long>(ncells) * LU::nnz;
   amrex::ParallelFor(n_entries, [=] AMREX_GPU_DEVICE(amrex::Long t) noexcept {
     const amrex::Long icell = t / LU::nnz;
@@ -197,18 +223,6 @@ sparse_lu_assemble(
     const int i = static_cast<int>(t - icell * LU::n);
     lu[icell * LU::nnz + LU::diag()[i]] += 1.0;
   });
-}
-
-// Factor each cell's I - gamma J in place. Returns whether a cell met a zero
-// pivot.
-template <typename LU>
-bool
-sparse_lu_factor_cells(const int ncells, amrex::Real* lu)
-{
-  // A flag rather than a reduction: a reduction evaluates several cells per
-  // thread, which made the factorization ~4x slower on a GPU
-  amrex::Gpu::DeviceScalar<int> failed(0);
-  int* failed_p = failed.dataPtr();
   amrex::ParallelFor(ncells, [=] AMREX_GPU_DEVICE(int icell) noexcept {
     if (
       sparse_lu_factor<LU>(lu + static_cast<amrex::Long>(icell) * LU::nnz) !=
@@ -216,6 +230,18 @@ sparse_lu_factor_cells(const int ncells, amrex::Real* lu)
       *failed_p = 1;
     }
   });
+#else
+  // Each cell's matrix is factored as soon as it is formed, while it is in
+  // the cache
+  amrex::ParallelFor(ncells, [=] AMREX_GPU_DEVICE(int icell) noexcept {
+    amrex::Real* A = lu + static_cast<amrex::Long>(icell) * LU::nnz;
+    sparse_lu_form<LU>(
+      gamma, jac + static_cast<amrex::Long>(icell) * LU::njac, A);
+    if (sparse_lu_factor<LU>(A) != 0) {
+      *failed_p = 1;
+    }
+  });
+#endif
   return failed.dataValue() != 0;
 }
 
@@ -236,12 +262,14 @@ sparse_lu_solve_cells(
 
 // custom_direct: the matrix, which holds J and the factors of I - gamma J of
 // each cell; the linear system function CVODE calls in place of a Jacobian
-// function (CVodeSetLinSysFn), which forms I - gamma J; and the linear solver,
-// whose setup factors it and whose solve solves with the factors.
+// function (CVodeSetLinSysFn), which evaluates J and keeps gamma; and the
+// linear solver, whose setup forms and factors I - gamma J and whose solve
+// solves with the factors.
 struct SparseLUMatrixContent
 {
   int ncells;
   int reactor_type;
+  amrex::Real gamma;
   amrex::Real* jac;
   amrex::Real* lu;
 };
