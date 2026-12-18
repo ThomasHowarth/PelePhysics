@@ -107,11 +107,6 @@ main(int argc, char* argv[])
     int use_typ_vals = 0;
     ppode.query("use_typ_vals", use_typ_vals);
 
-    // keep each cell's step size from one call to the next
-    // (ReactorBase::set_step_sizes; Array4 version)
-    bool keep_step_sizes = false;
-    ppode.query("keep_step_sizes", keep_step_sizes);
-
     amrex::Print() << "ODE solver: " << chem_integrator << "\n";
     amrex::Print() << "Type of reactor: "
                    << (ode_iE == 1 ? "e (PeleC)" : "h (PeleLM)")
@@ -271,12 +266,7 @@ main(int argc, char* argv[])
     amrex::Vector<amrex::MultiFab> rY_source_energy_ext(finest_level + 1);
     amrex::Vector<amrex::MultiFab> fctCount(finest_level + 1);
     amrex::Vector<amrex::iMultiFab> dummyMask(finest_level + 1);
-    amrex::Vector<amrex::MultiFab> stepSizes(finest_level + 1);
     for (int lev = 0; lev <= finest_level; ++lev) {
-      if (keep_step_sizes) {
-        stepSizes[lev].define(grids[lev], dmaps[lev], 1, num_grow);
-        stepSizes[lev].setVal(0.0);
-      }
       mf[lev].define(grids[lev], dmaps[lev], NUM_SPECIES + 1, num_grow);
       rY_source_ext[lev].define(grids[lev], dmaps[lev], NUM_SPECIES, num_grow);
       mfE[lev].define(grids[lev], dmaps[lev], 1, num_grow);
@@ -501,9 +491,6 @@ main(int argc, char* argv[])
           /* Solve */
           BL_PROFILE_VAR_START(ReactInLoop);
           for (int ii = 0; ii < ndt; ++ii) {
-            if (keep_step_sizes) {
-              reactor->set_step_sizes(stepSizes[lev].array(mfi));
-            }
             reactor->react(
               box, rhoY, frcExt, T, rhoE, frcEExt, fc, mask, dt_incr, time
 #ifdef AMREX_USE_GPU

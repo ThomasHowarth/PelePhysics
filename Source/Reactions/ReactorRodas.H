@@ -250,7 +250,6 @@ struct RodasCellStats
   int nfe = 0;         // right-hand side evaluations
   int nje = 0;         // Jacobian evaluations (and factorisations)
   bool failed = false; // stopped before the end (too many steps, h too small)
-  amrex::Real h_next = 0.0; // the step it would take next (0: none accepted)
 };
 
 // Lane w of x: x itself when R is a number
@@ -375,7 +374,6 @@ struct RodasCell
   amrex::Real y[NUM_SPECIES + 1];
   amrex::Real rYsrc[NUM_SPECIES];
   amrex::Real rhoesrc;
-  amrex::Real h0 = 0.0; // the first step, where positive (the last call's)
 };
 
 // How fast a cell's state moves, relative to the tolerances: the weighted
@@ -494,9 +492,7 @@ rodas_integrate(
     rodas_set_lane(rhoesrc, w, d.rhoesrc);
     t[w] = 0.0;
     rejected[w] = false;
-    // the last call's step, where there is one; else estimated below
-    fresh[w] = !(d.h0 > 0.0);
-    h[w] = fresh[w] ? 0.0 : amrex::min(d.h0, dt);
+    fresh[w] = true;
     h_acc[w] = 0.0;
     err_acc[w] = 0.0;
     stats[w] = RodasCellStats{};
@@ -697,10 +693,6 @@ rodas_integrate(
           }
           h_acc[w] = hs[w];
           err_acc[w] = amrex::max<amrex::Real>(1e-2, err[w]);
-          // the step to take next: where this one was cut to reach dt,
-          // at least the step it was cut from
-          stats[w].h_next =
-            hs[w] < h[w] ? amrex::max(hs[w] * fac, h[w]) : hs[w] * fac;
           rodas_set_lane(acc, w, 1.0);
           any_acc = true;
         } else {
@@ -849,7 +841,6 @@ public:
     const amrex::Real* rYsrc,
     const amrex::Real* rhoesrc,
     RodasCellStats* stats,
-    amrex::Real* hsteps,
     amrex::Real dt);
 
   // integrate_device for a method, a matrix and the factors' precision
@@ -861,7 +852,6 @@ public:
     const amrex::Real* rYsrc,
     const amrex::Real* rhoesrc,
     RodasCellStats* stats,
-    amrex::Real* hsteps,
     amrex::Real dt);
 #endif
 
