@@ -14,6 +14,8 @@
 #   LAUNCH   what launches each run (default none; gpu.sbatch sets srun)
 #   OUT      the results' directory (default results/<backend>-<date>)
 #   KEEP     1 keeps the plotfiles (default: removed once compared)
+#   ARGS     further inputs for every run, e.g. ode.verbose=2 (CVODE's
+#            statistics, summed over the cells on CPUs)
 #   PELE_BATCHED_EXP  TRUE runs build.sh's build of that name
 #            (bin/<backend>-batched)
 #
@@ -85,6 +87,8 @@ for m in $MECHS; do
         "ode.ndt=$NDT" "plotfile=$plt" ode.verbose=1 amrex.v=1)
       [ -n "$precond" ] && opts+=("cvode.precond_type=$precond")
       [ -n "$layout" ] && opts+=("cvode.lu_layout=$layout")
+      # shellcheck disable=SC2206 # ARGS splits into inputs
+      [ -n "${ARGS:-}" ] && opts+=($ARGS)
       echo "== $tag"
       (cd "$here/.." && $LAUNCH "$exe" inputs.3d_Array4 "${opts[@]}") > "$log" 2>&1
       code=$?
