@@ -1901,6 +1901,35 @@ aJacobian_precond(
 #endif
 }
 
+// aJacobian_precond in the CSR layout of aJacobian_precond_csr_pattern
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void
+aJacobian_precond_csr(
+  amrex::Real* Jv,
+  const amrex::Real* /*sc*/,
+  const amrex::Real /*T*/,
+  const int /*HP*/)
+{
+  for (int i = 0; i < 16; i++) {
+    Jv[i] = 0.0;
+  }
+}
+
+// the CSR pattern (base 0) of aJacobian_precond_csr: rows dwdot[k]/dt then
+// dTdot, columns d/d[k] then d/dT
+constexpr int NUM_PRECOND_JAC_ENTRIES = 16;
+inline void
+aJacobian_precond_csr_pattern(int* row_ptr, int* col_idx)
+{
+  constexpr int rp[7] = {0, 2, 4, 6, 8, 10, 16};
+  constexpr int ci[16] = {0, 5, 1, 5, 2, 5, 3, 5, 4, 5, 0, 1, 2, 3, 4, 5};
+  for (int i = 0; i < 7; ++i) {
+    row_ptr[i] = rp[i];
+  }
+  for (int i = 0; i < 16; ++i) {
+    col_idx[i] = ci[i];
+  }
+}
+
 // compute an approx to the reaction Jacobian (for preconditioning)
 AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void
 DWDOT_SIMPLIFIED(
@@ -1938,6 +1967,35 @@ aJacobian(
 #else
   amrex::Abort();
 #endif
+}
+
+// aJacobian in the CSR layout of aJacobian_csr_pattern
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void
+aJacobian_csr(
+  amrex::Real* Jv,
+  const amrex::Real* /*sc*/,
+  const amrex::Real /*T*/,
+  const int /*consP*/)
+{
+  for (int i = 0; i < 16; i++) {
+    Jv[i] = 0.0;
+  }
+}
+
+// the CSR pattern (base 0) of aJacobian_csr: rows dwdot[k]/dt then dTdot,
+// columns d/d[k] then d/dT
+constexpr int NUM_JAC_ENTRIES = 16;
+inline void
+aJacobian_csr_pattern(int* row_ptr, int* col_idx)
+{
+  constexpr int rp[7] = {0, 2, 4, 6, 8, 10, 16};
+  constexpr int ci[16] = {0, 5, 1, 5, 2, 5, 3, 5, 4, 5, 0, 1, 2, 3, 4, 5};
+  for (int i = 0; i < 7; ++i) {
+    row_ptr[i] = rp[i];
+  }
+  for (int i = 0; i < 16; ++i) {
+    col_idx[i] = ci[i];
+  }
 }
 
 // compute the reaction Jacobian
