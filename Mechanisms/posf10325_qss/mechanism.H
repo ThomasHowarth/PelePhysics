@@ -72,6 +72,12 @@
 
 #define NUM_FIT 4
 
+// The temperatures between which every species' thermodynamic fit holds:
+// outside, GET_T_GIVEN_EY and GET_T_GIVEN_HY extrapolate the mean energies
+// linearly, with the heat capacity at the bound
+#define PELE_THERMO_TMIN 300.0
+#define PELE_THERMO_TMAX 2000.0
+
 //  ALWAYS on CPU stuff -- can have different def depending on if we are CPU or
 //  GPU based. Defined in mechanism.cpp MISC
 void CKSYME_STR(amrex::Vector<std::string>& ename);
@@ -6974,8 +6980,8 @@ GET_T_GIVEN_EY(
   const int maxiter = 200;
   const amrex::Real tol = 1.e-6;
 #endif
-  const amrex::Real tmin = 300.0;  // max lower bound for thermo def
-  const amrex::Real tmax = 2000.0; // min upper bound for thermo def
+  const amrex::Real tmin = PELE_THERMO_TMIN; // max lower bound for thermo def
+  const amrex::Real tmax = PELE_THERMO_TMAX; // min upper bound for thermo def
   amrex::Real e1, eb, cv, dt;
   amrex::Real t1 = t;
   // the bounds are evaluated once the solution may lie outside
@@ -7045,8 +7051,8 @@ GET_T_GIVEN_HY(
   const int maxiter = 200;
   const amrex::Real tol = 1.e-6;
 #endif
-  const amrex::Real tmin = 300.0;  // max lower bound for thermo def
-  const amrex::Real tmax = 2000.0; // min upper bound for thermo def
+  const amrex::Real tmin = PELE_THERMO_TMIN; // max lower bound for thermo def
+  const amrex::Real tmax = PELE_THERMO_TMAX; // min upper bound for thermo def
   amrex::Real h1, hb, cp, dt;
   amrex::Real t1 = t;
   // the bounds are evaluated once the solution may lie outside
