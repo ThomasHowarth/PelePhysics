@@ -199,6 +199,15 @@ target's registers (8 cells with AVX-512, 4 with AVX2, 2 otherwise). With packs:
 The results differ from one cell at a time only by rounding: by the 1 ulp of ``exp`` and ``log``, and by the
 compiler's contractions to fused multiply-adds. The ``Packs`` tests check it.
 
+Built with ``PELE_BATCHED_EXP`` (GNU make: ``PELE_BATCHED_EXP=TRUE``), one cell at a time on the same CPUs,
+``productionRate`` evaluates its exponentials of the temperature alone (the Arrhenius forms of the rate constants and
+Troe's ``Fcent``, a thousand or more in a large mechanism) and the ``exp(-g/RT)`` factors of the equilibrium constants
+together, in the target's packs (``pele::physics::pack::exp_array``), then each reaction reads its own; on packs of
+cells, whose arrays would outgrow the L1 cache, and on GPUs, each reaction evaluates its exponentials where it is.
+It is not the default: on an Apple M3 (NUIGalway), ``productionRate`` alone took 10% less time, but each right-hand
+side of a CVODE solve took 7% more, the scalar exponentials overlapping the work around them. With it, results
+differ by the rounding of ``exp`` (1 ulp).
+
 .. _sec:ceptr:testing:
 
 Testing

@@ -561,7 +561,8 @@ def packed_body(body):
     Its values become R, except where the code asks about amrex::Real itself
     (sizeof); numbers cast or assigned to values, which packs do not convert
     from, are broadcast with pack::splat; and amrex::max becomes pack::max,
-    lane by lane for packs, with the same result for amrex::Real.
+    lane by lane for packs, with the same result for amrex::Real. On CPUs,
+    the exps of T are batched (batched_exps).
     """
     body = body.replace("amrex::Real(", "pele::physics::pack::splat<R>(")
     # a floating-point number, or its exp or log, assigned to a value
@@ -575,7 +576,96 @@ def packed_body(body):
     body = body.replace("sizeof(amrex::Real)", "sizeof(@REAL@)")
     body = body.replace("amrex::Real", "R")
     body = body.replace("sizeof(@REAL@)", "sizeof(amrex::Real)")
-    return body.replace("amrex::max(", "pele::physics::pack::max(")
+    body = body.replace("amrex::max(", "pele::physics::pack::max(")
+    return batched_exps(body)
+
+
+# An argument of exp that depends on T alone, through T, invT and logT
+T_ONLY = re.compile(r"^[\s0-9.eE+\-*/()]*(?:(?:logT|invT|T)\b[\s0-9.eE+\-*/()]*)+$")
+
+
+def batched_exps(body):
+    """Return productionRate's code with its exps of T batched on CPUs.
+
+    With PELE_BATCHED_EXP, one cell at a time on CPUs with packs (GCC or
+    Clang: PELE_EXP_BATCHES, PackMath.H), the exps whose argument depends on
+    T alone (the rate constants' Arrhenius
+    forms, Troe's Fcent), a thousand or more in a large mechanism, are
+    evaluated together, in the target's packs, by pack::exp_array, and so
+    are the exp(-g/RT) factors of Kc; each reaction reads its value
+    (PELE_KEXP). On packs of cells, whose arrays would outgrow the L1 cache,
+    and on GPUs, where they would be in a thread's local memory, each
+    reaction's exp is evaluated where it is, as before; and so without
+    PELE_BATCHED_EXP.
+    """
+    args = []
+    out = []
+    i = 0
+    while True:
+        j = body.find("exp(", i)
+        if j < 0:
+            out.append(body[i:])
+            break
+        if j > 0 and (body[j - 1].isalnum() or body[j - 1] == "_"):
+            out.append(body[i : j + 4])
+            i = j + 4
+            continue
+        depth = 0
+        k = j + 3
+        while True:
+            if body[k] == "(":
+                depth += 1
+            elif body[k] == ")":
+                depth -= 1
+                if depth == 0:
+                    break
+            k += 1
+        arg = " ".join(body[j + 4 : k].split())
+        out.append(body[i:j])
+        if T_ONLY.match(arg):
+            out.append(f"PELE_KEXP({len(args)}, {arg})")
+            args.append(arg)
+        else:
+            out.append(body[j : k + 1])
+        i = k + 1
+    body = "".join(out)
+    if args:
+        anchor = "[[maybe_unused]] const R refCinv = 1 / refC;\n"
+        assert body.count(anchor) == 1
+        fill = [
+            "#ifdef PELE_EXP_BATCHES",
+            cw.comment("the exps of T, evaluated together (one cell at a time)"),
+            f"[[maybe_unused]] R kexp[{len(args)}];",
+            "if constexpr (!pele::physics::pack::is_pack<R>) {",
+            f"R karg[{len(args)}];",
+        ]
+        fill += [f"karg[{k}] = {arg};" for k, arg in enumerate(args)]
+        fill += [
+            f"pele::physics::pack::exp_array(karg, kexp, {len(args)});",
+            "}",
+            "#endif",
+        ]
+        body = body.replace(anchor, anchor + "\n".join(fill) + "\n")
+    # the exp(-g/RT) factors of Kc
+    gibbs = re.compile(
+        r"for \(int i = 0; i < (\d+); \+\+i\) \{\n"
+        r"ge\[i\] = exp\(-g_RT\[i\]\);\n"
+        r"inv_ge\[i\] = 1\.0 / ge\[i\];\n\}\n"
+    )
+    return gibbs.sub(
+        lambda m: (
+            "#ifdef PELE_EXP_BATCHES\n"
+            "if constexpr (!pele::physics::pack::is_pack<R>) {\n"
+            f"R mg[{m[1]}];\n"
+            f"for (int i = 0; i < {m[1]}; ++i) {{\nmg[i] = -g_RT[i];\n}}\n"
+            f"pele::physics::pack::exp_array(mg, ge, {m[1]});\n"
+            f"for (int i = 0; i < {m[1]}; ++i) {{\ninv_ge[i] = 1.0 / ge[i];\n}}\n"
+            "} else\n"
+            "#endif\n"
+            "{\n" + m[0] + "}\n"
+        ),
+        body,
+    )
 
 
 def production_rate_light(fstream, mechanism, species_info, reaction_info):

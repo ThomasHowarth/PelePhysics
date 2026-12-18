@@ -238,6 +238,36 @@ def test_production_packed_body():
     )
 
 
+def test_production_batched_exps():
+    """The exps of T alone are batched on CPUs; the others stay in place.
+
+    The exp of a T expression is read from kexp, filled after refCinv; one
+    of the concentrations (falloff) or of g/RT (Kc) is not; an identifier
+    ending in exp is not an exp; the Gibbs factors' loop has its batched form
+    for one cell at a time.
+    """
+    body = cprod.batched_exps(
+        "[[maybe_unused]] const R refCinv = 1 / refC;\n"
+        "const R k_f = 2.0 * exp((-0.8) * logT - (192.7) * invT);\n"
+        "const R F = exp(-T * 0.0128) + kexp(lnPred);\n"
+        "const R redP = exp(lnPred);\n"
+        "const R qr = exp(-(g_RT[1] - g_RT[3]));\n"
+        "for (int i = 0; i < 4; ++i) {\n"
+        "ge[i] = exp(-g_RT[i]);\n"
+        "inv_ge[i] = 1.0 / ge[i];\n"
+        "}\n"
+    )
+    assert "PELE_KEXP(0, (-0.8) * logT - (192.7) * invT)" in body
+    assert "PELE_KEXP(1, -T * 0.0128) + kexp(lnPred)" in body
+    assert "const R redP = exp(lnPred);" in body
+    assert "const R qr = exp(-(g_RT[1] - g_RT[3]));" in body
+    assert "karg[0] = (-0.8) * logT - (192.7) * invT;" in body
+    assert "pele::physics::pack::exp_array(karg, kexp, 2);" in body
+    assert "pele::physics::pack::exp_array(mg, ge, 4);" in body
+    # the in-place form of the Gibbs factors stays, for packs and GPUs
+    assert "ge[i] = exp(-g_RT[i]);" in body
+
+
 def lu_rows(lu):
     """Return the columns of each row of a SparseLU, as stored."""
     return [lu.col_idx[lu.row_ptr[m] : lu.row_ptr[m + 1]] for m in range(lu.n)]
