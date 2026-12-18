@@ -181,6 +181,24 @@ To generate all mechanisms::
   $ uv run qssa -lq ${PELE_PHYSICS_HOME}/Mechanisms/list_qss_mech
   $ uv run convert -lq ${PELE_PHYSICS_HOME}/Mechanisms/list_qss_mech
 
+Packs of cells
+^^^^^^^^^^^^^^
+
+The thermodynamic functions of the species (``cp_R``, ``gibbs``, ``speciesEnthalpy`` and the others) and, in mechanisms
+without QSS species, ``productionRate`` are templates on their value type, ``amrex::Real`` by default. On CPUs, built
+with GCC or Clang, they also take packs of cells (``Source/PackMath.H``): vectors of W values, one per cell, so that
+each operation acts on W cells, in the CPU's vector registers. ``pele::physics::pack::PackNative`` is the pack of the
+target's registers (8 cells with AVX-512, 4 with AVX2, 2 otherwise). With packs:
+
+* the polynomials of the thermodynamics are evaluated once, with each coefficient chosen lane by lane from the
+  temperature interval of the lane's cell: each cell gets what it would on its own;
+* ``exp`` and ``log`` are computed for the W cells together, within 1 ulp of ``std::exp`` and ``std::log`` (a result
+  that would be subnormal comes out of ``exp`` as 0), ``pow`` and ``sqrt`` cell by cell;
+* the reverse rates take the shared ``exp(-g/RT)`` factors only if every cell's temperature allows them.
+
+The results differ from one cell at a time only by rounding: by the 1 ulp of ``exp`` and ``log``, and by the
+compiler's contractions to fused multiply-adds. The ``Packs`` tests check it.
+
 .. _sec:ceptr:testing:
 
 Testing

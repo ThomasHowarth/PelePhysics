@@ -493,7 +493,7 @@ def write_ajac_template(fstream, mechanism, species_info, reaction_info, syms=No
             " stride apart (a cell's entries interleaved with other cells')"
         ),
     )
-    cw.writer(fstream, "[[maybe_unused]] const auto el = [stride](const int i) {")
+    cw.writer(fstream, "[[maybe_unused]] const auto el = [=](const int i) {")
     cw.writer(fstream, "if constexpr (Layout == 2) {")
     cw.writer(fstream, "return i * stride;")
     cw.writer(fstream, "} else {")

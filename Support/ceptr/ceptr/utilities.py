@@ -436,7 +436,7 @@ def write_gibbs_exp(fstream, mechanism, species_info, g_rt="g_RT", g_rt_qss="g_R
         cw.writer(
             fstream,
             "const bool kc_fast = sizeof(amrex::Real) == sizeof(double) &&"
-            f" T >= {t_low:.1f} && T <= {t_high:.1f};",
+            f" pele::physics::pack::all((T >= {t_low:.1f}) & (T <= {t_high:.1f}));",
         )
     for n, src, sfx in (
         (species_info.n_species, g_rt, ""),

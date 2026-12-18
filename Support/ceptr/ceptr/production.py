@@ -1,5 +1,8 @@
 """Production functions."""
 
+import io
+import re
+
 import symengine as sme
 
 import ceptr.constants as cc
@@ -257,20 +260,31 @@ def production_rate(
 
     cw.writer(fstream)
 
-    # main function
+    # main function: a template on its value type R, amrex::Real or a pack
+    # of cells (PackMath.H), without QSS species. The body is written for
+    # amrex::Real, then made generic (packed_body).
+    packed = n_qss_species == 0
+    out = fstream
+    fstream = io.StringIO()
+    if packed:
+        cw.writer(out, "template <typename R = amrex::Real>")
+    real = "R" if packed else "amrex::Real"
+    temperature = (
+        "const pele::physics::pack::identity_t<R>" if packed else f"const {real}"
+    )
     if n_reactions > 0:
         cw.writer(
             fstream,
             "AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void "
-            " productionRate(amrex::Real * AMREX_RESTRICT wdot,"
-            " const amrex::Real * AMREX_RESTRICT sc, const amrex::Real T)",
+            f" productionRate({real} * AMREX_RESTRICT wdot,"
+            f" const {real} * AMREX_RESTRICT sc, {temperature} T)",
         )
     else:
         cw.writer(
             fstream,
             "AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void "
-            " productionRate(amrex::Real * wdot, const amrex::Real *"
-            " /*sc*/, const amrex::Real /*T*/)",
+            f" productionRate({real} * wdot, const {real} *"
+            f" /*sc*/, {temperature} /*T*/)",
         )
     cw.writer(fstream, "{")
 
@@ -537,6 +551,31 @@ def production_rate(
     cw.writer(fstream, "}")
 
     cw.writer(fstream)
+    body = fstream.getvalue()
+    out.write(packed_body(body) if packed else body)
+
+
+def packed_body(body):
+    """Return the code of a function written for amrex::Real, generic in R.
+
+    Its values become R, except where the code asks about amrex::Real itself
+    (sizeof); numbers cast or assigned to values, which packs do not convert
+    from, are broadcast with pack::splat; and amrex::max becomes pack::max,
+    lane by lane for packs, with the same result for amrex::Real.
+    """
+    body = body.replace("amrex::Real(", "pele::physics::pack::splat<R>(")
+    # a floating-point number, or its exp or log, assigned to a value
+    number = r"[-+]?[0-9]+(?:\.[0-9]*(?:e[-+]?[0-9]+)?|e[-+]?[0-9]+)"
+    body = re.sub(
+        r"(\w(?:\[\w+\])?\s*=\s*)"
+        rf"({number}|(?:exp|log)\({number}\));",
+        r"\1pele::physics::pack::splat<R>(\2);",
+        body,
+    )
+    body = body.replace("sizeof(amrex::Real)", "sizeof(@REAL@)")
+    body = body.replace("amrex::Real", "R")
+    body = body.replace("sizeof(@REAL@)", "sizeof(amrex::Real)")
+    return body.replace("amrex::max(", "pele::physics::pack::max(")
 
 
 def production_rate_light(fstream, mechanism, species_info, reaction_info):

@@ -24,7 +24,9 @@ import ceptr.constants as cc
 import ceptr.converter as converter
 import ceptr.gjs as cgjs
 import ceptr.jacobian as cj
+import ceptr.production as cprod
 import ceptr.reaction_info as cri
+import ceptr.thermo as cth
 import ceptr.utilities as cu
 from ceptr import __version__
 from ceptr.ceptr import parse_lst_file, parse_qss_lst_file
@@ -189,6 +191,51 @@ def test_jacobian_pattern_lu_slots():
     # row 2 holds every column
     for k in range(lu.n):
         assert pattern.lu_slot("f", k, 2) == lu.row_ptr[2] + lu.position[k]
+
+
+def test_thermo_blend():
+    """Coefficients of several T intervals write as selects, lane by lane.
+
+    Arithmetic acts interval by interval; a coefficient equal in every
+    interval writes as the number, and the sign of a sum's term stays
+    outside the select. Zero only if zero in every interval.
+    """
+    a = cth.Blend([1.0, 2.0, 3.0], ["m0", "m1"])
+    assert f"{a:.1f}" == "pk::select(m0, 1.0, pk::select(m1, 2.0, 3.0))"
+    assert f"{-a / 2:+.2f}" == ("+pk::select(m0, -0.50, pk::select(m1, -1.00, -1.50))")
+    assert f"{a - a:.1f}" == "0.0"
+    assert (a - a) == 0.0 and not (a - a != 0.0)
+    assert cth.Blend([0.0, 1.0], ["m0"]) != 0.0
+    # the Horner form of the generators, on blends
+    c = [cth.Blend([0.0, 1.0], ["m"]), cth.Blend([0.0, 0.0], ["m"])]
+    assert cth.horner_t(c) == (
+        "+T * (pk::select(m, 0.000000000000000e+00, 1.000000000000000e+00))"
+    )
+
+
+def test_production_packed_body():
+    """The code of productionRate is made generic in its value type R.
+
+    Values become R, except in sizeof; numbers cast or assigned to values,
+    and the exp or log of a number, are broadcast; integers stay.
+    """
+    body = cprod.packed_body(
+        "const amrex::Real k_f = 9000000.0;\n"
+        "const amrex::Real lnF = log(0.8);\n"
+        "wdot[i] = 0.0;\n"
+        "for (int i = 0; i < 3; ++i) {}\n"
+        "const bool f = sizeof(amrex::Real) == sizeof(double);\n"
+        "x = log(amrex::max(tb, amrex::Real(1e-20)));\n"
+    )
+    sp = "pele::physics::pack::splat<R>"
+    assert body == (
+        f"const R k_f = {sp}(9000000.0);\n"
+        f"const R lnF = {sp}(log(0.8));\n"
+        f"wdot[i] = {sp}(0.0);\n"
+        "for (int i = 0; i < 3; ++i) {}\n"
+        "const bool f = sizeof(amrex::Real) == sizeof(double);\n"
+        f"x = log(pele::physics::pack::max(tb, {sp}(1e-20)));\n"
+    )
 
 
 def lu_rows(lu):
@@ -840,7 +887,10 @@ def test_irreversible_qr_zero(tmp_path):
         for block in blocks:
             assert not re.search(r"qr\[\d+\] \*=", block), block
             assert "* (0.0)" not in block, block
-        assert any("const amrex::Real qr = 0.0;" in b for b in blocks)
+        # productionRate, generic in its value type
+        assert any(
+            "const R qr = pele::physics::pack::splat<R>(0.0);" in b for b in blocks
+        )
 
 
 def test_plog_sum_not_positive():

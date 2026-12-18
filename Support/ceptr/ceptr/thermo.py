@@ -1,12 +1,92 @@
 """Thermodynamics functions."""
 
 import bisect
+import io
 import itertools
+import re
 
 import numpy as np
 from cantera.speciesthermo import Nasa9PolyMultiTempRegion, NasaPoly2
 
 import ceptr.writer as cw
+
+
+class Blend:
+    """A coefficient of the thermodynamic polynomials across T intervals.
+
+    For packs of cells (PackMath.H), whose lanes may sit in different
+    intervals: values holds one value per interval, and masks the mask
+    variable of each interval's upper bound (T < bound). Arithmetic acts
+    interval by interval, so that the polynomial generators, which only
+    combine, compare with 0 and format their coefficients, write the pack
+    form from the same code as the scalar one. It formats as nested selects
+    of its values, lane by lane; it is nonzero if any value is.
+    """
+
+    def __init__(self, values, masks):
+        self.values = list(values)
+        self.masks = masks
+
+    def _map(self, other, op):
+        if isinstance(other, Blend):
+            return Blend(map(op, self.values, other.values), self.masks)
+        return Blend((op(v, other) for v in self.values), self.masks)
+
+    def __add__(self, other):
+        """Add, interval by interval."""
+        return self._map(other, lambda a, b: a + b)
+
+    def __radd__(self, other):
+        """Add, interval by interval."""
+        return self._map(other, lambda a, b: b + a)
+
+    def __sub__(self, other):
+        """Subtract, interval by interval."""
+        return self._map(other, lambda a, b: a - b)
+
+    def __rsub__(self, other):
+        """Subtract, interval by interval."""
+        return self._map(other, lambda a, b: b - a)
+
+    def __mul__(self, other):
+        """Multiply, interval by interval."""
+        return self._map(other, lambda a, b: a * b)
+
+    def __rmul__(self, other):
+        """Multiply, interval by interval."""
+        return self._map(other, lambda a, b: b * a)
+
+    def __truediv__(self, other):
+        """Divide, interval by interval."""
+        return self._map(other, lambda a, b: a / b)
+
+    def __neg__(self):
+        """Negate each value."""
+        return Blend((-v for v in self.values), self.masks)
+
+    def __ne__(self, other):
+        """Whether any value differs from other."""
+        return any(v != other for v in self.values)
+
+    def __eq__(self, other):
+        """Whether every value equals other."""
+        return not self.__ne__(other)
+
+    __hash__ = None
+
+    def __format__(self, spec):
+        """Format as nested selects of the values."""
+        if all(v == self.values[0] for v in self.values):
+            return format(self.values[0], spec)
+        # the sign in spec starts the terms of a sum: keep it outside
+        sign = spec.startswith("+")
+        inner = spec[1:] if sign else spec
+        expr = f"{self.values[-1]:{inner}}"
+        for mask, value in zip(
+            reversed(self.masks), reversed(self.values[:-1]), strict=True
+        ):
+            expr = f"pk::select({mask}, {value:{inner}}, {expr})"
+        return f"+{expr}" if sign else expr
 
 
 def thermo(fstream, mechanism, species_info, syms=None):
@@ -219,14 +299,28 @@ def generate_thermo_routine(
         outputs = [(name, "result")]
     else:
         assert inline and not syms, "Several outputs only for inline sums"
+    # Packs of cells: the per-species routines of the species without QSS
+    # are templates on their value type R (amrex::Real or a pack)
+    packed = not inline and not qss_flag
+    real = "R" if packed else "amrex::Real"
     if not inline:
-        if shift:
+        if packed:
+            cw.writer(
+                fstream,
+                f"template <{'int Shift, ' if shift else ''}typename R = amrex::Real>",
+            )
+        elif shift:
             cw.writer(fstream, "template <int Shift>")
+        temperature = (
+            "const pele::physics::pack::identity_t<R> T"
+            if packed
+            else "const amrex::Real T"
+        )
         cw.writer(
             fstream,
             "AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void"
-            f" {name}{'_minus' if shift else ''}(amrex::Real"
-            " * species, const amrex::Real T)",
+            f" {name}{'_minus' if shift else ''}({real}"
+            f" * species, {temperature})",
         )
 
     if not inline:
@@ -249,18 +343,22 @@ def generate_thermo_routine(
                 variables[k] = v if v else variables[k]
 
     if variables["inv_temp"]:
-        cw.writer(fstream, "const amrex::Real invT = 1.0 / T;")
+        cw.writer(fstream, f"const {real} invT = 1.0 / T;")
     if variables["inv_temp2"]:
-        cw.writer(fstream, "const amrex::Real invT2 = invT*invT;")
+        cw.writer(fstream, f"const {real} invT2 = invT*invT;")
     if variables["inv_temp3"]:
-        cw.writer(fstream, "const amrex::Real invT3 = invT*invT*invT;")
+        cw.writer(fstream, f"const {real} invT3 = invT*invT*invT;")
     if variables["log_temp"]:
-        cw.writer(fstream, "const amrex::Real logT = log(T);")
+        cw.writer(fstream, f"const {real} logT = log(T);")
     cw.writer(fstream)
 
     kwargs = {"shift": True} if shift else {}
     intervals = sorted([x["interval"] for x in models])
     intervals = list(intervals for intervals, _ in itertools.groupby(intervals))
+
+    if packed:
+        # opens the scalar form's else
+        write_packed_thermo(fstream, species_info, name, models, intervals, kwargs)
 
     for interval in intervals:
         cw.writer(fstream)
@@ -362,19 +460,59 @@ def generate_thermo_routine(
                     "}",
                 )
 
+    if packed:
+        cw.writer(fstream, "}")
     if not inline:
         cw.writer(fstream, "}")
 
 
+def write_packed_thermo(fstream, species_info, name, models, intervals, kwargs):
+    """Write the pack form of a thermodynamics routine (see Blend).
+
+    Each species' polynomial is evaluated once, with each coefficient chosen
+    lane by lane from the T interval of the lane: each lane does what the
+    scalar form does in its interval, so the results are the same.
+    """
+    cw.writer(fstream, "if constexpr (pele::physics::pack::is_pack<R>) {")
+    cw.writer(fstream, "namespace pk = pele::physics::pack;")
+    for g, interval in enumerate(intervals):
+        cw.writer(fstream, "{")
+        masks = [f"m{g}_{k}" for k in range(len(interval))]
+        for mask, bound in zip(masks, interval, strict=True):
+            cw.writer(fstream, f"const auto {mask} = T < {bound:g};")
+        for model in [x for x in models if x["interval"] == interval]:
+            species = model["species"]
+            index = species_info.ordered_idx_map[species.name]
+            cw.writer(fstream, cw.comment(f"species {index}: {species.name}"))
+            coefficients = [
+                Blend((c[i] for c in model["coefficients"]), masks)
+                for i in range(len(model["coefficients"][0]))
+            ]
+            if model["type"] == "nasa7":
+                expression_generator = expression_map_nasa7(name)
+            else:
+                expression_generator = expression_map_nasa9(name)
+            expression = io.StringIO()
+            expression_generator(expression, coefficients, **kwargs)
+            expression = expression.getvalue().strip()
+            # an expression without T is a number: broadcast it
+            if not re.search(r"\bT\b|invT|logT", expression):
+                expression = f"R{{}} + ({expression})"
+            cw.writer(fstream, f"species[{index}] = {expression};")
+        cw.writer(fstream, "}")
+    cw.writer(fstream, "} else {")
+
+
 def write_minus(fstream, name, base, shift):
     """Write name as base_minus<shift> (see generate_thermo_routine)."""
+    cw.writer(fstream, "template <typename R = amrex::Real>")
     cw.writer(
         fstream,
-        f"AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void {name}(amrex::Real"
-        " * species, const amrex::Real T)",
+        f"AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void {name}(R"
+        " * species, const pele::physics::pack::identity_t<R> T)",
     )
     cw.writer(fstream, "{")
-    cw.writer(fstream, f"{base}_minus<{shift}>(species, T);")
+    cw.writer(fstream, f"{base}_minus<{shift}, R>(species, T);")
     cw.writer(fstream, "}")
 
 

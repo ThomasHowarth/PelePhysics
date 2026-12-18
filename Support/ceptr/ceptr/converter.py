@@ -773,6 +773,8 @@ class Converter:
         cw.writer(fstream, "#include <string>")
         cw.writer(fstream, "#include <type_traits>")
         cw.writer(fstream)
+        cw.writer(fstream, '#include "PackMath.H"')
+        cw.writer(fstream)
         cw.writer(fstream, "/* Elements")
 
         for elem in self.mechanism.element_names:
