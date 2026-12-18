@@ -332,6 +332,49 @@ PELE_PACK_FUNCTIONS(4)
 PELE_PACK_FUNCTIONS(8)
 #undef PELE_PACK_FUNCTIONS
 
+namespace pele::physics::pack {
+// y[i] = exp(x[i]), i < n. For amrex::Real values, in the target's packs (the
+// rest, fewer than a pack, with std::exp). Out of line: inlined in a large
+// mechanism's productionRate, it was scheduled badly (NUIGalway, Apple M3:
+// 6.3 us a cell, against 5.0 out of line and 5.5 with std::exp in place)
+template <typename R>
+__attribute__((noinline)) void
+exp_array(const R* x, R* y, const int n) noexcept
+{
+  if constexpr (!is_pack<R>) {
+    constexpr int W = native_lanes;
+    int i = 0;
+    for (; i + W <= n; i += W) {
+      Pack<W> v;
+      std::memcpy(&v, x + i, sizeof(v));
+      v = exp_lanes<W>(v);
+      std::memcpy(y + i, &v, sizeof(v));
+    }
+    for (; i < n; ++i) {
+      y[i] = std::exp(x[i]);
+    }
+  } else {
+    for (int i = 0; i < n; ++i) {
+      y[i] = exp(x[i]);
+    }
+  }
+}
+} // namespace pele::physics::pack
+
+#endif
+
+// The exps of T in a mechanism's productionRate, PELE_KEXP(i, x): number i,
+// x. With PELE_BATCHED_EXP, on CPUs with packs and one cell at a time, they
+// are evaluated together (pack::exp_array), and each reaction reads its own;
+// on packs of cells (whose arrays would outgrow the L1 cache) and otherwise,
+// each where it is. Opt-in: on an Apple M3 (NUIGalway), productionRate alone
+// took 10% less time, but each right-hand side of the CVODE solve 7% more,
+// where the scalar exps overlap the work around them.
+#if defined(PELE_HAS_PACKS) && defined(PELE_BATCHED_EXP)
+#define PELE_EXP_BATCHES
+#define PELE_KEXP(i, x) (pele::physics::pack::is_pack<R> ? exp(x) : kexp[i])
+#else
+#define PELE_KEXP(i, x) exp(x)
 #endif
 
 #endif

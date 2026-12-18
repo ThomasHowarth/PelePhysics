@@ -29,6 +29,11 @@ ifeq ($(USE_ACC), TRUE)
 endif
 
 # PelePhysics
+# productionRate's exps of T evaluated together, one cell at a time on CPUs
+# (Source/PackMath.H)
+ifeq ($(PELE_BATCHED_EXP),TRUE)
+  DEFINES += -DPELE_BATCHED_EXP
+endif
 PP_SRC_HOME = $(PELE_PHYSICS_HOME)/Source
 INCLUDE_LOCATIONS += $(PP_SRC_HOME)
 VPATH_LOCATIONS   += $(PP_SRC_HOME)
