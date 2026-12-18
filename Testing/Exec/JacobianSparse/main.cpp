@@ -328,6 +328,8 @@ sci(const double v)
 struct LuResult
 {
   bool ok = true;
+  // the factors and solution in the GPUs' interleaved layout are the same
+  bool interleaved_ok = true;
   double worst_residual = 0.0;
   double worst_error = 0.0;
   double worst_ratio = 0.0;
@@ -394,12 +396,34 @@ check_lu(
       1.0);
     b[i] = br[i];
   }
+  // the same matrix as cell 1 of 3, interleaved (entry s at s * 3 + 1), as
+  // the GPUs lay out the factors (sparse_lu_form_factor_cells)
+  constexpr int nc = 3;
+  const amrex::Long stride = nc;
+  std::vector<amrex::Real> Ai(static_cast<std::size_t>(nc) * LU::nnz, 0.0);
+  for (int s = 0; s < LU::nnz; ++s) {
+    Ai[static_cast<std::size_t>(s) * nc + 1] = A[s];
+  }
   if (sparse_lu_factor<LU>(A.data()) != 0) {
     result.ok = false;
     return;
   }
   std::vector<amrex::Real> x(N);
   sparse_lu_solve<LU>(A.data(), x.data(), br.data());
+  std::vector<amrex::Real> xi(N);
+  if (sparse_lu_factor<LU>(Ai.data() + 1, stride) != 0) {
+    result.interleaved_ok = false;
+  } else {
+    sparse_lu_solve<LU>(Ai.data() + 1, xi.data(), br.data(), stride);
+    for (int s = 0; s < LU::nnz; ++s) {
+      if (Ai[static_cast<std::size_t>(s) * nc + 1] != A[s]) {
+        result.interleaved_ok = false;
+      }
+    }
+    if (xi != x) {
+      result.interleaved_ok = false;
+    }
+  }
   std::vector<amrex::Real> y(br);
   sparse_lu_solve<LU>(A.data(), y.data(), y.data());
   if (x != y) {
@@ -536,6 +560,10 @@ run()
       sci(lu_simplified.worst_residual) + ", against pivoted " +
       sci(lu_simplified.worst_error) + ", " + sci(lu_simplified.worst_ratio) +
       " times a pivoted solve's)");
+  check(
+    lu_full.interleaved_ok && lu_simplified.interleaved_ok,
+    "sparse_lu_factor and sparse_lu_solve give the same, bit for bit, with "
+    "the cells interleaved (the GPUs' layout)");
   amrex::Print() << "LU nonzeros: " << JacobianLU::nnz << ", precond "
                  << JacobianPrecondLU::nnz << "\n";
   amrex::Print() << "nonzeros: aJacobian " << NUM_JAC_ENTRIES

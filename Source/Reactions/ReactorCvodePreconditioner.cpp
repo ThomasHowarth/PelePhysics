@@ -477,7 +477,8 @@ Precond_custom(
   }
   BL_PROFILE_VAR("Pele::ReactorCvode::SparseLUFactor", SparseLUFactor);
   const bool failed = sparse_lu_form_factor_cells<PrecondLU>(
-    ncells, gamma, udata->precond_jac, udata->precond_lu);
+    ncells, gamma, udata->precond_jac, udata->precond_lu,
+    udata->precond_interleaved);
   BL_PROFILE_VAR_STOP(SparseLUFactor);
   return failed ? 1 : 0;
 }
@@ -498,7 +499,8 @@ PSolve_custom(
   BL_PROFILE("Pele::ReactorCvode::PSolve_custom()");
   auto* udata = static_cast<CVODEUserData*>(user_data);
   sparse_lu_solve_cells<PrecondLU>(
-    udata->ncells, udata->precond_lu, vector_data(z), vector_data(r));
+    udata->ncells, udata->precond_lu, vector_data(z), vector_data(r),
+    udata->precond_interleaved);
   return (0);
 }
 } // namespace pele::physics::reactions::cvode

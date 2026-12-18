@@ -1,0 +1,92 @@
+# Fork only (ultimate-solver): do the custom sparse LU solvers compile for
+# every GPU backend? ReactEval with GNUmake, as the GPU benchmarks build it,
+# compile only (the runners have no GPU):
+#   drm19            small, a dense block over nearly all of it
+#   NUIGalway        the largest patterns (update_pos: 33661 entries)
+#   dodecane_lu_qss  QSS: dense pattern, the block the whole matrix
+# CUDA for sm_89 (L40S) and sm_90 (H100), HIP for gfx90a (MI250X), SYCL for
+# Intel GPUs (JIT). The custom solvers need YCOrder; HIP compiles the
+# analytical Jacobian only with PELE_COMPILE_AJACOBIAN.
+# Each job reports its wall time and the largest compiler process's memory.
+name: GPU-Compile
+
+on:
+  push:
+    branches: [ultimate-solver]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: ${{ matrix.backend.label }}, ${{ matrix.mech }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        mech: [drm19, NUIGalway, dodecane_lu_qss]
+        backend:
+          - label: CUDA
+            deps: dependencies_cuda.sh
+            args: COMP=gnu USE_CUDA=TRUE CUDA_ARCH="89 90"
+          - label: HIP
+            deps: dependencies_hip.sh
+            args: COMP=gnu USE_HIP=TRUE AMD_ARCH=gfx90a PELE_COMPILE_AJACOBIAN=TRUE
+          - label: SYCL
+            deps: dependencies_dpcpp.sh
+            args: COMP=intel-llvm USE_SYCL=TRUE
+    defaults:
+      run:
+        shell: bash -eo pipefail {0}
+    steps:
+      - name: Clone
+        uses: actions/checkout@v7
+        with:
+          submodules: true
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+      - name: Toolchain
+        run: .github/workflows/dependencies/${{ matrix.backend.deps }}
+      - name: SUNDIALS
+        working-directory: Testing/Exec/ReactEval
+        run: |
+          [ -f /etc/profile.d/rocm.sh ] && source /etc/profile.d/rocm.sh
+          make TPL ${{ matrix.backend.args }} -j4 > tpl.log 2>&1 || { tail -50 tpl.log; exit 1; }
+      - name: Build ReactEval
+        working-directory: Testing/Exec/ReactEval
+        run: |
+          [ -f /etc/profile.d/rocm.sh ] && source /etc/profile.d/rocm.sh
+          free -g; nproc
+          start=$(date +%s)
+          status=0
+          /usr/bin/time -v -o time.txt \
+            make -j2 DIM=3 TINY_PROFILE=TRUE PELE_CVODE_FORCE_YCORDER=TRUE \
+              Chemistry_Model=${{ matrix.mech }} ${{ matrix.backend.args }} \
+              > build.log 2>&1 || status=$?
+          end=$(date +%s)
+          tail -40 build.log
+          grep -E 'Maximum resident|Elapsed' time.txt
+          rss=$(awk -F': ' '/Maximum resident/{printf "%.1f", $2/1048576}' time.txt)
+          warnings=$(grep -c 'warning' build.log || true)
+          ok=$([ "$status" = 0 ] && echo yes || echo "NO ($status)")
+          {
+            echo "| backend | mechanism | built | warnings | wall time | largest process |"
+            echo "|---|---|---|---|---|---|"
+            echo "| ${{ matrix.backend.label }} | ${{ matrix.mech }} | ${ok} | ${warnings} | $(( (end - start) / 60 )) min $(( (end - start) % 60 )) s | ${rss} GB |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+      - name: Build log
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: log-${{ matrix.backend.label }}-${{ matrix.mech }}
+          path: |
+            Testing/Exec/ReactEval/build.log
+            Testing/Exec/ReactEval/tpl.log
+            Testing/Exec/ReactEval/time.txt
+          if-no-files-found: ignore

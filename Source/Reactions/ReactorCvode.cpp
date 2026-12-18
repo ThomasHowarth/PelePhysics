@@ -63,6 +63,16 @@ ReactorCvode::init(int reactor_type, int /*ncells*/)
   ppcv.query("solve_type", linear_solve_type);
   std::string precondJFNK_type;
   ppcv.query("precond_type", precondJFNK_type);
+  // the custom solvers' factors on GPUs: interleaved across the cells (the
+  // default) or contiguous, cell by cell (always, on CPUs)
+  std::string lu_layout = "interleaved";
+  ppcv.query("lu_layout", lu_layout);
+  if (lu_layout != "interleaved" && lu_layout != "contiguous") {
+    amrex::Abort(
+      "cvode.lu_layout must be 'interleaved' or 'contiguous', not '" +
+      lu_layout + "'");
+  }
+  m_sparse_lu_interleaved = lu_layout == "interleaved";
 
   // Checks
   checkCvodeOptions(
@@ -385,7 +395,8 @@ ReactorCvode::initCvode(
   } else if (a_udata->solve_type == cvode::customDirect) {
 #ifdef PELE_CVODE_FORCE_YCORDER
     a_A = cvode::SUNMatrix_SparseLU(
-      ncells, m_reactor_type, *amrex::sundials::The_Sundials_Context());
+      ncells, m_reactor_type, m_sparse_lu_interleaved,
+      *amrex::sundials::The_Sundials_Context());
     if (setCustomDirect(a_A, a_LS, a_cvode_mem) != 0) {
       return (1);
     }
@@ -936,6 +947,7 @@ ReactorCvode::allocUserData(
   int nspec_tot = (NUM_SPECIES)*a_ncells;
   udata->reactor_type = m_reactor_type;
   udata->ncells = a_ncells;
+  udata->precond_interleaved = m_sparse_lu_interleaved;
   udata->verbose = verbose;
 #ifdef AMREX_USE_GPU
   udata->nbThreads = CVODE_NB_THREADS;
@@ -1003,7 +1015,8 @@ ReactorCvode::allocUserData(
   } else if (udata->solve_type == cvode::customDirect) {
     udata->NNZ = cvode::SystemLU::nnz;
     a_A = cvode::SUNMatrix_SparseLU(
-      a_ncells, m_reactor_type, *amrex::sundials::The_Sundials_Context());
+      a_ncells, m_reactor_type, m_sparse_lu_interleaved,
+      *amrex::sundials::The_Sundials_Context());
   } else if (udata->solve_type == cvode::magmaDirect) {
 #ifdef PELE_USE_MAGMA
     a_A = SUNMatrix_MagmaDenseBlock(

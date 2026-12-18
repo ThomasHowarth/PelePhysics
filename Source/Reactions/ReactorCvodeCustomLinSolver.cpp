@@ -52,7 +52,8 @@ solver_setup(SUNLinearSolver /*S*/, SUNMatrix A)
   BL_PROFILE("Pele::ReactorCvode::SparseLUFactor()");
   auto* content = matrix_content(A);
   const bool failed = sparse_lu_form_factor_cells<SystemLU>(
-    content->ncells, content->gamma, content->jac, content->lu);
+    content->ncells, content->gamma, content->jac, content->lu,
+    content->interleaved);
   return failed ? SUNLS_PACKAGE_FAIL_REC : SUN_SUCCESS;
 }
 
@@ -67,7 +68,8 @@ solver_solve(
   BL_PROFILE("Pele::ReactorCvode::SparseLUSolve()");
   auto* content = matrix_content(A);
   sparse_lu_solve_cells<SystemLU>(
-    content->ncells, content->lu, vector_data(x), vector_data(b));
+    content->ncells, content->lu, vector_data(x), vector_data(b),
+    content->interleaved);
   return SUN_SUCCESS;
 }
 
@@ -80,7 +82,11 @@ solver_free(SUNLinearSolver S)
 } // namespace
 
 SUNMatrix
-SUNMatrix_SparseLU(const int ncells, const int reactor_type, SUNContext sunctx)
+SUNMatrix_SparseLU(
+  const int ncells,
+  const int reactor_type,
+  const bool interleaved,
+  SUNContext sunctx)
 {
   SUNMatrix A = SUNMatNewEmpty(sunctx);
   if (A == nullptr) {
@@ -91,6 +97,7 @@ SUNMatrix_SparseLU(const int ncells, const int reactor_type, SUNContext sunctx)
   auto* content = new SparseLUMatrixContent;
   content->ncells = ncells;
   content->reactor_type = reactor_type;
+  content->interleaved = interleaved;
   content->gamma = 0.0;
   content->jac = static_cast<amrex::Real*>(amrex::The_Arena()->alloc(
     static_cast<std::size_t>(ncells) * SystemLU::njac * sizeof(amrex::Real)));

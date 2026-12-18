@@ -226,6 +226,8 @@ private:
   int m_precond_type{-1};
   bool m_clean_init_massfrac{false};
   bool m_abort_on_failure{true};
+  // cvode.lu_layout: the custom solvers' factors interleaved on GPUs
+  bool m_sparse_lu_interleaved{true};
 };
 } // namespace pele::physics::reactions
 #endif

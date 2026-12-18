@@ -108,6 +108,8 @@ struct CVODEUserData
   // P = I - gamma J (ReactorCvodeCustomLinSolver.H)
   amrex::Real* precond_jac = nullptr;
   amrex::Real* precond_lu = nullptr;
+  // GPUs: the cells' factors interleaved (sparse_lu_form_factor_cells)
+  bool precond_interleaved = true;
 
 #ifdef AMREX_USE_GPU
   // Matrix data

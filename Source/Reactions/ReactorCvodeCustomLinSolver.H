@@ -194,39 +194,45 @@ sparse_lu_form(
 }
 
 // Form and factor each cell's I - gamma J in place. Returns whether a cell
-// met a zero pivot.
+// met a zero pivot. On GPUs, with interleaved, the cells' factors are
+// interleaved (entry s of cell c at lu[s * ncells + c]), so that neighbouring
+// threads, one cell each, touch neighbouring addresses; otherwise, and on
+// CPUs, each cell's are contiguous (lu[c * nnz + s]). J is kept cell by cell
+// (jac[c * njac + e]) either way.
 template <typename LU>
 bool
 sparse_lu_form_factor_cells(
   const int ncells,
   const amrex::Real gamma,
   const amrex::Real* AMREX_RESTRICT jac,
-  amrex::Real* AMREX_RESTRICT lu)
+  amrex::Real* AMREX_RESTRICT lu,
+  [[maybe_unused]] const bool interleaved)
 {
   // A flag rather than a reduction: a reduction evaluates several cells per
   // thread, which made the factorization ~4x slower on a GPU
   amrex::Gpu::DeviceScalar<int> failed(0);
   int* failed_p = failed.dataPtr();
 #ifdef AMREX_USE_GPU
-  // One entry per thread, so that neighbouring threads touch neighbouring
-  // entries, then the factorization, one cell per thread
-  const amrex::Long n_entries = static_cast<amrex::Long>(ncells) * LU::nnz;
-  amrex::ParallelFor(n_entries, [=] AMREX_GPU_DEVICE(amrex::Long t) noexcept {
-    const amrex::Long icell = t / LU::nnz;
-    const int s = static_cast<int>(t - icell * LU::nnz);
-    const int e = LU::jac_entry()[s];
-    lu[t] = e < 0 ? 0.0 : -gamma * jac[icell * LU::njac + e];
-  });
-  const amrex::Long n_diag = static_cast<amrex::Long>(ncells) * LU::n;
-  amrex::ParallelFor(n_diag, [=] AMREX_GPU_DEVICE(amrex::Long t) noexcept {
-    const amrex::Long icell = t / LU::n;
-    const int i = static_cast<int>(t - icell * LU::n);
-    lu[icell * LU::nnz + LU::diag()[i]] += 1.0;
+  // the stride between a cell's entries and between cells
+  const amrex::Long nc = ncells;
+  const amrex::Long stride = interleaved ? nc : 1;
+  const amrex::Long cell_stride = interleaved ? 1 : LU::nnz;
+  // One entry per thread, in the order of lu, then the factorization, one
+  // cell per thread
+  amrex::ParallelFor(
+    nc * LU::nnz, [=] AMREX_GPU_DEVICE(amrex::Long t) noexcept {
+      const amrex::Long icell = interleaved ? t % nc : t / LU::nnz;
+      const int s = static_cast<int>(interleaved ? t / nc : t % LU::nnz);
+      const int e = LU::jac_entry()[s];
+      lu[t] = e < 0 ? 0.0 : -gamma * jac[icell * LU::njac + e];
+    });
+  amrex::ParallelFor(nc * LU::n, [=] AMREX_GPU_DEVICE(amrex::Long t) noexcept {
+    const amrex::Long icell = t % nc;
+    const int i = static_cast<int>(t / nc);
+    lu[icell * cell_stride + LU::diag()[i] * stride] += 1.0;
   });
   amrex::ParallelFor(ncells, [=] AMREX_GPU_DEVICE(int icell) noexcept {
-    if (
-      sparse_lu_factor<LU>(lu + static_cast<amrex::Long>(icell) * LU::nnz) !=
-      0) {
+    if (sparse_lu_factor<LU>(lu + icell * cell_stride, stride) != 0) {
       *failed_p = 1;
     }
   });
@@ -245,18 +251,33 @@ sparse_lu_form_factor_cells(
   return failed.dataValue() != 0;
 }
 
-// Solve each cell's system with its factors: x and b may be the same
+// Solve each cell's system with its factors (laid out as
+// sparse_lu_form_factor_cells leaves them): x and b may be the same
 template <typename LU>
 void
 sparse_lu_solve_cells(
-  const int ncells, const amrex::Real* lu, amrex::Real* x, const amrex::Real* b)
+  const int ncells,
+  const amrex::Real* lu,
+  amrex::Real* x,
+  const amrex::Real* b,
+  [[maybe_unused]] const bool interleaved)
 {
+#ifdef AMREX_USE_GPU
+  const amrex::Long stride = interleaved ? ncells : 1;
+  const amrex::Long cell_stride = interleaved ? 1 : LU::nnz;
+  amrex::ParallelFor(ncells, [=] AMREX_GPU_DEVICE(int icell) noexcept {
+    sparse_lu_solve<LU>(
+      lu + icell * cell_stride, x + static_cast<amrex::Long>(icell) * LU::n,
+      b + static_cast<amrex::Long>(icell) * LU::n, stride);
+  });
+#else
   amrex::ParallelFor(ncells, [=] AMREX_GPU_DEVICE(int icell) noexcept {
     sparse_lu_solve<LU>(
       lu + static_cast<amrex::Long>(icell) * LU::nnz,
       x + static_cast<amrex::Long>(icell) * LU::n,
       b + static_cast<amrex::Long>(icell) * LU::n);
   });
+#endif
   amrex::Gpu::streamSynchronize();
 }
 
@@ -269,12 +290,15 @@ struct SparseLUMatrixContent
 {
   int ncells;
   int reactor_type;
+  // GPUs: the cells' factors interleaved (sparse_lu_form_factor_cells)
+  bool interleaved;
   amrex::Real gamma;
   amrex::Real* jac;
   amrex::Real* lu;
 };
 
-SUNMatrix SUNMatrix_SparseLU(int ncells, int reactor_type, SUNContext sunctx);
+SUNMatrix SUNMatrix_SparseLU(
+  int ncells, int reactor_type, bool interleaved, SUNContext sunctx);
 
 int cLinSys_SparseLU(
   amrex::Real t,
