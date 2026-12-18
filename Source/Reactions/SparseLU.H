@@ -38,11 +38,32 @@ sparse_lu_dense_n() noexcept
   }
 }
 
+// Whether Pattern gives the position of each update (update_pos), and the
+// positions (nullptr if not)
+template <typename Pattern>
+constexpr bool
+sparse_lu_has_update_pos() noexcept
+{
+  return requires { Pattern::update_pos(); };
+}
+
+template <typename Pattern>
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE const auto*
+sparse_lu_update_pos() noexcept
+{
+  if constexpr (sparse_lu_has_update_pos<Pattern>()) {
+    return Pattern::update_pos();
+  } else {
+    return static_cast<const int*>(nullptr);
+  }
+}
+
 // Factor A (the values of Pattern's layout) in place: the multipliers below
 // the diagonal, the upper factor above it and the inverse of each pivot on
 // it. Returns 0, or 1 when a pivot is zero. Each row is eliminated through
-// the pattern in a dense work row, so that each update indexes once, then,
-// in the dense block, in place.
+// the pattern in place, at the positions of Pattern::update_pos (patterns
+// without them: in a dense work row, so that each update indexes once),
+// then, in the dense block, with contiguous row operations.
 template <typename Pattern>
 AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE int
 sparse_lu_factor(amrex::Real* AMREX_RESTRICT A) noexcept
@@ -53,7 +74,10 @@ sparse_lu_factor(amrex::Real* AMREX_RESTRICT A) noexcept
   const int* col_idx = Pattern::col_idx();
   const int* diag = Pattern::diag();
   const int* order = Pattern::order();
-  amrex::Real w[Pattern::n];
+  // a dense work row, for patterns without update_pos
+  [[maybe_unused]] amrex::Real w[Pattern::n];
+  [[maybe_unused]] const auto* update_pos = sparse_lu_update_pos<Pattern>();
+  [[maybe_unused]] int next = 0;
   for (int t = 0; t < Pattern::n; ++t) {
     const int i = order[t];
     const int begin = row_ptr[i];
@@ -61,7 +85,21 @@ sparse_lu_factor(amrex::Real* AMREX_RESTRICT A) noexcept
     // the lower entries eliminated through the pattern: those of the pivots
     // before the block
     const int lower_end = t < start ? diag[i] : end - nb;
-    if (lower_end > begin) {
+    if constexpr (sparse_lu_has_update_pos<Pattern>()) {
+      // in place: update_pos gives the entry of row i each update changes
+      for (int s = begin; s < lower_end; ++s) {
+        const int k = col_idx[s];
+        const amrex::Real l = A[s] * A[diag[k]];
+        A[s] = l;
+        const int u0 = diag[k] + 1;
+        const int nu = row_ptr[k + 1] - u0;
+        const amrex::Real* AMREX_RESTRICT ak = A + u0;
+        for (int u = 0; u < nu; ++u) {
+          A[update_pos[next + u]] -= l * ak[u];
+        }
+        next += nu;
+      }
+    } else if (lower_end > begin) {
       for (int s = begin; s < end; ++s) {
         w[col_idx[s]] = A[s];
       }
