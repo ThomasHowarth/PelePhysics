@@ -15,9 +15,14 @@ cd "$SLURM_SUBMIT_DIR"
 module purge
 module load gompi/2025a CMake CUDA
 echo "$SLURM_NODELIST"
-# without the CUDA module's stub libraries, which nvidia-smi would load in
-# place of the driver's
-LD_LIBRARY_PATH=$(printf '%s' "${LD_LIBRARY_PATH:-}" | tr ':' '\n' | grep -v '/stubs' | paste -sd: -) nvidia-smi
+# The CUDA module puts its stub libraries (lib64/stubs: libcuda.so and
+# libnvidia-ml.so for linking where there is no driver) on LD_LIBRARY_PATH.
+# On the GPU node they would be loaded in place of the driver's ("CUDA driver
+# is a stub library"), so drop them for the whole job: nothing needs them to
+# run.
+LD_LIBRARY_PATH=$(printf '%s' "${LD_LIBRARY_PATH:-}" | tr ':' '\n' | grep -v '/stubs' | paste -sd: -)
+export LD_LIBRARY_PATH
+nvidia-smi
 
 if [ ! -f bin/cuda/BUILD_INFO ]; then
   echo "No build in bin/cuda: run ./build.sh on the login node first." >&2
