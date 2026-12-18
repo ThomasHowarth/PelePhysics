@@ -13,6 +13,12 @@
 // the temperature last), and the columns of each row are stored in that
 // order, so that a row holds its lower part, its diagonal (at Pattern::diag)
 // and its upper part, in turn. There is no pivoting.
+//
+// The last Pattern::dense_n unknowns of the order form a dense block: each
+// of their rows holds every column of the block, as its last dense_n
+// entries. Pivots in the block are eliminated with contiguous row
+// operations on those entries, which need no indices and vectorize; pivots
+// before it, through the pattern. A pattern without dense_n has no block.
 
 #include <AMReX_Extension.H>
 #include <AMReX_GpuQualifiers.H>
@@ -20,14 +26,29 @@
 
 namespace pele::physics::reactions {
 
+// The size of Pattern's dense block (0 for patterns that predate it)
+template <typename Pattern>
+constexpr int
+sparse_lu_dense_n() noexcept
+{
+  if constexpr (requires { Pattern::dense_n; }) {
+    return Pattern::dense_n;
+  } else {
+    return 0;
+  }
+}
+
 // Factor A (the values of Pattern's layout) in place: the multipliers below
 // the diagonal, the upper factor above it and the inverse of each pivot on
-// it. Returns 0, or 1 when a pivot is zero. Each row is eliminated in a
-// dense work row, so that each update indexes once.
+// it. Returns 0, or 1 when a pivot is zero. Each row is eliminated through
+// the pattern in a dense work row, so that each update indexes once, then,
+// in the dense block, in place.
 template <typename Pattern>
 AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE int
 sparse_lu_factor(amrex::Real* AMREX_RESTRICT A) noexcept
 {
+  constexpr int nb = sparse_lu_dense_n<Pattern>();
+  constexpr int start = Pattern::n - nb;
   const int* row_ptr = Pattern::row_ptr();
   const int* col_idx = Pattern::col_idx();
   const int* diag = Pattern::diag();
@@ -35,21 +56,44 @@ sparse_lu_factor(amrex::Real* AMREX_RESTRICT A) noexcept
   amrex::Real w[Pattern::n];
   for (int t = 0; t < Pattern::n; ++t) {
     const int i = order[t];
-    for (int s = row_ptr[i]; s < row_ptr[i + 1]; ++s) {
-      w[col_idx[s]] = A[s];
-    }
-    // eliminate the lower part, in order: each multiplier is final when
-    // reached, and its row k is factored already
-    for (int s = row_ptr[i]; s < diag[i]; ++s) {
-      const int k = col_idx[s];
-      const amrex::Real l = w[k] * A[diag[k]];
-      w[k] = l;
-      for (int u = diag[k] + 1; u < row_ptr[k + 1]; ++u) {
-        w[col_idx[u]] -= l * A[u];
+    const int begin = row_ptr[i];
+    const int end = row_ptr[i + 1];
+    // the lower entries eliminated through the pattern: those of the pivots
+    // before the block
+    const int lower_end = t < start ? diag[i] : end - nb;
+    if (lower_end > begin) {
+      for (int s = begin; s < end; ++s) {
+        w[col_idx[s]] = A[s];
+      }
+      // in order: each multiplier is final when reached, and its row k is
+      // factored already
+      for (int s = begin; s < lower_end; ++s) {
+        const int k = col_idx[s];
+        const amrex::Real l = w[k] * A[diag[k]];
+        w[k] = l;
+        for (int u = diag[k] + 1; u < row_ptr[k + 1]; ++u) {
+          w[col_idx[u]] -= l * A[u];
+        }
+      }
+      for (int s = begin; s < end; ++s) {
+        A[s] = w[col_idx[s]];
       }
     }
-    for (int s = row_ptr[i]; s < row_ptr[i + 1]; ++s) {
-      A[s] = w[col_idx[s]];
+    if constexpr (nb > 0) {
+      if (t >= start) {
+        // the pivots of the block, on the row's last nb entries (the block's
+        // columns, in order) and those of the pivots' rows
+        amrex::Real* AMREX_RESTRICT ai = A + end - nb;
+        for (int p = 0; p < t - start; ++p) {
+          const amrex::Real* AMREX_RESTRICT ak =
+            A + row_ptr[order[start + p] + 1] - nb;
+          const amrex::Real l = ai[p] * ak[p];
+          ai[p] = l;
+          for (int j = p + 1; j < nb; ++j) {
+            ai[j] -= l * ak[j];
+          }
+        }
+      }
     }
     if (A[diag[i]] == 0.0) {
       return 1;
@@ -59,7 +103,9 @@ sparse_lu_factor(amrex::Real* AMREX_RESTRICT A) noexcept
   return 0;
 }
 
-// Solve A x = b with the factors of sparse_lu_factor; x may be b
+// Solve A x = b with the factors of sparse_lu_factor; x may be b. The
+// unknowns of the dense block are kept in elimination order (xb), so that
+// the block's sums are contiguous.
 template <typename Pattern>
 AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void
 sparse_lu_solve(
@@ -67,12 +113,15 @@ sparse_lu_solve(
   amrex::Real* x,
   const amrex::Real* b) noexcept
 {
+  constexpr int nb = sparse_lu_dense_n<Pattern>();
+  constexpr int start = Pattern::n - nb;
   const int* row_ptr = Pattern::row_ptr();
   const int* col_idx = Pattern::col_idx();
   const int* diag = Pattern::diag();
   const int* order = Pattern::order();
+  amrex::Real xb[nb > 0 ? nb : 1];
   // forward: the unit lower factor
-  for (int t = 0; t < Pattern::n; ++t) {
+  for (int t = 0; t < start; ++t) {
     const int i = order[t];
     amrex::Real s = b[i];
     for (int p = row_ptr[i]; p < diag[i]; ++p) {
@@ -80,8 +129,35 @@ sparse_lu_solve(
     }
     x[i] = s;
   }
+  if constexpr (nb > 0) {
+    for (int t = start; t < Pattern::n; ++t) {
+      const int i = order[t];
+      const int end = row_ptr[i + 1];
+      const amrex::Real* AMREX_RESTRICT ai = A + end - nb;
+      amrex::Real s = b[i];
+      for (int p = row_ptr[i]; p < end - nb; ++p) {
+        s -= A[p] * x[col_idx[p]];
+      }
+      for (int j = 0; j < t - start; ++j) {
+        s -= ai[j] * xb[j];
+      }
+      xb[t - start] = s;
+    }
+    // backward, in the block
+    for (int t = Pattern::n - 1; t >= start; --t) {
+      const int q = t - start;
+      const int i = order[t];
+      const amrex::Real* AMREX_RESTRICT ai = A + row_ptr[i + 1] - nb;
+      amrex::Real s = xb[q];
+      for (int j = q + 1; j < nb; ++j) {
+        s -= ai[j] * xb[j];
+      }
+      xb[q] = s * ai[q];
+      x[i] = xb[q];
+    }
+  }
   // backward: the upper factor
-  for (int t = Pattern::n - 1; t >= 0; --t) {
+  for (int t = start - 1; t >= 0; --t) {
     const int i = order[t];
     amrex::Real s = x[i];
     for (int p = diag[i] + 1; p < row_ptr[i + 1]; ++p) {
