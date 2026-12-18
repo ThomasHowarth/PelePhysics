@@ -210,6 +210,10 @@ run()
 {
   pele::testing::Checker check;
 #ifdef PELE_HAS_PACKS
+#ifdef PELE_EXP_BATCHES
+  amrex::Print() << "productionRate's exps of T evaluated together "
+                    "(PELE_BATCHED_EXP)\n";
+#endif
   std::mt19937_64 rng(2027);
   const double ulp_worst = std::max(
     {worst_exp_log_ulps<2>(rng), worst_exp_log_ulps<4>(rng),

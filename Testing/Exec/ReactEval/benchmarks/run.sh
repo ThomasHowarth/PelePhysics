@@ -14,6 +14,8 @@
 #   LAUNCH   what launches each run (default none; gpu.sbatch sets srun)
 #   OUT      the results' directory (default results/<backend>-<date>)
 #   KEEP     1 keeps the plotfiles (default: removed once compared)
+#   PELE_BATCHED_EXP  TRUE runs build.sh's build of that name
+#            (bin/<backend>-batched)
 #
 # Results: OUT/times.csv (one row per run and profiled region: exclusive
 # time) and OUT/runs.csv (one row per run: status, total time, and the
@@ -30,7 +32,9 @@ NDT=${NDT:-30}
 LAUNCH=${LAUNCH:-}
 KEEP=${KEEP:-0}
 MAJOR=${MAJOR:-1e-6}
-bin="$here/bin/$BACKEND"
+variant=$BACKEND
+[ "${PELE_BATCHED_EXP:-}" = TRUE ] && variant=$BACKEND-batched
+bin="$here/bin/$variant"
 if [ "$BACKEND" = cuda ]; then
   SIZES=${SIZES:-"16x16x16 32x32x32 64x64x64"}
   SOLVERS=${SOLVERS:-"cusolver:sparse_direct:: custom:custom_direct::interleaved custom_contiguous:custom_direct::contiguous gmres_cusparse:precGMRES:cuSparse_simplified_AJacobian: gmres_custom:precGMRES:custom_simplified_AJacobian:interleaved"}
@@ -38,7 +42,7 @@ else
   SIZES=${SIZES:-"8x8x16"}
   SOLVERS=${SOLVERS:-"dense:denseAJ_direct:: custom:custom_direct:: gmres_custom:precGMRES:custom_simplified_AJacobian:"}
 fi
-OUT=${OUT:-"$here/results/$BACKEND-$(date +%Y%m%d-%H%M)"}
+OUT=${OUT:-"$here/results/$variant-$(date +%Y%m%d-%H%M)"}
 mkdir -p "$OUT/logs" "$OUT/plt"
 [ -f "$bin/BUILD_INFO" ] || { echo "no build in $bin: run build.sh" >&2; exit 1; }
 commit=$(sed -n 's/^commit=//p' "$bin/BUILD_INFO")

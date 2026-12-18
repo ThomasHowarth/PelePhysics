@@ -343,6 +343,9 @@ if(PELE_DIM EQUAL 2 AND AMReX_GPU_BACKEND STREQUAL "NONE")
     string(REPLACE "/" "_" tag ${mech})
     _pele_mechanism_test(Packs.${tag} Packs-${tag} Packs ${mech})
   endforeach()
+  # and with productionRate's exps of T evaluated together (PELE_BATCHED_EXP)
+  _pele_mechanism_test(Packs.grimech30.batched Packs-grimech30-batched Packs grimech30)
+  target_compile_definitions(Packs-grimech30-batched PRIVATE PELE_BATCHED_EXP)
 endif()
 
 # Spray: the test's own SprayParticlesInitInsert.cpp, which Spray's

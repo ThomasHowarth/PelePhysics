@@ -7,7 +7,8 @@
 //   pack W   W cells at a time: a vector of W values per entry (GCC and
 //            Clang vector extensions), each operation on the W cells
 //   dense    SUNDIALS' pivoted dense LU (denseAJ_direct), for scale
-// Then productionRate, one cell at a time and on packs (Source/PackMath.H).
+// Then productionRate, one cell at a time and on packs (Source/PackMath.H);
+// built with PELE_BATCHED_EXP=TRUE, with its exps of T evaluated together.
 // err: the largest difference of a cell's solution from the cell kernel's,
 // relative to the largest unknown of the cell's (the packs do the same
 // operations, lane by lane: 0).

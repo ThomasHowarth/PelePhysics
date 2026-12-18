@@ -8,6 +8,8 @@
 #   COMP       the host compiler, AMReX's name for it (default gnu)
 #   MECHS      the mechanisms (default: those of run.sh)
 #   JOBS       make's parallel jobs (default 8)
+#   PELE_BATCHED_EXP  TRUE: productionRate's exps of T evaluated together on
+#              CPUs (Source/PackMath.H); built apart, as bin/$BACKEND-batched
 #
 # The executables go to bin/$BACKEND/<mechanism>.ex, with BUILD_INFO (the
 # commit and options), which run.sh writes into its results.
@@ -31,13 +33,18 @@ case "$BACKEND" in
 esac
 # the custom solvers need YCOrder; TINY_PROFILE gives the times run.sh reads
 args+=(DIM=3 TINY_PROFILE=TRUE PELE_CVODE_FORCE_YCORDER=TRUE)
+variant=$BACKEND
+if [ "${PELE_BATCHED_EXP:-}" = TRUE ]; then
+  args+=(PELE_BATCHED_EXP=TRUE)
+  variant=$BACKEND-batched
+fi
 
-out="$here/bin/$BACKEND"
+out="$here/bin/$variant"
 cd "$here/.."
 
 if [ "${1:-}" = clean ]; then
   make TPLrealclean "${args[@]}" > /dev/null
-  rm -rf tmp_bench_"${BACKEND}"_* "$out"
+  rm -rf tmp_bench_"${variant}"_* "$out"
   echo "Removed the $BACKEND build"
   exit 0
 fi
@@ -51,7 +58,7 @@ for m in $MECHS; do
   # one build directory per mechanism and backend: make does not rebuild
   # the mechanism when only Chemistry_Model changes
   rm -f Pele3d.*.ex
-  make -j"$JOBS" "${args[@]}" Chemistry_Model="$m" TMP_BUILD_DIR="tmp_bench_${BACKEND}_$m" \
+  make -j"$JOBS" "${args[@]}" Chemistry_Model="$m" TMP_BUILD_DIR="tmp_bench_${variant}_$m" \
     > "$out/build_$m.log" 2>&1 || { tail -30 "$out/build_$m.log"; exit 1; }
   cp "$(ls -t Pele3d.*.ex | head -1)" "$out/$m.ex"
 done
@@ -65,6 +72,7 @@ cp "$(ls -t ../../../Submodules/amrex/Tools/Plotfile/fcompare.*.ex | head -1)" "
 {
   echo "commit=$(git rev-parse --short HEAD)$(git diff --quiet HEAD -- ../../../Source ../../../Mechanisms || echo -dirty)"
   echo "backend=$BACKEND"
+  echo "batched_exp=${PELE_BATCHED_EXP:-FALSE}"
   [ "$BACKEND" = cuda ] && echo "cuda_arch=$CUDA_ARCH"
   echo "comp=$COMP"
   echo "built=$(date -u +%Y-%m-%dT%H:%MZ)"
