@@ -273,6 +273,49 @@ dense_solve(
   return x;
 }
 
+// The reference solution of M x = b, for the error checks: the pivoted dense
+// solve in long double where long double is wider than double (x86); where it
+// is not (Apple arm64, MSVC), the pivoted solve in double, improved by
+// iterative refinement with residuals in double-double arithmetic (exact
+// products by fma, compensated sums), so that the reference stays more
+// accurate than the solves it checks
+std::vector<amrex::Real>
+reference_solve(
+  const std::vector<long double>& M, const std::vector<long double>& b)
+{
+  if constexpr (
+    std::numeric_limits<long double>::digits >
+    std::numeric_limits<double>::digits) {
+    return dense_solve<long double>(M, b);
+  } else {
+    std::vector<amrex::Real> x = dense_solve<double>(M, b);
+    std::vector<long double> r(N);
+    for (int it = 0; it < 3; ++it) {
+      for (int m = 0; m < N; ++m) {
+        double hi = static_cast<double>(b[m]);
+        double lo = 0.0;
+        for (int k = 0; k < N; ++k) {
+          const auto mk = static_cast<double>(M[m * N + k]);
+          const double p = mk * x[k];
+          const double p_err = std::fma(mk, x[k], -p);
+          // hi - p, exactly, as s + s_err
+          const double s = hi - p;
+          const double t = s - hi;
+          const double s_err = (hi - (s - t)) - (p + t);
+          hi = s;
+          lo += s_err - p_err;
+        }
+        r[m] = hi + lo;
+      }
+      const auto d = dense_solve<double>(M, r);
+      for (int i = 0; i < N; ++i) {
+        x[i] += d[i];
+      }
+    }
+    return x;
+  }
+}
+
 std::string
 sci(const double v)
 {
@@ -374,10 +417,10 @@ check_lu(
     }
     residual = std::max(residual, static_cast<double>(std::abs(r) / scale));
   }
-  // against the pivoted dense solve in long double, relative to the largest
+  // against the reference solve (reference_solve), relative to the largest
   // |x|, and the same for a pivoted solve in double, for scale: the error
   // depends on the system's condition, the residual does not
-  const auto xd = dense_solve<long double>(M, b);
+  const auto xd = reference_solve(M, b);
   const auto xp = dense_solve<double>(M, b);
   double xmax = 0.0;
   double error = 0.0;
