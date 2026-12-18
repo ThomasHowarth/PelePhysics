@@ -2441,6 +2441,17 @@ productionRate(
   // reference concentration: P_atm / (RT) in inverse mol/m^3
   const R refC = 101325 / 8.31446261815324 * invT;
   [[maybe_unused]] const R refCinv = 1 / refC;
+#ifdef PELE_EXP_BATCHES
+  // the exps of T, evaluated together (one cell at a time)
+  [[maybe_unused]] R kexp[3];
+  if constexpr (!pele::physics::pack::is_pack<R>) {
+    R karg[3];
+    karg[0] = (0.5) * logT - (20075.9432889333) * invT;
+    karg[1] = -(20128.7813399506) * invT;
+    karg[2] = -(20128.7813399506) * invT;
+    pele::physics::pack::exp_array(karg, kexp, 3);
+  }
+#endif
 
   for (int i = 0; i < 6; ++i) {
     wdot[i] = pele::physics::pack::splat<R>(0.0);
@@ -2462,15 +2473,30 @@ productionRate(
                        pele::physics::pack::all((T >= 200.0) & (T <= 10000.0));
   [[maybe_unused]] R ge[6] = {}, inv_ge[6] = {};
   if (kc_fast) {
-    for (int i = 0; i < 6; ++i) {
-      ge[i] = exp(-g_RT[i]);
-      inv_ge[i] = 1.0 / ge[i];
+#ifdef PELE_EXP_BATCHES
+    if constexpr (!pele::physics::pack::is_pack<R>) {
+      R mg[6];
+      for (int i = 0; i < 6; ++i) {
+        mg[i] = -g_RT[i];
+      }
+      pele::physics::pack::exp_array(mg, ge, 6);
+      for (int i = 0; i < 6; ++i) {
+        inv_ge[i] = 1.0 / ge[i];
+      }
+    } else
+#endif
+    {
+      for (int i = 0; i < 6; ++i) {
+        ge[i] = exp(-g_RT[i]);
+        inv_ge[i] = 1.0 / ge[i];
+      }
     }
   }
 
   {
     // reaction 0:  2 CH4 + 3 O2 => 2 CO + 4 H2O
-    const R k_f = 154500000.0 * exp((0.5) * logT - (20075.9432889333) * invT);
+    const R k_f =
+      154500000.0 * PELE_KEXP(0, (0.5) * logT - (20075.9432889333) * invT);
     const R qf = k_f * (sc[0] * sc[2]);
     const R qr = pele::physics::pack::splat<R>(0.0);
     const R qdot = qf - qr;
@@ -2482,7 +2508,7 @@ productionRate(
 
   {
     // reaction 1:  2 CO + O2 => 2 CO2
-    const R k_f = 6296094821.39524 * exp(-(20128.7813399506) * invT);
+    const R k_f = 6296094821.39524 * PELE_KEXP(1, -(20128.7813399506) * invT);
     const R qf =
       k_f *
       (pow(
@@ -2500,7 +2526,7 @@ productionRate(
 
   {
     // reaction 2:  2 CO2 => 2 CO + O2
-    const R k_f = 250000000.0 * exp(-(20128.7813399506) * invT);
+    const R k_f = 250000000.0 * PELE_KEXP(2, -(20128.7813399506) * invT);
     const R qf = k_f * (sc[4]);
     const R qr = pele::physics::pack::splat<R>(0.0);
     const R qdot = qf - qr;

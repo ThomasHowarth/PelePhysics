@@ -2669,6 +2669,18 @@ productionRate(
   // reference concentration: P_atm / (RT) in inverse mol/m^3
   const R refC = 101325 / 8.31446261815324 * invT;
   [[maybe_unused]] const R refCinv = 1 / refC;
+#ifdef PELE_EXP_BATCHES
+  // the exps of T, evaluated together (one cell at a time)
+  [[maybe_unused]] R kexp[4];
+  if constexpr (!pele::physics::pack::is_pack<R>) {
+    R karg[4];
+    karg[0] = -(15096.586004963) * invT;
+    karg[1] = -(15096.586004963) * invT;
+    karg[2] = -(20128.7813399506) * invT;
+    karg[3] = -(10064.3906699753) * invT;
+    pele::physics::pack::exp_array(karg, kexp, 4);
+  }
+#endif
 
   for (int i = 0; i < 7; ++i) {
     wdot[i] = pele::physics::pack::splat<R>(0.0);
@@ -2690,15 +2702,29 @@ productionRate(
                        pele::physics::pack::all((T >= 200.0) & (T <= 10000.0));
   [[maybe_unused]] R ge[7] = {}, inv_ge[7] = {};
   if (kc_fast) {
-    for (int i = 0; i < 7; ++i) {
-      ge[i] = exp(-g_RT[i]);
-      inv_ge[i] = 1.0 / ge[i];
+#ifdef PELE_EXP_BATCHES
+    if constexpr (!pele::physics::pack::is_pack<R>) {
+      R mg[7];
+      for (int i = 0; i < 7; ++i) {
+        mg[i] = -g_RT[i];
+      }
+      pele::physics::pack::exp_array(mg, ge, 7);
+      for (int i = 0; i < 7; ++i) {
+        inv_ge[i] = 1.0 / ge[i];
+      }
+    } else
+#endif
+    {
+      for (int i = 0; i < 7; ++i) {
+        ge[i] = exp(-g_RT[i]);
+        inv_ge[i] = 1.0 / ge[i];
+      }
     }
   }
 
   {
     // reaction 0:  2 CH4 + O2 => 2 CO + 4 H2
-    const R k_f = 1236450565.12584 * exp(-(15096.586004963) * invT);
+    const R k_f = 1236450565.12584 * PELE_KEXP(0, -(15096.586004963) * invT);
     const R qf =
       k_f *
       (std::sqrt(
@@ -2716,7 +2742,7 @@ productionRate(
 
   {
     // reaction 1:  CH4 + H2O <=> CO + 3 H2
-    const R k_f = 300000.0 * exp(-(15096.586004963) * invT);
+    const R k_f = 300000.0 * PELE_KEXP(1, -(15096.586004963) * invT);
     const R qf = k_f * (sc[0] * sc[2]);
     const R qr =
       k_f *
@@ -2732,7 +2758,8 @@ productionRate(
 
   {
     // reaction 2:  2 H2 + O2 => 2 H2O
-    const R k_f = 191159684557179.0 * (invT)*exp(-(20128.7813399506) * invT);
+    const R k_f =
+      191159684557179.0 * (invT)*PELE_KEXP(2, -(20128.7813399506) * invT);
     const R qf =
       k_f *
       (pow(
@@ -2750,7 +2777,7 @@ productionRate(
 
   {
     // reaction 3:  CO + H2O <=> CO2 + H2
-    const R k_f = 2750000.0 * exp(-(10064.3906699753) * invT);
+    const R k_f = 2750000.0 * PELE_KEXP(3, -(10064.3906699753) * invT);
     const R qf = k_f * (sc[2] * sc[4]);
     const R qr = k_f *
                  (kc_fast ? (inv_ge[6] * ge[4] * inv_ge[5] * ge[2])
