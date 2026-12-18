@@ -82,9 +82,39 @@ sparse_lu_factor(amrex::Real* AMREX_RESTRICT A) noexcept
     if constexpr (nb > 0) {
       if (t >= start) {
         // the pivots of the block, on the row's last nb entries (the block's
-        // columns, in order) and those of the pivots' rows
+        // columns, in order) and those of the pivots' rows, four pivots at a
+        // time: their multipliers are found in turn, on the 4x4 triangle,
+        // then the rest of the row takes the four updates in one pass, which
+        // loads and stores it once for four multiply-adds
         amrex::Real* AMREX_RESTRICT ai = A + end - nb;
-        for (int p = 0; p < t - start; ++p) {
+        const int np = t - start;
+        constexpr int R = 4;
+        int p = 0;
+        for (; p + R <= np; p += R) {
+          const amrex::Real* AMREX_RESTRICT a[R];
+          amrex::Real l[R];
+          for (int r = 0; r < R; ++r) {
+            a[r] = A + row_ptr[order[start + p + r] + 1] - nb;
+          }
+          for (int r = 0; r < R; ++r) {
+            amrex::Real v = ai[p + r];
+            for (int m = 0; m < r; ++m) {
+              v -= l[m] * a[m][p + r];
+            }
+            l[r] = v * a[r][p + r];
+          }
+          for (int r = 0; r < R; ++r) {
+            ai[p + r] = l[r];
+          }
+          for (int j = p + R; j < nb; ++j) {
+            amrex::Real v = 0.0;
+            for (int r = 0; r < R; ++r) {
+              v += l[r] * a[r][j];
+            }
+            ai[j] -= v;
+          }
+        }
+        for (; p < np; ++p) {
           const amrex::Real* AMREX_RESTRICT ak =
             A + row_ptr[order[start + p] + 1] - nb;
           const amrex::Real l = ai[p] * ak[p];
