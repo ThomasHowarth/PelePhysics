@@ -386,6 +386,16 @@ check_lu(
         result.direct_ok = false;
       }
     }
+    // the same as cell 1 of 3, interleaved (the GPUs' layout), leaving the
+    // other cells' entries as they were
+    std::vector<amrex::Real> Ji(static_cast<std::size_t>(LU::nnz) * 3, -1.0);
+    LU::jacobian_lu(Ji.data() + 1, c.data(), T, consP, amrex::Long{3});
+    for (int s = 0; s < LU::nnz; ++s) {
+      const std::size_t at = static_cast<std::size_t>(s) * 3;
+      if (Ji[at + 1] != Jd[s] || Ji[at] != -1.0 || Ji[at + 2] != -1.0) {
+        result.direct_ok = false;
+      }
+    }
   }
   for (int m = 0; m < N; ++m) {
     double row_max = 0.0;
@@ -623,7 +633,7 @@ run()
       lu_full.direct_ok && lu_simplified.direct_ok,
       "jacobian_lu writes, in the pattern of the factors, the values "
       "aJacobian_csr and aJacobian_precond_csr give (bit for bit; 0 where "
-      "only the factorization fills in)");
+      "only the factorization fills in), also interleaved with other cells");
   } else {
     amrex::Print() << "  (jacobian_lu not generated: J is gathered)\n";
   }

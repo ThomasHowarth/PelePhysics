@@ -163,14 +163,18 @@ sparse_lu_jac_size() noexcept
 
 // Evaluate J of each cell at y (YCOrder: rho Y then T, cell by cell), scaled
 // to the system's variables (jacobian_scale), so that forming I - gamma J,
-// which CVODE asks for more often, needs no scaling
+// which CVODE asks for more often, needs no scaling. A J in the pattern of the
+// factors (LU::direct) takes their layout: on GPUs, with interleaved, entry s
+// of cell c at jac[s * ncells + c], so that the threads, one cell each, write
+// neighbouring addresses; otherwise each cell's values are contiguous.
 template <typename LU>
 void
 sparse_lu_jacobian(
   const int ncells,
   const int reactor_type,
   const amrex::Real* AMREX_RESTRICT y,
-  amrex::Real* AMREX_RESTRICT jac)
+  amrex::Real* AMREX_RESTRICT jac,
+  [[maybe_unused]] const bool interleaved)
 {
   const int consP =
     static_cast<int>(reactor_type == ReactorTypes::h_reactor_type);
@@ -192,18 +196,30 @@ sparse_lu_jacobian(
     for (int k = 0; k < NUM_SPECIES; ++k) {
       c[k] *= 1.0e6;
     }
-    amrex::Real* J =
-      jac + static_cast<amrex::Long>(icell) * sparse_lu_jac_size<LU>();
     const int* row_ptr = LU::row_ptr();
     const int* col_idx = LU::col_idx();
     if constexpr (SparseLUDirect<LU>::value) {
-      LU::jacobian_lu(J, c, T, consP);
-      for (int i = 0; i < LU::n; ++i) {
-        for (int s = row_ptr[i]; s < row_ptr[i + 1]; ++s) {
-          J[s] *= jacobian_scale(i, col_idx[s]);
+      auto scaled = [&](amrex::Real* J, auto stride) {
+        LU::jacobian_lu(J, c, T, consP, stride);
+        for (int i = 0; i < LU::n; ++i) {
+          for (int s = row_ptr[i]; s < row_ptr[i + 1]; ++s) {
+            J[s * stride] *= jacobian_scale(i, col_idx[s]);
+          }
         }
+      };
+#ifdef AMREX_USE_GPU
+      if (interleaved) {
+        scaled(jac + icell, static_cast<amrex::Long>(ncells));
+      } else
+#endif
+      {
+        scaled(
+          jac + static_cast<amrex::Long>(icell) * LU::nnz,
+          std::integral_constant<int, 1>{});
       }
     } else {
+      amrex::Real* J =
+        jac + static_cast<amrex::Long>(icell) * sparse_lu_jac_size<LU>();
       LU::jacobian(J, c, T, consP);
       const int* jac_entry = LU::jac_entry();
       for (int i = 0; i < LU::n; ++i) {
@@ -247,8 +263,9 @@ sparse_lu_form(
 // met a zero pivot. On GPUs, with interleaved, the cells' factors are
 // interleaved (entry s of cell c at lu[s * ncells + c]), so that neighbouring
 // threads, one cell each, touch neighbouring addresses; otherwise, and on
-// CPUs, each cell's are contiguous (lu[c * nnz + s]). J is kept cell by cell
-// (sparse_lu_jac_size values a cell) either way.
+// CPUs, each cell's are contiguous (lu[c * nnz + s]). A J in the pattern of the
+// factors (LU::direct) has the same layout (sparse_lu_jacobian); otherwise it
+// is kept cell by cell (sparse_lu_jac_size values a cell).
 template <typename LU>
 bool
 sparse_lu_form_factor_cells(
@@ -271,14 +288,14 @@ sparse_lu_form_factor_cells(
   // cell per thread
   amrex::ParallelFor(
     nc * LU::nnz, [=] AMREX_GPU_DEVICE(amrex::Long t) noexcept {
-      const amrex::Long icell = interleaved ? t % nc : t / LU::nnz;
-      const int s = static_cast<int>(interleaved ? t / nc : t % LU::nnz);
-      constexpr amrex::Long jac_size = sparse_lu_jac_size<LU>();
       if constexpr (SparseLUDirect<LU>::value) {
-        lu[t] = -gamma * jac[icell * jac_size + s];
+        // J has the layout of the factors
+        lu[t] = -gamma * jac[t];
       } else {
+        const amrex::Long icell = interleaved ? t % nc : t / LU::nnz;
+        const int s = static_cast<int>(interleaved ? t / nc : t % LU::nnz);
         const int e = LU::jac_entry()[s];
-        lu[t] = e < 0 ? 0.0 : -gamma * jac[icell * jac_size + e];
+        lu[t] = e < 0 ? 0.0 : -gamma * jac[icell * LU::njac + e];
       }
     });
   amrex::ParallelFor(nc * LU::n, [=] AMREX_GPU_DEVICE(amrex::Long t) noexcept {

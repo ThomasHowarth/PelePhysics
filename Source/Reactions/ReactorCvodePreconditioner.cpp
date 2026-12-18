@@ -470,7 +470,8 @@ Precond_custom(
   const int ncells = udata->ncells;
   if (jok == SUNFALSE) {
     sparse_lu_jacobian<PrecondLU>(
-      ncells, udata->reactor_type, vector_data(u), udata->precond_jac);
+      ncells, udata->reactor_type, vector_data(u), udata->precond_jac,
+      udata->precond_interleaved);
     *jcurPtr = SUNTRUE;
   } else {
     *jcurPtr = SUNFALSE;

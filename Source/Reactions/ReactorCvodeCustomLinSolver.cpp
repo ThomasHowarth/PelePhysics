@@ -130,7 +130,8 @@ cLinSys_SparseLU(
   if (jok == SUNFALSE) {
     BL_PROFILE("Pele::ReactorCvode::cJacSparseLU()");
     sparse_lu_jacobian<SystemLU>(
-      content->ncells, content->reactor_type, vector_data(y), content->jac);
+      content->ncells, content->reactor_type, vector_data(y), content->jac,
+      content->interleaved);
     *jcur = SUNTRUE;
   } else {
     *jcur = SUNFALSE;
