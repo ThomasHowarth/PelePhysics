@@ -1201,8 +1201,8 @@ ReactorCvode::allocUserData(
   if (udata->precond_type == cvode::customSimpleAJac) {
     udata->NNZ = cvode::PrecondLU::nnz;
     udata->precond_jac = static_cast<amrex::Real*>(amrex::The_Arena()->alloc(
-      static_cast<std::size_t>(a_ncells) * cvode::PrecondLU::njac *
-      sizeof(amrex::Real)));
+      static_cast<std::size_t>(a_ncells) *
+      cvode::sparse_lu_jac_size<cvode::PrecondLU>() * sizeof(amrex::Real)));
     udata->precond_lu = static_cast<amrex::Real*>(amrex::The_Arena()->alloc(
       static_cast<std::size_t>(a_ncells) * cvode::PrecondLU::nnz *
       sizeof(amrex::Real)));

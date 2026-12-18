@@ -100,7 +100,8 @@ SUNMatrix_SparseLU(
   content->interleaved = interleaved;
   content->gamma = 0.0;
   content->jac = static_cast<amrex::Real*>(amrex::The_Arena()->alloc(
-    static_cast<std::size_t>(ncells) * SystemLU::njac * sizeof(amrex::Real)));
+    static_cast<std::size_t>(ncells) * sparse_lu_jac_size<SystemLU>() *
+    sizeof(amrex::Real)));
   content->lu = static_cast<amrex::Real*>(amrex::The_Arena()->alloc(
     static_cast<std::size_t>(ncells) * SystemLU::nnz * sizeof(amrex::Real)));
   A->content = content;

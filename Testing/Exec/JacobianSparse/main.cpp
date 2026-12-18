@@ -332,6 +332,8 @@ struct LuResult
   bool interleaved_ok = true;
   // and with packs of cells (a vector type: one operation for the pack)
   bool pack_ok = true;
+  // jacobian_lu writes, entry by entry, what jac_entry gathers (0 at fill-in)
+  bool direct_ok = true;
   double worst_residual = 0.0;
   double worst_error = 0.0;
   double worst_ratio = 0.0;
@@ -375,6 +377,16 @@ check_lu(
   std::array<amrex::Real, NUM_SPECIES> c{};
   std::copy(sc, sc + NUM_SPECIES, c.begin());
   LU::jacobian(Jl.data(), c.data(), T, consP);
+  if constexpr (LU::direct) {
+    std::vector<amrex::Real> Jd(LU::nnz, -1.0);
+    LU::jacobian_lu(Jd.data(), c.data(), T, consP);
+    for (int s = 0; s < LU::nnz; ++s) {
+      const int e = LU::jac_entry()[s];
+      if (Jd[s] != (e < 0 ? 0.0 : Jl[e])) {
+        result.direct_ok = false;
+      }
+    }
+  }
   for (int m = 0; m < N; ++m) {
     double row_max = 0.0;
     for (int i = LU::row_ptr()[m]; i < LU::row_ptr()[m + 1]; ++i) {
@@ -606,6 +618,15 @@ run()
       sci(lu_simplified.worst_residual) + ", against pivoted " +
       sci(lu_simplified.worst_error) + ", " + sci(lu_simplified.worst_ratio) +
       " times a pivoted solve's)");
+  if (JacobianLU::direct && JacobianPrecondLU::direct) {
+    check(
+      lu_full.direct_ok && lu_simplified.direct_ok,
+      "jacobian_lu writes, in the pattern of the factors, the values "
+      "aJacobian_csr and aJacobian_precond_csr give (bit for bit; 0 where "
+      "only the factorization fills in)");
+  } else {
+    amrex::Print() << "  (jacobian_lu not generated: J is gathered)\n";
+  }
   check(
     lu_full.pack_ok && lu_simplified.pack_ok,
     "sparse_lu_factor and sparse_lu_solve give the same, bit for bit, on "

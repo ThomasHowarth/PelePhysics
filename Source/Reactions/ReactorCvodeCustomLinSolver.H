@@ -5,6 +5,7 @@
 #include <AMReX_Gpu.H>
 #include <AMReX_REAL.H>
 #include <string>
+#include <type_traits>
 #include <sundials/sundials_linearsolver.h>
 #include <sundials/sundials_matrix.h>
 #include <sundials/sundials_nvector.h>
@@ -18,8 +19,11 @@
 // the sparse LU of SparseLU.H in the pattern CEPTR writes (JacobianLU and
 // JacobianPrecondLU, mechanism.H). The same code runs on CPUs and on every
 // GPU backend: kernels over the cells, one cell per thread. For each cell, J
-// is kept as LU::jacobian writes it (LU::njac values), so that CVODE can reuse
-// it, and the factors in their pattern (LU::nnz values).
+// is kept, so that CVODE can reuse it, and the factors in their pattern
+// (LU::nnz values). Where the mechanism writes J straight in the pattern of
+// the factors (LU::direct), J has that layout too, and I - gamma J is formed
+// entry by entry; otherwise J is kept as LU::jacobian writes it (LU::njac
+// values) and gathered through LU::jac_entry.
 
 namespace pele::physics::reactions::cvode {
 
@@ -32,6 +36,7 @@ struct MissingSparseLU
   static constexpr bool csr = false;
   static constexpr int njac = 1;
   static constexpr bool available = false;
+  static constexpr bool direct = false;
   AMREX_GPU_HOST_DEVICE static const int* row_ptr() noexcept
   {
     static constexpr int a[2] = {0, 1};
@@ -48,6 +53,14 @@ struct MissingSparseLU
   {
     static constexpr int a[1] = {-1};
     return a;
+  }
+  AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE static void jacobian_lu(
+    amrex::Real* /*A*/,
+    const amrex::Real* /*sc*/,
+    const amrex::Real /*T*/,
+    const int /*consP*/) noexcept
+  {
+    amrex::Abort("The mechanism predates the custom solvers' LU patterns");
   }
   AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE static void jacobian(
     amrex::Real* /*J*/,
@@ -127,6 +140,27 @@ jacobian_scale(const int row, const int col) noexcept
   return col < NUM_SPECIES ? 1.0e6 * imw(col) : 1.0;
 }
 
+// Whether LU's mechanism writes J straight in the pattern of the factors
+// (false for mechanisms generated before it could)
+template <typename LU, typename = void>
+struct SparseLUDirect : std::false_type
+{
+};
+template <typename LU>
+struct SparseLUDirect<LU, std::void_t<decltype(LU::direct)>>
+  : std::bool_constant<LU::direct>
+{
+};
+
+// The values of J kept per cell: in the pattern of the factors, or as
+// LU::jacobian writes it
+template <typename LU>
+constexpr int
+sparse_lu_jac_size() noexcept
+{
+  return SparseLUDirect<LU>::value ? LU::nnz : LU::njac;
+}
+
 // Evaluate J of each cell at y (YCOrder: rho Y then T, cell by cell), scaled
 // to the system's variables (jacobian_scale), so that forming I - gamma J,
 // which CVODE asks for more often, needs no scaling
@@ -158,16 +192,26 @@ sparse_lu_jacobian(
     for (int k = 0; k < NUM_SPECIES; ++k) {
       c[k] *= 1.0e6;
     }
-    amrex::Real* J = jac + static_cast<amrex::Long>(icell) * LU::njac;
-    LU::jacobian(J, c, T, consP);
+    amrex::Real* J =
+      jac + static_cast<amrex::Long>(icell) * sparse_lu_jac_size<LU>();
     const int* row_ptr = LU::row_ptr();
     const int* col_idx = LU::col_idx();
-    const int* jac_entry = LU::jac_entry();
-    for (int i = 0; i < LU::n; ++i) {
-      for (int s = row_ptr[i]; s < row_ptr[i + 1]; ++s) {
-        const int e = jac_entry[s];
-        if (e >= 0) {
-          J[e] *= jacobian_scale(i, col_idx[s]);
+    if constexpr (SparseLUDirect<LU>::value) {
+      LU::jacobian_lu(J, c, T, consP);
+      for (int i = 0; i < LU::n; ++i) {
+        for (int s = row_ptr[i]; s < row_ptr[i + 1]; ++s) {
+          J[s] *= jacobian_scale(i, col_idx[s]);
+        }
+      }
+    } else {
+      LU::jacobian(J, c, T, consP);
+      const int* jac_entry = LU::jac_entry();
+      for (int i = 0; i < LU::n; ++i) {
+        for (int s = row_ptr[i]; s < row_ptr[i + 1]; ++s) {
+          const int e = jac_entry[s];
+          if (e >= 0) {
+            J[e] *= jacobian_scale(i, col_idx[s]);
+          }
         }
       }
     }
@@ -182,10 +226,16 @@ sparse_lu_form(
   const amrex::Real* AMREX_RESTRICT J,
   amrex::Real* AMREX_RESTRICT A) noexcept
 {
-  const int* jac_entry = LU::jac_entry();
-  for (int s = 0; s < LU::nnz; ++s) {
-    const int e = jac_entry[s];
-    A[s] = e < 0 ? 0.0 : -gamma * J[e];
+  if constexpr (SparseLUDirect<LU>::value) {
+    for (int s = 0; s < LU::nnz; ++s) {
+      A[s] = -gamma * J[s];
+    }
+  } else {
+    const int* jac_entry = LU::jac_entry();
+    for (int s = 0; s < LU::nnz; ++s) {
+      const int e = jac_entry[s];
+      A[s] = e < 0 ? 0.0 : -gamma * J[e];
+    }
   }
   const int* diag = LU::diag();
   for (int i = 0; i < LU::n; ++i) {
@@ -198,7 +248,7 @@ sparse_lu_form(
 // interleaved (entry s of cell c at lu[s * ncells + c]), so that neighbouring
 // threads, one cell each, touch neighbouring addresses; otherwise, and on
 // CPUs, each cell's are contiguous (lu[c * nnz + s]). J is kept cell by cell
-// (jac[c * njac + e]) either way.
+// (sparse_lu_jac_size values a cell) either way.
 template <typename LU>
 bool
 sparse_lu_form_factor_cells(
@@ -223,8 +273,13 @@ sparse_lu_form_factor_cells(
     nc * LU::nnz, [=] AMREX_GPU_DEVICE(amrex::Long t) noexcept {
       const amrex::Long icell = interleaved ? t % nc : t / LU::nnz;
       const int s = static_cast<int>(interleaved ? t / nc : t % LU::nnz);
-      const int e = LU::jac_entry()[s];
-      lu[t] = e < 0 ? 0.0 : -gamma * jac[icell * LU::njac + e];
+      constexpr amrex::Long jac_size = sparse_lu_jac_size<LU>();
+      if constexpr (SparseLUDirect<LU>::value) {
+        lu[t] = -gamma * jac[icell * jac_size + s];
+      } else {
+        const int e = LU::jac_entry()[s];
+        lu[t] = e < 0 ? 0.0 : -gamma * jac[icell * jac_size + e];
+      }
     });
   amrex::ParallelFor(nc * LU::n, [=] AMREX_GPU_DEVICE(amrex::Long t) noexcept {
     const amrex::Long icell = t % nc;
@@ -242,7 +297,8 @@ sparse_lu_form_factor_cells(
   amrex::ParallelFor(ncells, [=] AMREX_GPU_DEVICE(int icell) noexcept {
     amrex::Real* A = lu + static_cast<amrex::Long>(icell) * LU::nnz;
     sparse_lu_form<LU>(
-      gamma, jac + static_cast<amrex::Long>(icell) * LU::njac, A);
+      gamma, jac + static_cast<amrex::Long>(icell) * sparse_lu_jac_size<LU>(),
+      A);
     if (sparse_lu_factor<LU>(A) != 0) {
       *failed_p = 1;
     }
