@@ -1,6 +1,8 @@
 # Throwaway experiment (fork only): does hipcc compile the analytical
 # Jacobians (dense and CSR) and the custom sparse solvers? HIP builds of
 # ReactEval with GNUmake, compile only (no AMD GPU on the runners):
+# Run 1 (50307670040): drm19, dodecane_lu, grimech30, NUIGalway. Now the two
+# largest mechanisms.
 #   as today:        the default build, where aJacobian is a stub on HIP
 #   with AJacobian:  PELE_COMPILE_AJACOBIAN=TRUE and YCOrder, which the
 #                    custom solvers need
@@ -24,7 +26,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mech: [drm19, grimech30, dodecane_lu, NUIGalway]
+        mech: [isooctane_lu, Aromatic_KrNara]
         variant:
           - {label: as today, args: ""}
           - {label: with AJacobian, args: "PELE_COMPILE_AJACOBIAN=TRUE PELE_CVODE_FORCE_YCORDER=TRUE"}
