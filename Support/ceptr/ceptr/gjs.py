@@ -11,6 +11,13 @@ a fill-reducing order (minimum degree), then the temperature. The columns of
 each row are stored in that order, so that a row holds its lower part, its
 diagonal and its upper part, in turn.
 
+The last unknowns of the order fill in the most: the factorization treats the
+last dense_n of them as a dense block, which it eliminates with contiguous
+row operations instead of indexed ones. The rows of the block hold every
+column of the block (zeros where the factors have none), as their last
+dense_n entries. dense_n minimizes a cost model of the factorization (see
+dense_block_size); 0 is no block.
+
 Each struct also says where the reactor finds the matrix's entries: jacobian()
 writes J, in the CSR layout of the matrix's _csr form or, where that aborts
 (QSS mechanisms, whose symbolic aJacobian is dense), in the dense layout; and
@@ -19,6 +26,12 @@ for the entries that only the factorization fills in.
 """
 
 import ceptr.writer as cw
+
+# The cost of an update through the pattern (an index load and a scattered
+# access), relative to one in the dense block (contiguous). With 2, the block
+# sizes the model picks matched the fastest measured on drm19, grimech30,
+# heptane_lu_88sk, NUIGalway and isooctane_lu (Apple M3 Pro, one core).
+INDEXED_UPDATE_COST = 2.0
 
 VARIANTS = (
     # pattern variant, struct, matrix
@@ -54,15 +67,47 @@ def elimination_order(n, entries):
     return [*order, n_species]
 
 
+def dense_fmas(b):
+    """Return the multiply-adds of the row-by-row LU of a dense b x b block."""
+    return sum(b - 1 - p for q in range(b) for p in range(q))
+
+
+def dense_block_size(order, position, rows):
+    """Return the size of the dense block that minimizes the factorization's cost.
+
+    A block of size b holds the last b unknowns of the order. Pivots before it
+    are eliminated through the pattern from every row they reach, at
+    INDEXED_UPDATE_COST per multiply-add; pivots in it, from the block's rows
+    only, as a dense LU (zeros included), at 1. Ties go to the smaller block.
+    """
+    n = len(order)
+    upper = {p: sum(position[j] > position[p] for j in rows[p]) for p in order}
+    reach = {p: 0 for p in order}
+    for i in range(n):
+        for k in rows[i]:
+            if position[k] < position[i]:
+                reach[k] += 1
+    sparse = [0.0]
+    for p in order:
+        sparse.append(sparse[-1] + INDEXED_UPDATE_COST * upper[p] * reach[p])
+    best_cost, best = sparse[n], 0
+    for b in range(1, n + 1):
+        cost = sparse[n - b] + dense_fmas(b)
+        if cost < best_cost:
+            best_cost, best = cost, b
+    return best
+
+
 class SparseLU:
     """The symbolic LU factorization of a matrix pattern, in a given order.
 
     entries holds (k, m) for the entry of column k and row m, as in
     JacobianPattern. rows[m] holds the columns of row m once the
-    factorization's fill-in is added.
+    factorization's fill-in is added and, with dense, the dense block's
+    columns in the block's rows (dense_n of them, from step dense_start).
     """
 
-    def __init__(self, n, entries):
+    def __init__(self, n, entries, dense=True):
         self.n = n
         self.order = elimination_order(n, entries)
         self.position = {v: t for t, v in enumerate(self.order)}
@@ -75,6 +120,11 @@ class SparseLU:
             for i in self.order[t + 1 :]:
                 if p in rows[i]:
                     rows[i].update(upper)
+        self.dense_n = dense_block_size(self.order, self.position, rows) if dense else 0
+        self.dense_start = n - self.dense_n
+        block = set(self.order[self.dense_start :])
+        for i in block:
+            rows[i] |= block
         self.rows = rows
         # each row's columns in the order of elimination
         self.row_ptr = [0]
@@ -166,6 +216,16 @@ def write_pattern(fstream, lu, struct, matrix, csr, size, entries, available):
     cw.writer(fstream, f"struct {struct} {{")
     cw.writer(fstream, f"static constexpr int n = {lu.n};")
     cw.writer(fstream, f"static constexpr int nnz = {lu.nnz()};")
+    cw.writer(
+        fstream,
+        cw.comment(
+            "the dense block: the last dense_n unknowns of the order, from step"
+            " dense_start, whose rows hold every column of the block as their"
+            " last dense_n entries (0: no block)"
+        ),
+    )
+    cw.writer(fstream, f"static constexpr int dense_start = {lu.dense_start};")
+    cw.writer(fstream, f"static constexpr int dense_n = {lu.dense_n};")
     array("row_ptr", lu.row_ptr)
     array("col_idx", lu.col_idx)
     array("diag", lu.diag)

@@ -182,8 +182,9 @@ def test_elimination_order_minimum_degree():
     entries |= {(4, m) for m in range(n)} | {(k, 4) for k in range(n)}
     entries |= {(0, m) for m in (1, 2, 3)} | {(k, 0) for k in (1, 2, 3)}
     assert cgjs.elimination_order(n, entries) == [1, 2, 0, 3, 4]
-    lu = cgjs.SparseLU(n, entries)
+    lu = cgjs.SparseLU(n, entries, dense=False)
     assert lu.nnz() == len(entries)
+    assert lu.dense_n == 0
 
 
 def test_sparse_lu_pattern():
@@ -206,6 +207,57 @@ def test_sparse_lu_pattern():
         assert [rank[k] for k in cols] == sorted(rank[k] for k in cols)
         assert lu.col_idx[lu.diag[m]] == m
         assert lu.row_ptr[m] <= lu.diag[m] < lu.row_ptr[m + 1]
+    assert all(k in rows[m] for k, m in entries)
+    for i in range(n):
+        for k in rows[i]:
+            if rank[k] < rank[i]:
+                assert all(j in rows[i] for j in rows[k] if rank[j] > rank[k])
+
+
+def test_dense_fmas():
+    """The row-by-row LU of a dense block: q rows, each updated by its p < q."""
+    assert [cgjs.dense_fmas(b) for b in range(5)] == [0, 0, 1, 5, 14]
+
+
+def test_dense_block_size():
+    """The block is where the dense LU costs less than the indexed updates.
+
+    An arrow matrix (a diagonal and a full last row and column) fills in
+    nothing: every pivot but the last updates only the last row, through the
+    pattern, at 2 each; a dense block of the last two (1 multiply-add) beats
+    that one update. A full matrix is all block.
+    """
+    n = 8
+    arrow = {(i, i) for i in range(n)}
+    arrow |= {(n - 1, m) for m in range(n)} | {(k, n - 1) for k in range(n)}
+    lu = cgjs.SparseLU(n, arrow)
+    assert lu.dense_n == 2
+    assert lu.dense_start == n - 2
+    full = {(k, m) for k in range(n) for m in range(n)}
+    lu = cgjs.SparseLU(n, full)
+    assert lu.dense_n == n
+    assert lu.dense_start == 0
+
+
+def test_sparse_lu_dense_block():
+    """The block's rows hold every block column, as their last entries.
+
+    The pattern stays closed under the factorization, and holds the matrix's.
+    """
+    rng = random.Random(7)
+    n = 30
+    entries = {(i, i) for i in range(n)}
+    entries |= {(n - 1, m) for m in range(n)} | {(k, n - 1) for k in range(n)}
+    entries |= {(rng.randrange(n - 1), rng.randrange(n - 1)) for _ in range(90)}
+    lu = cgjs.SparseLU(n, entries)
+    assert 0 < lu.dense_n < n
+    block = lu.order[lu.dense_start :]
+    rank = {v: t for t, v in enumerate(lu.order)}
+    rows = lu_rows(lu)
+    for t, i in enumerate(lu.order):
+        if t >= lu.dense_start:
+            assert rows[i][-lu.dense_n :] == block
+            assert lu.diag[i] == lu.row_ptr[i + 1] - lu.dense_n + t - lu.dense_start
     assert all(k in rows[m] for k, m in entries)
     for i in range(n):
         for k in rows[i]:
@@ -263,6 +315,8 @@ def test_sparse_lu_struct():
         assert f"static constexpr bool csr = {'false' if qss else 'true'};" in text
         assert call in text
         assert "jac_entry()" in text
+        assert "static constexpr int dense_start = " in text
+        assert "static constexpr int dense_n = " in text
         assert text.count("static constexpr bool available = true;") == (
             1 if qss else 2
         )
