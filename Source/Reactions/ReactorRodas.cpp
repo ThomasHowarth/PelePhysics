@@ -41,12 +41,50 @@ ReactorRodas::init(int reactor_type, int /*ncells*/)
   pr.query("abort_on_failure", m_abort_on_failure);
   pr.query("pack", m_pack);
   pr.query("gpu_scratch_mb", m_gpu_scratch_mb);
+  std::string method = "rodas4";
+  pr.query("method", method);
+  if (method == "rodas4") {
+    m_method = Method::rodas4;
+  } else if (method == "ros34pw2") {
+    m_method = Method::ros34pw2;
+  } else {
+    amrex::Abort("ReactorRodas: rodas.method is rodas4 or ros34pw2");
+  }
+  std::string jacobian = "exact";
+  pr.query("jacobian", jacobian);
+  if (jacobian != "exact" && jacobian != "precond") {
+    amrex::Abort("ReactorRodas: rodas.jacobian is exact or precond");
+  }
+  m_precond = jacobian == "precond";
+  pr.query("jac_reuse", m_jac_reuse);
+  if (m_jac_reuse < 1) {
+    amrex::Abort("ReactorRodas: rodas.jac_reuse is at least 1");
+  }
+  if (m_method == Method::rodas4 && (m_precond || m_jac_reuse > 1)) {
+    amrex::Abort(
+      "ReactorRodas: RODAS4 needs the exact Jacobian of each step: for an "
+      "approximate one (rodas.jacobian = precond) or one kept between steps "
+      "(rodas.jac_reuse > 1), choose a W-method (rodas.method = ros34pw2)");
+  }
+  if (m_precond) {
+    cvode::check_sparse_lu(true);
+    if constexpr (!cvode::SparseLUDirect<cvode::PrecondLU>::value) {
+      amrex::Abort(
+        "ReactorRodas: rodas.jacobian = precond needs aJacobian_precond "
+        "written in the pattern of its LU factors: regenerate the mechanism");
+    }
+  }
   if (m_pack != 0 && m_pack != 1) {
     amrex::Abort("ReactorRodas: rodas.pack is 0 (the target's packs) or 1");
   }
   if (verbose > 0) {
-    amrex::Print() << "ReactorRodas: RODAS4, " << pack_width()
-                   << " cell(s) at a time\n";
+    amrex::Print() << "ReactorRodas: " << method << ", " << jacobian
+                   << " Jacobian"
+                   << (m_jac_reuse > 1
+                         ? " kept for up to " + std::to_string(m_jac_reuse) +
+                             " attempts"
+                         : std::string(""))
+                   << ", " << pack_width() << " cell(s) at a time\n";
   }
   return (0);
 }
@@ -62,29 +100,44 @@ ReactorRodas::pack_width() const
   return 1;
 }
 
-template <typename Load, typename Store>
+template <typename Method, typename LU, typename Load, typename Store>
 void
-ReactorRodas::integrate(
+ReactorRodas::integrate_impl(
   const int ncells, const Load& load, const Store& store, const amrex::Real dt)
 {
-  using LU = cvode::SystemLU;
-  reset_stats();
   int counter = 0;
   const auto next = [&]() { return counter < ncells ? counter++ : -1; };
 #ifdef PELE_RODAS_PACKS
   if (pack_width() > 1) {
     using R = pele::physics::pack::PackNative;
     std::vector<R> A(LU::nnz);
-    rodas_integrate<LU, R>(
+    std::vector<R> Jk(LU::nnz);
+    rodas_integrate<Method, LU, R>(
       next, load, store, dt, m_reactor_type, relTol, absTol, m_max_steps,
-      A.data());
+      m_jac_reuse, A.data(), Jk.data());
     return;
   }
 #endif
   std::vector<amrex::Real> A(LU::nnz);
-  rodas_integrate<LU, amrex::Real>(
+  std::vector<amrex::Real> Jk(LU::nnz);
+  rodas_integrate<Method, LU, amrex::Real>(
     next, load, store, dt, m_reactor_type, relTol, absTol, m_max_steps,
-    A.data());
+    m_jac_reuse, A.data(), Jk.data());
+}
+
+template <typename Load, typename Store>
+void
+ReactorRodas::integrate(
+  const int ncells, const Load& load, const Store& store, const amrex::Real dt)
+{
+  reset_stats();
+  if (m_method == Method::rodas4) {
+    integrate_impl<Rodas4, cvode::SystemLU>(ncells, load, store, dt);
+  } else if (m_precond) {
+    integrate_impl<Ros34pw2, cvode::PrecondLU>(ncells, load, store, dt);
+  } else {
+    integrate_impl<Ros34pw2, cvode::SystemLU>(ncells, load, store, dt);
+  }
 }
 
 #ifdef AMREX_USE_GPU
@@ -98,7 +151,28 @@ ReactorRodas::integrate_device(
   const amrex::Real dt)
 {
   BL_PROFILE("Pele::ReactorRodas::integrate_device()");
-  using LU = cvode::SystemLU;
+  if (m_method == Method::rodas4) {
+    integrate_device_impl<Rodas4, cvode::SystemLU>(
+      ncells, y, rYsrc, rhoesrc, stats, dt);
+  } else if (m_precond) {
+    integrate_device_impl<Ros34pw2, cvode::PrecondLU>(
+      ncells, y, rYsrc, rhoesrc, stats, dt);
+  } else {
+    integrate_device_impl<Ros34pw2, cvode::SystemLU>(
+      ncells, y, rYsrc, rhoesrc, stats, dt);
+  }
+}
+
+template <typename Method, typename LU>
+void
+ReactorRodas::integrate_device_impl(
+  const int ncells,
+  amrex::Real* y,
+  const amrex::Real* rYsrc,
+  const amrex::Real* rhoesrc,
+  RodasCellStats* stats,
+  const amrex::Real dt)
+{
   constexpr int neq = NUM_SPECIES + 1;
   // The threads in flight, each with its matrix (interleaved: entry s of
   // thread t at A[s * nth + t]), within rodas.gpu_scratch_mb; each takes
@@ -106,12 +180,15 @@ ReactorRodas::integrate_device(
   const amrex::Long budget =
     static_cast<amrex::Long>(m_gpu_scratch_mb) * 1024 * 1024;
   const amrex::Long per_thread =
-    static_cast<amrex::Long>(LU::nnz) * sizeof(amrex::Real);
+    static_cast<amrex::Long>(LU::nnz) * sizeof(amrex::Real) * 2;
   const amrex::Long nth = std::max<amrex::Long>(
     1, std::min<amrex::Long>(ncells, budget / per_thread));
   amrex::Gpu::DeviceVector<amrex::Real> v_A(LU::nnz * nth);
+  amrex::Gpu::DeviceVector<amrex::Real> v_J(LU::nnz * nth);
   amrex::Gpu::DeviceVector<int> v_counter(1, 0);
   amrex::Real* A = v_A.data();
+  amrex::Real* Jk = v_J.data();
+  const int jac_reuse = m_jac_reuse;
   int* counter = v_counter.data();
   const int reactor_type = m_reactor_type;
   const amrex::Real rtol = relTol;
@@ -140,8 +217,9 @@ ReactorRodas::integrate_device(
         }
         stats[c] = sc;
       };
-    rodas_integrate<LU, amrex::Real>(
-      next, load, store, dt, reactor_type, rtol, atol, max_steps, A + t, nth);
+    rodas_integrate<Method, LU, amrex::Real>(
+      next, load, store, dt, reactor_type, rtol, atol, max_steps, jac_reuse,
+      A + t, Jk + t, nth);
   });
   amrex::Gpu::streamSynchronize();
 }
@@ -207,7 +285,8 @@ ReactorRodas::print_stats() const
   const auto mean = [this](const long v) {
     return static_cast<double>(v) / static_cast<double>(m_ncells);
   };
-  amrex::Print() << "RODAS4 statistics over " << m_ncells
+  amrex::Print() << (m_method == Method::rodas4 ? "RODAS4" : "ROS34PW2")
+                 << " statistics over " << m_ncells
                  << " cells (total, mean a cell):\n"
                  << "  steps                " << m_steps << "  "
                  << mean(m_steps) << " (min " << m_steps_min << ", max "
