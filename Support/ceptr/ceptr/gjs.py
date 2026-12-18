@@ -321,6 +321,17 @@ def write_pattern(fstream, lu, struct, matrix, jac, available, direct, precond):
     cw.writer(
         fstream, f"static constexpr bool direct = {'true' if direct else 'false'};"
     )
+    cw.writer(
+        fstream,
+        cw.comment(
+            "entry s at A[s * stride]: stride 1 for one cell's entries in a"
+            " row, or the number of cells when they are interleaved"
+        ),
+    )
+    cw.writer(
+        fstream,
+        "template <typename Stride = std::integral_constant<int, 1>>",
+    )
     cw.writer(fstream, "AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE static void")
     cw.writer(
         fstream,
@@ -332,11 +343,15 @@ def write_pattern(fstream, lu, struct, matrix, jac, available, direct, precond):
         + ("T" if direct else "/*T*/")
         + ", const int "
         + ("consP" if direct else "/*consP*/")
-        + ") noexcept {",
+        + ", const Stride "
+        + ("stride" if direct else "/*stride*/")
+        + " = Stride{}) noexcept {",
     )
     if direct:
         p = "true" if precond else "false"
-        cw.writer(fstream, f"aJacobian_impl<{p}, 2, {struct}>(A, sc, T, consP);")
+        cw.writer(
+            fstream, f"aJacobian_impl<{p}, 2, {struct}>(A, sc, T, consP, stride);"
+        )
     else:
         cw.writer(
             fstream,

@@ -771,6 +771,7 @@ class Converter:
         cw.writer(fstream, "#include <algorithm>")
         cw.writer(fstream, "#include <cmath>")
         cw.writer(fstream, "#include <string>")
+        cw.writer(fstream, "#include <type_traits>")
         cw.writer(fstream)
         cw.writer(fstream, "/* Elements")
 

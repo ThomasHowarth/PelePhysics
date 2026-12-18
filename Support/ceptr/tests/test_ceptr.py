@@ -143,7 +143,7 @@ def test_jacobian_pattern_layout():
     base = {(0, 0), (1, 1), (2, 2), (2, 0), (2, 1), (0, 2), (1, 2)}
     assert pattern.entries["f"] == base
     assert pattern.entries["p"] == base
-    assert pattern.entry(1, 0, "f") == "J[at(@E1_0_f@)]"
+    assert pattern.entry(1, 0, "f") == "J[el(at(@E1_0_f@))]"
     row_ptr, col_idx, _ = pattern.layout("f")
     assert row_ptr == [0, 3, 5, 8]
     assert col_idx == [0, 1, 2, 1, 2, 0, 1, 2]

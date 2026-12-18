@@ -73,7 +73,7 @@ class JacobianPattern:
         """Return the C++ lvalue of entry (k, m), written by the variants."""
         for v in variants:
             self.entries[v].add((k, m))
-        return f"J[at(@E{k}_{m}_{variants}@)]"
+        return f"J[el(at(@E{k}_{m}_{variants}@))]"
 
     def row_entry(self, m, variants="fp"):
         """Return the C++ lvalue of entry (k, m) for the loop variable k.
@@ -83,7 +83,7 @@ class JacobianPattern:
         """
         for v in variants:
             self.entries[v].update((k, m) for k in range(self.n_species))
-        return f"J[at(@R{m}_{variants}@)]"
+        return f"J[el(at(@R{m}_{variants}@))]"
 
     def layout(self, variant):
         """Return the CSR row pointers, column indices and slots (base 0)."""
@@ -410,7 +410,9 @@ def write_ajac_template(fstream, mechanism, species_info, reaction_info, syms=No
     the falloff blending on the concentrations; its flag, passed as consP, is
     HP. Layout places the entries (see JacobianPattern): 0 the dense matrix, 1
     the CSR layout of the variant, 2 the pattern of its LU factors, LU
-    (JacobianLU or JacobianPrecondLU, which call it: jacobian_lu). Otherwise
+    (JacobianLU or JacobianPrecondLU, which call it: jacobian_lu), with its
+    entries stride apart (1 when contiguous; the number of cells when the
+    cells' entries are interleaved, as GPUs store the factors). Otherwise
     they are the same, so one body serves all, with the branches resolved at
     compile time.
 
@@ -431,13 +433,17 @@ def write_ajac_template(fstream, mechanism, species_info, reaction_info, syms=No
             " JacobianLU and JacobianPrecondLU)"
         ),
     )
-    cw.writer(fstream, "template <bool Precond, int Layout, typename LU = void>")
+    cw.writer(
+        fstream,
+        "template <bool Precond, int Layout, typename LU = void,"
+        " typename Stride = std::integral_constant<int, 1>>",
+    )
     cw.writer(fstream, "AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE")
     cw.writer(
         fstream,
         "void aJacobian_impl(amrex::Real * AMREX_RESTRICT J,"
         " const amrex::Real * AMREX_RESTRICT sc, const amrex::Real T,"
-        " const int consP)",
+        " const int consP, [[maybe_unused]] const Stride stride = Stride{})",
     )
     cw.writer(fstream, "{")
     cw.writer(fstream)
@@ -480,9 +486,23 @@ def write_ajac_template(fstream, mechanism, species_info, reaction_info, syms=No
     cw.writer(fstream, "return k;")
     cw.writer(fstream, "}")
     cw.writer(fstream, "};")
+    cw.writer(
+        fstream,
+        cw.comment(
+            "the offset in J of position i: in the LU layout, positions are"
+            " stride apart (a cell's entries interleaved with other cells')"
+        ),
+    )
+    cw.writer(fstream, "[[maybe_unused]] const auto el = [stride](const int i) {")
+    cw.writer(fstream, "if constexpr (Layout == 2) {")
+    cw.writer(fstream, "return i * stride;")
+    cw.writer(fstream, "} else {")
+    cw.writer(fstream, "return i;")
+    cw.writer(fstream, "}")
+    cw.writer(fstream, "};")
     cw.writer(fstream, "constexpr int n_entries = at(@NNZ@);")
     cw.writer(fstream, "for (int i=0; i<n_entries; i++) {")
-    cw.writer(fstream, "J[i] = 0.0;")
+    cw.writer(fstream, "J[el(i)] = 0.0;")
     cw.writer(fstream, "}")
     cw.writer(fstream)
 
@@ -699,7 +719,7 @@ def write_temperature_row(fstream, n_species, pattern):
             f" : {CSR_STRUCTS['f']}::{name}();",
         )
         cw.writer(fstream, "}")
-    mixture_sums("row_ptr[k+1]-1")
+    mixture_sums("el(row_ptr[k+1]-1)")
     cw.writer(fstream)
     cw.writer(fstream, "const amrex::Real cmixinv = 1.0/cmix;")
     cw.writer(fstream, "const amrex::Real tmp1 = ehmix*cmixinv;")
@@ -712,17 +732,17 @@ def write_temperature_row(fstream, n_species, pattern):
             " is still 0, row by row"
         ),
     )
-    cw.writer(fstream, f"amrex::Real* AMREX_RESTRICT Jt = J + row_ptr[{n}];")
+    cw.writer(fstream, f"amrex::Real* AMREX_RESTRICT Jt = J + el(row_ptr[{n}]);")
     cw.writer(fstream, f"for (int m = 0; m < {n}; ++m) {{")
     cw.writer(fstream, "for (int i = row_ptr[m]; i < row_ptr[m+1]-1; ++i) {")
-    cw.writer(fstream, "Jt[lu_col(col_idx[i])] += eh_RT[m]*J[i];")
+    cw.writer(fstream, "Jt[el(lu_col(col_idx[i]))] += eh_RT[m]*J[el(i)];")
     cw.writer(fstream, "}")
     cw.writer(fstream, "}")
     cw.writer(fstream, f"for (int k = 0; k < {n}; ++k) {{")
-    cw.writer(fstream, "Jt[lu_col(k)] = tmp2*c_R[k] - tmp3*Jt[lu_col(k)];")
+    cw.writer(fstream, "Jt[el(lu_col(k))] = tmp2*c_R[k] - tmp3*Jt[el(lu_col(k))];")
     cw.writer(fstream, "}")
     cw.writer(fstream, cw.comment("dTdot/dT"))
-    cw.writer(fstream, f"Jt[{n}] = -tmp1 + tmp2*dcmixdT - tmp3*dehmixdT;")
+    cw.writer(fstream, f"Jt[el({n})] = -tmp1 + tmp2*dcmixdT - tmp3*dehmixdT;")
     cw.writer(fstream, "} else {")
     mixture_sums(f"{dense_t}+k")
     cw.writer(fstream)
