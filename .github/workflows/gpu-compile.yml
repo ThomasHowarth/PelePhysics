@@ -63,10 +63,14 @@ jobs:
         run: |
           [ -f /etc/profile.d/rocm.sh ] && source /etc/profile.d/rocm.sh
           free -g; nproc
+          # one compile at a time for the QSS mechanism: two nvcc processes on
+          # its generated code exhausted the runner's 15 GB, which then shut down
+          jobs=2
+          [ "${{ matrix.mech }}" = dodecane_lu_qss ] && jobs=1
           start=$(date +%s)
           status=0
           /usr/bin/time -v -o time.txt \
-            make -j2 DIM=3 TINY_PROFILE=TRUE PELE_CVODE_FORCE_YCORDER=TRUE \
+            make -j"$jobs" DIM=3 TINY_PROFILE=TRUE PELE_CVODE_FORCE_YCORDER=TRUE \
               Chemistry_Model=${{ matrix.mech }} ${{ matrix.backend.args }} \
               > build.log 2>&1 || status=$?
           end=$(date +%s)
