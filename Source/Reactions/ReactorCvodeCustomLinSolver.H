@@ -161,6 +161,52 @@ sparse_lu_jac_size() noexcept
   return SparseLUDirect<LU>::value ? LU::nnz : LU::njac;
 }
 
+// The concentrations (SI, as DWDOT) of one cell from its state (rho Y then
+// T); returns T
+template <typename LU>
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE amrex::Real
+sparse_lu_concentrations(
+  const amrex::Real* AMREX_RESTRICT yc, amrex::Real* AMREX_RESTRICT c) noexcept
+{
+  amrex::Real rho = 0.0;
+  for (int k = 0; k < NUM_SPECIES; ++k) {
+    rho += yc[k];
+  }
+  amrex::Real massfrac[NUM_SPECIES];
+  for (int k = 0; k < NUM_SPECIES; ++k) {
+    massfrac[k] = yc[k] / rho;
+  }
+  const amrex::Real T = yc[NUM_SPECIES];
+  auto eos = pele::physics::PhysicsType::eos();
+  eos.RTY2C(rho, T, massfrac, c);
+  for (int k = 0; k < NUM_SPECIES; ++k) {
+    c[k] *= 1.0e6;
+  }
+  return T;
+}
+
+// J of one cell in the pattern of the factors (LU::direct), entry s at
+// J[s * stride], scaled
+template <typename LU, typename Stride>
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void
+sparse_lu_jacobian_direct(
+  const amrex::Real* AMREX_RESTRICT yc,
+  const int consP,
+  amrex::Real* AMREX_RESTRICT J,
+  const Stride stride) noexcept
+{
+  amrex::Real c[NUM_SPECIES];
+  const amrex::Real T = sparse_lu_concentrations<LU>(yc, c);
+  LU::jacobian_lu(J, c, T, consP, stride);
+  const int* row_ptr = LU::row_ptr();
+  const int* col_idx = LU::col_idx();
+  for (int i = 0; i < LU::n; ++i) {
+    for (int s = row_ptr[i]; s < row_ptr[i + 1]; ++s) {
+      J[s * stride] *= jacobian_scale(i, col_idx[s]);
+    }
+  }
+}
+
 // Evaluate J of each cell at y (YCOrder: rho Y then T, cell by cell), scaled
 // to the system's variables (jacobian_scale), so that forming I - gamma J,
 // which CVODE asks for more often, needs no scaling. A J in the pattern of the
@@ -178,49 +224,34 @@ sparse_lu_jacobian(
 {
   const int consP =
     static_cast<int>(reactor_type == ReactorTypes::h_reactor_type);
-  amrex::ParallelFor(ncells, [=] AMREX_GPU_DEVICE(int icell) noexcept {
-    const amrex::Real* yc = y + static_cast<amrex::Long>(icell) * LU::n;
-    amrex::Real rho = 0.0;
-    for (int k = 0; k < NUM_SPECIES; ++k) {
-      rho += yc[k];
-    }
-    amrex::Real massfrac[NUM_SPECIES];
-    for (int k = 0; k < NUM_SPECIES; ++k) {
-      massfrac[k] = yc[k] / rho;
-    }
-    const amrex::Real T = yc[NUM_SPECIES];
-    amrex::Real c[NUM_SPECIES];
-    auto eos = pele::physics::PhysicsType::eos();
-    eos.RTY2C(rho, T, massfrac, c);
-    // SI concentrations, as DWDOT
-    for (int k = 0; k < NUM_SPECIES; ++k) {
-      c[k] *= 1.0e6;
-    }
-    const int* row_ptr = LU::row_ptr();
-    const int* col_idx = LU::col_idx();
-    if constexpr (SparseLUDirect<LU>::value) {
-      auto scaled = [&](amrex::Real* J, auto stride) {
-        LU::jacobian_lu(J, c, T, consP, stride);
-        for (int i = 0; i < LU::n; ++i) {
-          for (int s = row_ptr[i]; s < row_ptr[i + 1]; ++s) {
-            J[s * stride] *= jacobian_scale(i, col_idx[s]);
-          }
-        }
-      };
+  // The branches are outside the kernels: CUDA's device lambdas cannot first
+  // capture a variable inside if constexpr
+  if constexpr (SparseLUDirect<LU>::value) {
 #ifdef AMREX_USE_GPU
-      if (interleaved) {
-        scaled(jac + icell, static_cast<amrex::Long>(ncells));
-      } else
+    if (interleaved) {
+      const amrex::Long nc = ncells;
+      amrex::ParallelFor(ncells, [=] AMREX_GPU_DEVICE(int icell) noexcept {
+        sparse_lu_jacobian_direct<LU>(
+          y + static_cast<amrex::Long>(icell) * LU::n, consP, jac + icell, nc);
+      });
+      return;
+    }
 #endif
-      {
-        scaled(
-          jac + static_cast<amrex::Long>(icell) * LU::nnz,
-          std::integral_constant<int, 1>{});
-      }
-    } else {
-      amrex::Real* J =
-        jac + static_cast<amrex::Long>(icell) * sparse_lu_jac_size<LU>();
+    amrex::ParallelFor(ncells, [=] AMREX_GPU_DEVICE(int icell) noexcept {
+      sparse_lu_jacobian_direct<LU>(
+        y + static_cast<amrex::Long>(icell) * LU::n, consP,
+        jac + static_cast<amrex::Long>(icell) * LU::nnz,
+        std::integral_constant<int, 1>{});
+    });
+  } else {
+    amrex::ParallelFor(ncells, [=] AMREX_GPU_DEVICE(int icell) noexcept {
+      amrex::Real c[NUM_SPECIES];
+      const amrex::Real T = sparse_lu_concentrations<LU>(
+        y + static_cast<amrex::Long>(icell) * LU::n, c);
+      amrex::Real* J = jac + static_cast<amrex::Long>(icell) * LU::njac;
       LU::jacobian(J, c, T, consP);
+      const int* row_ptr = LU::row_ptr();
+      const int* col_idx = LU::col_idx();
       const int* jac_entry = LU::jac_entry();
       for (int i = 0; i < LU::n; ++i) {
         for (int s = row_ptr[i]; s < row_ptr[i + 1]; ++s) {
@@ -230,8 +261,8 @@ sparse_lu_jacobian(
           }
         }
       }
-    }
-  });
+    });
+  }
 }
 
 // Form I - gamma J of one cell in the pattern of its factors
@@ -286,18 +317,21 @@ sparse_lu_form_factor_cells(
   const amrex::Long cell_stride = interleaved ? 1 : LU::nnz;
   // One entry per thread, in the order of lu, then the factorization, one
   // cell per thread
-  amrex::ParallelFor(
-    nc * LU::nnz, [=] AMREX_GPU_DEVICE(amrex::Long t) noexcept {
-      if constexpr (SparseLUDirect<LU>::value) {
-        // J has the layout of the factors
+  if constexpr (SparseLUDirect<LU>::value) {
+    // J has the layout of the factors
+    amrex::ParallelFor(
+      nc * LU::nnz, [=] AMREX_GPU_DEVICE(amrex::Long t) noexcept {
         lu[t] = -gamma * jac[t];
-      } else {
+      });
+  } else {
+    amrex::ParallelFor(
+      nc * LU::nnz, [=] AMREX_GPU_DEVICE(amrex::Long t) noexcept {
         const amrex::Long icell = interleaved ? t % nc : t / LU::nnz;
         const int s = static_cast<int>(interleaved ? t / nc : t % LU::nnz);
         const int e = LU::jac_entry()[s];
         lu[t] = e < 0 ? 0.0 : -gamma * jac[icell * LU::njac + e];
-      }
-    });
+      });
+  }
   amrex::ParallelFor(nc * LU::n, [=] AMREX_GPU_DEVICE(amrex::Long t) noexcept {
     const amrex::Long icell = t % nc;
     const int i = static_cast<int>(t / nc);
