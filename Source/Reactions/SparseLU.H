@@ -133,6 +133,50 @@ sparse_lu_factor(amrex::Real* AMREX_RESTRICT A) noexcept
   return 0;
 }
 
+// sum a[j] * x[j] over j in [0, n), and the same with x indexed by idx, in
+// four partial sums: one sum would chain each multiply-add to the last, at
+// one per FMA latency
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE amrex::Real
+sparse_lu_dot(
+  const amrex::Real* AMREX_RESTRICT a,
+  const amrex::Real* AMREX_RESTRICT x,
+  const int n) noexcept
+{
+  amrex::Real s0 = 0.0, s1 = 0.0, s2 = 0.0, s3 = 0.0;
+  int j = 0;
+  for (; j + 4 <= n; j += 4) {
+    s0 += a[j] * x[j];
+    s1 += a[j + 1] * x[j + 1];
+    s2 += a[j + 2] * x[j + 2];
+    s3 += a[j + 3] * x[j + 3];
+  }
+  for (; j < n; ++j) {
+    s0 += a[j] * x[j];
+  }
+  return (s0 + s1) + (s2 + s3);
+}
+
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE amrex::Real
+sparse_lu_dot(
+  const amrex::Real* AMREX_RESTRICT a,
+  const int* AMREX_RESTRICT idx,
+  const amrex::Real* x,
+  const int n) noexcept
+{
+  amrex::Real s0 = 0.0, s1 = 0.0, s2 = 0.0, s3 = 0.0;
+  int j = 0;
+  for (; j + 4 <= n; j += 4) {
+    s0 += a[j] * x[idx[j]];
+    s1 += a[j + 1] * x[idx[j + 1]];
+    s2 += a[j + 2] * x[idx[j + 2]];
+    s3 += a[j + 3] * x[idx[j + 3]];
+  }
+  for (; j < n; ++j) {
+    s0 += a[j] * x[idx[j]];
+  }
+  return (s0 + s1) + (s2 + s3);
+}
+
 // Solve A x = b with the factors of sparse_lu_factor; x may be b. The
 // unknowns of the dense block are kept in elimination order (xb), so that
 // the block's sums are contiguous.
@@ -153,47 +197,35 @@ sparse_lu_solve(
   // forward: the unit lower factor
   for (int t = 0; t < start; ++t) {
     const int i = order[t];
-    amrex::Real s = b[i];
-    for (int p = row_ptr[i]; p < diag[i]; ++p) {
-      s -= A[p] * x[col_idx[p]];
-    }
-    x[i] = s;
+    const int begin = row_ptr[i];
+    x[i] = b[i] - sparse_lu_dot(A + begin, col_idx + begin, x, diag[i] - begin);
   }
   if constexpr (nb > 0) {
     for (int t = start; t < Pattern::n; ++t) {
       const int i = order[t];
       const int end = row_ptr[i + 1];
       const amrex::Real* AMREX_RESTRICT ai = A + end - nb;
-      amrex::Real s = b[i];
-      for (int p = row_ptr[i]; p < end - nb; ++p) {
-        s -= A[p] * x[col_idx[p]];
-      }
-      for (int j = 0; j < t - start; ++j) {
-        s -= ai[j] * xb[j];
-      }
-      xb[t - start] = s;
+      const int begin = row_ptr[i];
+      xb[t - start] =
+        b[i] - sparse_lu_dot(A + begin, col_idx + begin, x, end - nb - begin) -
+        sparse_lu_dot(ai, xb, t - start);
     }
     // backward, in the block
     for (int t = Pattern::n - 1; t >= start; --t) {
       const int q = t - start;
       const int i = order[t];
       const amrex::Real* AMREX_RESTRICT ai = A + row_ptr[i + 1] - nb;
-      amrex::Real s = xb[q];
-      for (int j = q + 1; j < nb; ++j) {
-        s -= ai[j] * xb[j];
-      }
-      xb[q] = s * ai[q];
+      xb[q] =
+        (xb[q] - sparse_lu_dot(ai + q + 1, xb + q + 1, nb - q - 1)) * ai[q];
       x[i] = xb[q];
     }
   }
   // backward: the upper factor
   for (int t = start - 1; t >= 0; --t) {
     const int i = order[t];
-    amrex::Real s = x[i];
-    for (int p = diag[i] + 1; p < row_ptr[i + 1]; ++p) {
-      s -= A[p] * x[col_idx[p]];
-    }
-    x[i] = s * A[diag[i]];
+    const int u = diag[i] + 1;
+    x[i] = (x[i] - sparse_lu_dot(A + u, col_idx + u, x, row_ptr[i + 1] - u)) *
+           A[diag[i]];
   }
 }
 
