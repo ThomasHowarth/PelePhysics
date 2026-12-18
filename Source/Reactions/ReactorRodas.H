@@ -178,6 +178,60 @@ struct Ros34pw2
   static constexpr amrex::Real err_order = 3.0;
 };
 
+// Rodas5P (Steinebach, BIT 63, 2023): 5th order, 8 stages, L-stable,
+// stiffly accurate, with a 4th order embedded solution, the error u_8; J
+// must be exact. Coefficients as OrdinaryDiffEq.jl's (RODAS5PA, RODAS5PC),
+// in this form already; checked here: orders 5 and 4, and Robertson's
+// problem.
+struct Rodas5p
+{
+  static constexpr int stages = 8;
+  static constexpr amrex::Real gamma = 0.21193756319429014;
+  static constexpr bool w_method = false;
+  AMREX_GPU_HOST_DEVICE static constexpr amrex::Real
+  a(const int i, const int j) noexcept
+  {
+    constexpr amrex::Real r6[stages - 1] = {
+      -7.502846399306121, 2.561846144803919, -11.627539656261098,
+      -0.18268767659942256, 0.030198172008377946};
+    constexpr amrex::Real t[stages][stages - 1] = {
+      {},
+      {3.0},
+      {2.849394379747939, 0.45842242204463923},
+      {-6.954028509809101, 2.489845061869568, -10.358996098473584},
+      {2.8029986275628964, 0.5072464736228206, -0.3988312541770524,
+       -0.04721187230404641},
+      {r6[0], r6[1], r6[2], r6[3], r6[4]},
+      {r6[0], r6[1], r6[2], r6[3], r6[4], 1.0},
+      {r6[0], r6[1], r6[2], r6[3], r6[4], 1.0, 1.0}};
+    return t[i][j];
+  }
+  AMREX_GPU_HOST_DEVICE static constexpr amrex::Real
+  c(const int i, const int j) noexcept
+  {
+    constexpr amrex::Real t[stages][stages - 1] = {
+      {},
+      {-14.155112264123755},
+      {-17.97296035885952, -2.859693295451294},
+      {147.12150275711716, -1.41221402718213, 71.68940251302358},
+      {165.43517024871676, -0.4592823456491126, 42.90938336958603,
+       -5.961986721573306},
+      {24.854864614690072, -3.0009227002832186, 47.4931110020768,
+       5.5814197821558125, -0.6610691825249471},
+      {30.91273214028599, -3.1208243349937974, 77.79954646070892,
+       34.28646028294783, -19.097331116725623, -28.087943162872662},
+      {37.80277123390563, -3.2571969029072276, 112.26918849496327,
+       66.9347231244047, -40.06618937091002, -54.66780262877968,
+       -9.48861652309627}};
+    return t[i][j];
+  }
+  AMREX_GPU_HOST_DEVICE static constexpr amrex::Real e(const int i) noexcept
+  {
+    return i == stages - 1 ? 1.0 : 0.0;
+  }
+  static constexpr amrex::Real err_order = 5.0;
+};
+
 // Large functions that the integrator calls a few times a step: out of line
 // on CPUs, where it is instantiated for each method, matrix and value type
 // (inlined, they would multiply the compile time); inlined on GPUs
@@ -196,6 +250,7 @@ struct RodasCellStats
   int nfe = 0;         // right-hand side evaluations
   int nje = 0;         // Jacobian evaluations (and factorisations)
   bool failed = false; // stopped before the end (too many steps, h too small)
+  amrex::Real h_next = 0.0; // the step it would take next (0: none accepted)
 };
 
 // Lane w of x: x itself when R is a number
@@ -320,6 +375,7 @@ struct RodasCell
   amrex::Real y[NUM_SPECIES + 1];
   amrex::Real rYsrc[NUM_SPECIES];
   amrex::Real rhoesrc;
+  amrex::Real h0 = 0.0; // the first step, where positive (the last call's)
 };
 
 // How fast a cell's state moves, relative to the tolerances: the weighted
@@ -384,6 +440,7 @@ rodas_integrate(
   const int max_steps,
   const int jac_reuse,
   const int refine,
+  const bool pi_control,
   F* AMREX_RESTRICT A,
   R* AMREX_RESTRICT Jk,
   const Stride stride = Stride{})
@@ -405,12 +462,14 @@ rodas_integrate(
   R rhoesrc;
 
   // per lane
-  int cell[W];      // the cell it integrates
-  bool live[W];     // whether its result is wanted
-  bool fresh[W];    // whether its cell was just loaded
-  bool rejected[W]; // whether its last attempt was rejected
-  amrex::Real t[W]; // time reached
-  amrex::Real h[W]; // next step size
+  int cell[W];            // the cell it integrates
+  bool live[W];           // whether its result is wanted
+  bool fresh[W];          // whether its cell was just loaded
+  bool rejected[W];       // whether its last attempt was rejected
+  amrex::Real t[W];       // time reached
+  amrex::Real h[W];       // next step size
+  amrex::Real h_acc[W];   // the last accepted step (the PI controller's)
+  amrex::Real err_acc[W]; // and its error (0: none yet)
   RodasCellStats stats[W];
 
   // J, kept in Jk: evaluated again only once a lane's state has moved (a
@@ -435,7 +494,11 @@ rodas_integrate(
     rodas_set_lane(rhoesrc, w, d.rhoesrc);
     t[w] = 0.0;
     rejected[w] = false;
-    fresh[w] = true;
+    // the last call's step, where there is one; else estimated below
+    fresh[w] = !(d.h0 > 0.0);
+    h[w] = fresh[w] ? 0.0 : amrex::min(d.h0, dt);
+    h_acc[w] = 0.0;
+    err_acc[w] = 0.0;
     stats[w] = RodasCellStats{};
   };
 
@@ -609,14 +672,22 @@ rodas_integrate(
       wrms(yi, y, ynew, err);
 
       // accept or reject, lane by lane, and the next step sizes: the factor
-      // kept within [0.2, 6], and not above 1 after a rejection
+      // 0.9 err^(-1/q), and after an accepted step, with pi_control, at most
+      // Gustafsson's predictive factor, 0.9 (h / h_acc) (err_acc /
+      // err^2)^(1/q), from the last accepted step's (as Hairer and Wanner's
+      // RODAS); kept within [0.2, 6], and not above 1 after a rejection
       R acc = pk::splat<R>(0.0);
       bool any_acc = false;
+      constexpr amrex::Real q = 1.0 / M::err_order;
       for (int w = 0; w < W; ++w) {
         stats[w].nfe += M::stages - 1;
         const bool ok = err[w] <= 1.0;
-        amrex::Real fac =
-          err[w] > 0.0 ? 0.9 * std::pow(err[w], -1.0 / M::err_order) : 6.0;
+        const amrex::Real e = amrex::max<amrex::Real>(err[w], 1e-10);
+        amrex::Real fac = 0.9 * std::pow(e, -q);
+        if (ok && pi_control && err_acc[w] > 0.0) {
+          fac = amrex::min(
+            fac, 0.9 * (hs[w] / h_acc[w]) * std::pow(err_acc[w] / (e * e), q));
+        }
         fac = amrex::min<amrex::Real>(6.0, amrex::max<amrex::Real>(0.2, fac));
         if (ok) {
           t[w] += hs[w];
@@ -624,6 +695,12 @@ rodas_integrate(
           if (rejected[w]) {
             fac = amrex::min<amrex::Real>(fac, 1.0);
           }
+          h_acc[w] = hs[w];
+          err_acc[w] = amrex::max<amrex::Real>(1e-2, err[w]);
+          // the step to take next: where this one was cut to reach dt,
+          // at least the step it was cut from
+          stats[w].h_next =
+            hs[w] < h[w] ? amrex::max(hs[w] * fac, h[w]) : hs[w] * fac;
           rodas_set_lane(acc, w, 1.0);
           any_acc = true;
         } else {
@@ -772,6 +849,7 @@ public:
     const amrex::Real* rYsrc,
     const amrex::Real* rhoesrc,
     RodasCellStats* stats,
+    amrex::Real* hsteps,
     amrex::Real dt);
 
   // integrate_device for a method, a matrix and the factors' precision
@@ -783,11 +861,12 @@ public:
     const amrex::Real* rYsrc,
     const amrex::Real* rhoesrc,
     RodasCellStats* stats,
+    amrex::Real* hsteps,
     amrex::Real dt);
 #endif
 
 private:
-  enum class Method { rodas4, ros34pw2 };
+  enum class Method { rodas4, rodas5p, ros34pw2 };
 
   // f(method, matrix, single) for the settings: the method and LU as
   // std::type_identity, single as std::bool_constant
@@ -804,6 +883,9 @@ private:
     if (m_method == Method::rodas4) {
       by_precision(
         std::type_identity<Rodas4>{}, std::type_identity<cvode::SystemLU>{});
+    } else if (m_method == Method::rodas5p) {
+      by_precision(
+        std::type_identity<Rodas5p>{}, std::type_identity<cvode::SystemLU>{});
     } else if (m_precond) {
       by_precision(
         std::type_identity<Ros34pw2>{}, std::type_identity<cvode::PrecondLU>{});
@@ -867,6 +949,8 @@ private:
   // rodas.refine times), rodas.order_cells (the fastest-moving cells first)
   bool m_single{false};
   int m_refine{1};
+  // rodas.controller: pi (Gustafsson's predictive controller) or standard
+  bool m_pi_control{true};
   // on by default on GPUs, where a warp's threads wait for its slowest; on
   // CPUs, whose lanes are refilled, it costs its right-hand sides for little
 #ifdef AMREX_USE_GPU

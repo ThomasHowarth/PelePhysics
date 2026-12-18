@@ -101,6 +101,16 @@ public:
   ReactorBase() = default;
   ~ReactorBase() override = default;
 
+  // Optional, before one react() call (cleared by it): each cell's step
+  // size, kept between calls, as the box version's array (one component) or
+  // the flat version's (one value a cell, in its cells' order), 0 where there
+  // is none. A reactor that uses it (ReactorRodas) starts each cell from it
+  // instead of estimating a first step, and writes back the step it would
+  // take next; the others leave it. The caller keeps it between calls
+  // (zeroed at the start, and where the state is not the last call's).
+  void set_step_sizes(amrex::Array4<amrex::Real> const& h) { m_step_sizes = h; }
+  void set_step_sizes(amrex::Real* h) { m_step_sizes_flat = h; }
+
 protected:
   // For the derived reactors only: no slicing through a base reference
   ReactorBase(const ReactorBase&) = default;
@@ -114,6 +124,9 @@ protected:
     m_h_eosparm{nullptr};
   const pele::physics::eos::EosParm<pele::physics::PhysicsType::eos_type>*
     m_d_eosparm{nullptr};
+  // set_step_sizes's
+  amrex::Array4<amrex::Real> m_step_sizes;
+  amrex::Real* m_step_sizes_flat{nullptr};
 };
 } // namespace pele::physics::reactions
 #endif
