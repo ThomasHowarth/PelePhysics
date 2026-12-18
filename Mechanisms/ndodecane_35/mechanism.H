@@ -6591,6 +6591,60 @@ CKCHRGMASS(amrex::Real zk[])
   }
 }
 
+// the CSR pattern (base 0) of aJacobian_csr: rows dwdot[k]/dt then dTdot,
+// columns d/d[k] then d/dT
+struct JacobianCSR
+{
+  static constexpr int n = 36;
+  static constexpr int nnz = 106;
+  AMREX_GPU_HOST_DEVICE static const int* row_ptr() noexcept
+  {
+    static constexpr int a[37] = {0,  2,  4,  6,  8,  10, 12, 14, 16, 18,
+                                  20, 22, 24, 26, 28, 30, 32, 34, 36, 38,
+                                  40, 42, 44, 46, 48, 50, 52, 54, 56, 58,
+                                  60, 62, 64, 66, 68, 70, 106};
+    return a;
+  }
+  AMREX_GPU_HOST_DEVICE static const int* col_idx() noexcept
+  {
+    static constexpr int a[106] = {
+      0,  35, 1,  35, 2,  35, 3,  35, 4,  35, 5,  35, 6,  35, 7,  35, 8,  35,
+      9,  35, 10, 35, 11, 35, 12, 35, 13, 35, 14, 35, 15, 35, 16, 35, 17, 35,
+      18, 35, 19, 35, 20, 35, 21, 35, 22, 35, 23, 35, 24, 35, 25, 35, 26, 35,
+      27, 35, 28, 35, 29, 35, 30, 35, 31, 35, 32, 35, 33, 35, 34, 35, 0,  1,
+      2,  3,  4,  5,  6,  7,  8,  9,  10, 11, 12, 13, 14, 15, 16, 17, 18, 19,
+      20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35};
+    return a;
+  }
+};
+
+// the CSR pattern (base 0) of aJacobian_precond_csr: rows dwdot[k]/dt then
+// dTdot, columns d/d[k] then d/dT
+struct JacobianPrecondCSR
+{
+  static constexpr int n = 36;
+  static constexpr int nnz = 106;
+  AMREX_GPU_HOST_DEVICE static const int* row_ptr() noexcept
+  {
+    static constexpr int a[37] = {0,  2,  4,  6,  8,  10, 12, 14, 16, 18,
+                                  20, 22, 24, 26, 28, 30, 32, 34, 36, 38,
+                                  40, 42, 44, 46, 48, 50, 52, 54, 56, 58,
+                                  60, 62, 64, 66, 68, 70, 106};
+    return a;
+  }
+  AMREX_GPU_HOST_DEVICE static const int* col_idx() noexcept
+  {
+    static constexpr int a[106] = {
+      0,  35, 1,  35, 2,  35, 3,  35, 4,  35, 5,  35, 6,  35, 7,  35, 8,  35,
+      9,  35, 10, 35, 11, 35, 12, 35, 13, 35, 14, 35, 15, 35, 16, 35, 17, 35,
+      18, 35, 19, 35, 20, 35, 21, 35, 22, 35, 23, 35, 24, 35, 25, 35, 26, 35,
+      27, 35, 28, 35, 29, 35, 30, 35, 31, 35, 32, 35, 33, 35, 34, 35, 0,  1,
+      2,  3,  4,  5,  6,  7,  8,  9,  10, 11, 12, 13, 14, 15, 16, 17, 18, 19,
+      20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35};
+    return a;
+  }
+};
+
 // compute an approx to the reaction Jacobian
 AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void
 aJacobian_precond(
@@ -6623,29 +6677,20 @@ aJacobian_precond_csr(
   }
 }
 
-// the compressed sparse row (CSR) pattern of aJacobian_precond_csr, base 0:
-// the values of row i are entries row_ptr[i] to row_ptr[i+1]-1 of
-// aJacobian_precond_csr, and col_idx holds the column of each. Rows dwdot[k]/dt
-// then dTdot, columns d/d[k] then d/dT; row_ptr has NUM_SPECIES+2 entries.
-constexpr int NUM_PRECOND_JAC_ENTRIES = 106;
+// the compressed sparse row (CSR) pattern of aJacobian_precond_csr
+// (JacobianPrecondCSR), base 0: the values of row i are entries row_ptr[i] to
+// row_ptr[i+1]-1 of aJacobian_precond_csr, and col_idx holds the column of
+// each. Rows dwdot[k]/dt then dTdot, columns d/d[k] then d/dT; row_ptr has
+// NUM_SPECIES+2 entries.
+constexpr int NUM_PRECOND_JAC_ENTRIES = JacobianPrecondCSR::nnz;
 inline void
 aJacobian_precond_csr_pattern(int* row_ptr, int* col_idx)
 {
-  constexpr int rp[37] = {0,  2,  4,  6,  8,  10, 12, 14, 16, 18, 20, 22, 24,
-                          26, 28, 30, 32, 34, 36, 38, 40, 42, 44, 46, 48, 50,
-                          52, 54, 56, 58, 60, 62, 64, 66, 68, 70, 106};
-  constexpr int ci[106] = {
-    0,  35, 1,  35, 2,  35, 3,  35, 4,  35, 5,  35, 6,  35, 7,  35, 8,  35,
-    9,  35, 10, 35, 11, 35, 12, 35, 13, 35, 14, 35, 15, 35, 16, 35, 17, 35,
-    18, 35, 19, 35, 20, 35, 21, 35, 22, 35, 23, 35, 24, 35, 25, 35, 26, 35,
-    27, 35, 28, 35, 29, 35, 30, 35, 31, 35, 32, 35, 33, 35, 34, 35, 0,  1,
-    2,  3,  4,  5,  6,  7,  8,  9,  10, 11, 12, 13, 14, 15, 16, 17, 18, 19,
-    20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35};
-  for (int i = 0; i < 37; ++i) {
-    row_ptr[i] = rp[i];
+  for (int i = 0; i <= JacobianPrecondCSR::n; ++i) {
+    row_ptr[i] = JacobianPrecondCSR::row_ptr()[i];
   }
-  for (int i = 0; i < 106; ++i) {
-    col_idx[i] = ci[i];
+  for (int i = 0; i < JacobianPrecondCSR::nnz; ++i) {
+    col_idx[i] = JacobianPrecondCSR::col_idx()[i];
   }
 }
 
@@ -6702,29 +6747,19 @@ aJacobian_csr(
   }
 }
 
-// the compressed sparse row (CSR) pattern of aJacobian_csr, base 0:
-// the values of row i are entries row_ptr[i] to row_ptr[i+1]-1 of
+// the compressed sparse row (CSR) pattern of aJacobian_csr (JacobianCSR),
+// base 0: the values of row i are entries row_ptr[i] to row_ptr[i+1]-1 of
 // aJacobian_csr, and col_idx holds the column of each. Rows dwdot[k]/dt then
 // dTdot, columns d/d[k] then d/dT; row_ptr has NUM_SPECIES+2 entries.
-constexpr int NUM_JAC_ENTRIES = 106;
+constexpr int NUM_JAC_ENTRIES = JacobianCSR::nnz;
 inline void
 aJacobian_csr_pattern(int* row_ptr, int* col_idx)
 {
-  constexpr int rp[37] = {0,  2,  4,  6,  8,  10, 12, 14, 16, 18, 20, 22, 24,
-                          26, 28, 30, 32, 34, 36, 38, 40, 42, 44, 46, 48, 50,
-                          52, 54, 56, 58, 60, 62, 64, 66, 68, 70, 106};
-  constexpr int ci[106] = {
-    0,  35, 1,  35, 2,  35, 3,  35, 4,  35, 5,  35, 6,  35, 7,  35, 8,  35,
-    9,  35, 10, 35, 11, 35, 12, 35, 13, 35, 14, 35, 15, 35, 16, 35, 17, 35,
-    18, 35, 19, 35, 20, 35, 21, 35, 22, 35, 23, 35, 24, 35, 25, 35, 26, 35,
-    27, 35, 28, 35, 29, 35, 30, 35, 31, 35, 32, 35, 33, 35, 34, 35, 0,  1,
-    2,  3,  4,  5,  6,  7,  8,  9,  10, 11, 12, 13, 14, 15, 16, 17, 18, 19,
-    20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35};
-  for (int i = 0; i < 37; ++i) {
-    row_ptr[i] = rp[i];
+  for (int i = 0; i <= JacobianCSR::n; ++i) {
+    row_ptr[i] = JacobianCSR::row_ptr()[i];
   }
-  for (int i = 0; i < 106; ++i) {
-    col_idx[i] = ci[i];
+  for (int i = 0; i < JacobianCSR::nnz; ++i) {
+    col_idx[i] = JacobianCSR::col_idx()[i];
   }
 }
 
@@ -7545,7 +7580,7 @@ egtransetCOFD(amrex::Real* COFD)
   COFD[202] = -1.62915391E-01;
   COFD[203] = 7.30794133E-03;
   COFD[204] = -2.12164684E+01;
-  COFD[205] = 5.58164419E+00;
+  COFD[205] = 5.58164420E+00;
   COFD[206] = -4.86017986E-01;
   COFD[207] = 2.01278562E-02;
   COFD[208] = -1.66003426E+01;

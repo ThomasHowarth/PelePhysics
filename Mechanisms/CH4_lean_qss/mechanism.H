@@ -7252,6 +7252,57 @@ CKCHRGMASS(amrex::Real zk[])
   }
 }
 
+// the CSR pattern (base 0) of aJacobian_csr: rows dwdot[k]/dt then dTdot,
+// columns d/d[k] then d/dT
+struct JacobianCSR
+{
+  static constexpr int n = 14;
+  static constexpr int nnz = 196;
+  AMREX_GPU_HOST_DEVICE static const int* row_ptr() noexcept
+  {
+    static constexpr int a[15] = {0,   14,  28,  42,  56,  70,  84, 98,
+                                  112, 126, 140, 154, 168, 182, 196};
+    return a;
+  }
+  AMREX_GPU_HOST_DEVICE static const int* col_idx() noexcept
+  {
+    static constexpr int a[196] = {
+      0, 1, 2, 3,  4,  5,  6,  7, 8, 9, 10, 11, 12, 13, 0, 1, 2, 3,  4,  5,  6,
+      7, 8, 9, 10, 11, 12, 13, 0, 1, 2, 3,  4,  5,  6,  7, 8, 9, 10, 11, 12, 13,
+      0, 1, 2, 3,  4,  5,  6,  7, 8, 9, 10, 11, 12, 13, 0, 1, 2, 3,  4,  5,  6,
+      7, 8, 9, 10, 11, 12, 13, 0, 1, 2, 3,  4,  5,  6,  7, 8, 9, 10, 11, 12, 13,
+      0, 1, 2, 3,  4,  5,  6,  7, 8, 9, 10, 11, 12, 13, 0, 1, 2, 3,  4,  5,  6,
+      7, 8, 9, 10, 11, 12, 13, 0, 1, 2, 3,  4,  5,  6,  7, 8, 9, 10, 11, 12, 13,
+      0, 1, 2, 3,  4,  5,  6,  7, 8, 9, 10, 11, 12, 13, 0, 1, 2, 3,  4,  5,  6,
+      7, 8, 9, 10, 11, 12, 13, 0, 1, 2, 3,  4,  5,  6,  7, 8, 9, 10, 11, 12, 13,
+      0, 1, 2, 3,  4,  5,  6,  7, 8, 9, 10, 11, 12, 13, 0, 1, 2, 3,  4,  5,  6,
+      7, 8, 9, 10, 11, 12, 13};
+    return a;
+  }
+};
+
+// the CSR pattern (base 0) of aJacobian_precond_csr: rows dwdot[k]/dt then
+// dTdot, columns d/d[k] then d/dT
+struct JacobianPrecondCSR
+{
+  static constexpr int n = 14;
+  static constexpr int nnz = 40;
+  AMREX_GPU_HOST_DEVICE static const int* row_ptr() noexcept
+  {
+    static constexpr int a[15] = {0,  2,  4,  6,  8,  10, 12, 14,
+                                  16, 18, 20, 22, 24, 26, 40};
+    return a;
+  }
+  AMREX_GPU_HOST_DEVICE static const int* col_idx() noexcept
+  {
+    static constexpr int a[40] = {0,  13, 1,  13, 2,  13, 3,  13, 4,  13,
+                                  5,  13, 6,  13, 7,  13, 8,  13, 9,  13,
+                                  10, 13, 11, 13, 12, 13, 0,  1,  2,  3,
+                                  4,  5,  6,  7,  8,  9,  10, 11, 12, 13};
+    return a;
+  }
+};
+
 // compute an approx to the reaction Jacobian
 AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void
 aJacobian_precond(
@@ -7278,24 +7329,20 @@ aJacobian_precond_csr(
   amrex::Abort("aJacobian_precond_csr is not available for this mechanism");
 }
 
-// the compressed sparse row (CSR) pattern of aJacobian_precond_csr, base 0:
-// the values of row i are entries row_ptr[i] to row_ptr[i+1]-1 of
-// aJacobian_precond_csr, and col_idx holds the column of each. Rows dwdot[k]/dt
-// then dTdot, columns d/d[k] then d/dT; row_ptr has NUM_SPECIES+2 entries.
-constexpr int NUM_PRECOND_JAC_ENTRIES = 40;
+// the compressed sparse row (CSR) pattern of aJacobian_precond_csr
+// (JacobianPrecondCSR), base 0: the values of row i are entries row_ptr[i] to
+// row_ptr[i+1]-1 of aJacobian_precond_csr, and col_idx holds the column of
+// each. Rows dwdot[k]/dt then dTdot, columns d/d[k] then d/dT; row_ptr has
+// NUM_SPECIES+2 entries.
+constexpr int NUM_PRECOND_JAC_ENTRIES = JacobianPrecondCSR::nnz;
 inline void
 aJacobian_precond_csr_pattern(int* row_ptr, int* col_idx)
 {
-  constexpr int rp[15] = {0,  2,  4,  6,  8,  10, 12, 14,
-                          16, 18, 20, 22, 24, 26, 40};
-  constexpr int ci[40] = {0, 13, 1, 13, 2, 13, 3,  13, 4,  13, 5,  13, 6, 13,
-                          7, 13, 8, 13, 9, 13, 10, 13, 11, 13, 12, 13, 0, 1,
-                          2, 3,  4, 5,  6, 7,  8,  9,  10, 11, 12, 13};
-  for (int i = 0; i < 15; ++i) {
-    row_ptr[i] = rp[i];
+  for (int i = 0; i <= JacobianPrecondCSR::n; ++i) {
+    row_ptr[i] = JacobianPrecondCSR::row_ptr()[i];
   }
-  for (int i = 0; i < 40; ++i) {
-    col_idx[i] = ci[i];
+  for (int i = 0; i < JacobianPrecondCSR::nnz; ++i) {
+    col_idx[i] = JacobianPrecondCSR::col_idx()[i];
   }
 }
 
@@ -7361,2740 +7408,2740 @@ aJacobian(
     J[i] = 0.0;
   }
   // Species terms
-  const amrex::Real x3 = exp(-g_RT[1] + g_RT[5] + g_RT_qss[1] - g_RT_qss[3]);
-  const amrex::Real x10 =
+  const amrex::Real x2 = exp(-g_RT[1] + g_RT[5] + g_RT_qss[1] - g_RT_qss[3]);
+  const amrex::Real x8 =
     sc[11] + sc[12] + sc[1] + sc[2] + sc[4] + sc[6] + sc[7] + 2 * sc[8];
-  const amrex::Real x14 = 2 * sc[0] + 2 * sc[10] + sc[3] + 1.5 * sc[9] + x10;
-  const amrex::Real x15 = 6.0 * sc[5] + x14;
-  amrex::Real x18 = -g_RT[11] - g_RT[1] + g_RT_qss[3];
-  amrex::Real x19 = -3286.0235537469407 * invT - 4.82 * logT;
-  amrex::Real x23 = 1.27e+20 * x15 * exp(x19);
-  amrex::Real x25 = log(
+  amrex::Real x12 = 2 * sc[0] + 2 * sc[10] + sc[3] + 1.5 * sc[9] + x8;
+  const amrex::Real x13 = 6.0 * sc[5] + x12;
+  amrex::Real x16 = -g_RT[11] - g_RT[1] + g_RT_qss[3];
+  amrex::Real x17 = -3286.0235537469407 * invT - 4.82 * logT;
+  amrex::Real x23 = log(
     exp(-4160.0 * invT) + 0.2813 * exp(-0.0097087378640776691 * T) +
     0.7187 * exp(-0.00077459333849728897 * T));
-  amrex::Real x28 = -0.2909773028751787 * x25 +
-                    0.43429448190325176 * log(x23 / kf_qss[2]) - 0.4;
-  amrex::Real x33 =
-    ((x28) * (x28)) / ((-0.55155399201712974 * x25 - 0.14 * x28 + 0.75) *
-                       (-0.55155399201712974 * x25 - 0.14 * x28 + 0.75)) +
+  amrex::Real x26 =
+    -0.2909773028751787 * x23 +
+    0.43429448190325176 * log(1.27e+20 * x13 * exp(x17) / kf_qss[2]) - 0.4;
+  amrex::Real x32 =
+    ((x26) * (x26)) / ((-0.55155399201712974 * x23 - 0.14 * x26 + 0.75) *
+                       (-0.55155399201712974 * x23 - 0.14 * x26 + 0.75)) +
     1.0;
-  amrex::Real x36 =
-    exp(M_LN10 * (0.43429448190325176 * x25 / x33)) / (1.0 + x23 / kf_qss[2]);
-  amrex::Real x38 = refC * x36 * exp(x18 + x19);
-  amrex::Real x40 = -kf_qss[10] * sc[2] - kf_qss[14] * sc[1] -
+  amrex::Real x36 = exp(M_LN10 * (0.43429448190325176 * x23 / x32)) /
+                    (1.0 + 1.27e+20 * x13 * exp(x17) / kf_qss[2]);
+  amrex::Real x38 = refC * x36 * exp(x16 + x17);
+  amrex::Real x41 = -kf_qss[10] * sc[2] - kf_qss[14] * sc[1] -
                     kf_qss[15] * sc[1] - kf_qss[16] * sc[1] -
                     kf_qss[23] * sc[4] - kf_qss[40] * sc[3] -
-                    1.27e+20 * x15 * x38 + 10.0e-13;
-  const amrex::Real x42 = (kf_qss[16] * sc[5] * x3 + 10.0e-13) / x40;
+                    1.27e+20 * x13 * x38 + 10.0e-13;
+  const amrex::Real x43 = (kf_qss[16] * sc[5] * x2 + 10.0e-13) / x41;
   amrex::Real x45 = g_RT[4] - g_RT[5];
   const amrex::Real x47 = exp(-g_RT[7] + g_RT_qss[1] - x45);
-  amrex::Real x51 =
-    -kf_qss[16] * sc[5] * x3 - kf_qss[18] * sc[4] - kf_qss[20] * sc[5] * x47 -
+  amrex::Real x52 =
+    -kf_qss[16] * sc[5] * x2 - kf_qss[18] * sc[4] - kf_qss[20] * sc[5] * x47 -
     kf_qss[28] * sc[12] - kf_qss[29] * sc[3] - kf_qss[30] * sc[3] -
     kf_qss[31] * sc[0] - kf_qss[32] * sc[5] - kf_qss[33] * sc[8] -
     kf_qss[34] * sc[9] - kf_qss[35] * sc[10] - kf_qss[36] * sc[10] -
     kf_qss[6] * sc[2] + 10.0e-13;
-  amrex::Real x53 = kf_qss[16] * sc[1] + 10.0e-13;
-  amrex::Real x54 = x53 / x51;
-  amrex::Real x55 = -x42 * x54 + 1;
-  amrex::Real x58 = exp(g_RT_qss[0] - g_RT_qss[1]);
-  amrex::Real x63 = kf_qss[28] * sc[12] * x58 + kf_qss[32] * sc[5] * x58 +
-                    kf_qss[34] * sc[9] * x58 + kf_qss[35] * sc[10] * x58 +
+  amrex::Real x54 = kf_qss[16] * sc[1] + 10.0e-13;
+  amrex::Real x55 = x54 / x52;
+  amrex::Real x56 = -x43 * x55 + 1;
+  amrex::Real x59 = exp(g_RT_qss[0] - g_RT_qss[1]);
+  amrex::Real x64 = kf_qss[28] * sc[12] * x59 + kf_qss[32] * sc[5] * x59 +
+                    kf_qss[34] * sc[9] * x59 + kf_qss[35] * sc[10] * x59 +
                     10.0e-13;
-  const amrex::Real x65 = x63 / (x51 * x55);
-  amrex::Real x66 = g_RT[7] - g_RT[8];
-  amrex::Real x68 = g_RT[11] - g_RT_qss[2];
-  amrex::Real x71 = -717.0878352357413 * invT - 2.57 * logT;
-  amrex::Real x73 = 1350000000000.0 * exp(x71);
-  amrex::Real x76 = log(
+  const amrex::Real x66 = x64 / (x52 * x56);
+  const amrex::Real x67 = g_RT[7] - g_RT[8];
+  amrex::Real x69 = g_RT[11] - g_RT_qss[2];
+  amrex::Real x78 =
+    kf_qss[25] * exp(-g_RT[3] + g_RT[4] - g_RT_qss[0] + g_RT_qss[2]);
+  const amrex::Real x82 = exp(g_RT[1] - g_RT[2] - g_RT_qss[0] + g_RT_qss[2]);
+  amrex::Real x87 = g_RT[3] - g_RT[6];
+  amrex::Real x90 = -717.0878352357413 * invT - 2.57 * logT;
+  amrex::Real x92 = 1350000000000.0 * exp(x90);
+  amrex::Real x95 = log(
     exp(-6570.0 * invT) + 0.2176 * exp(-0.0036900369003690036 * T) +
     0.7824 * exp(-0.00036297640653357529 * T));
-  amrex::Real x79 = -0.2909773028751787 * x76 +
-                    0.43429448190325176 * log(x15 * x73 / kf_qss[1]) - 0.4;
-  amrex::Real x84 =
-    ((x79) * (x79)) / ((-0.55155399201712974 * x76 - 0.14 * x79 + 0.75) *
-                       (-0.55155399201712974 * x76 - 0.14 * x79 + 0.75)) +
+  amrex::Real x97 = -0.2909773028751787 * x95 +
+                    0.43429448190325176 * log(x13 * x92 / kf_qss[1]) - 0.4;
+  amrex::Real x102 =
+    ((x97) * (x97)) / ((-0.55155399201712974 * x95 - 0.14 * x97 + 0.75) *
+                       (-0.55155399201712974 * x95 - 0.14 * x97 + 0.75)) +
     1.0;
-  amrex::Real x87 = exp(M_LN10 * (0.43429448190325176 * x76 / x84)) /
-                    (1.0 + x15 * x73 / kf_qss[1]);
-  const amrex::Real x95 = exp(g_RT[1] - g_RT[2] - g_RT_qss[0] + g_RT_qss[2]);
-  const amrex::Real x103 = g_RT[3] - g_RT[6];
-  amrex::Real x107 = -g_RT[0] + g_RT[11] + g_RT[1] - g_RT_qss[2];
-  amrex::Real x113 =
-    kf_qss[25] * exp(-g_RT[3] + g_RT[4] - g_RT_qss[0] + g_RT_qss[2]);
-  amrex::Real x115 = -kf_qss[11] * sc[6] * exp(-x103 - x68) -
-                     kf_qss[12] * sc[1] - kf_qss[13] * sc[0] * exp(-x107) -
-                     kf_qss[21] * sc[4] - kf_qss[22] * sc[5] * exp(-x45 - x68) -
-                     kf_qss[37] * sc[7] - kf_qss[38] * sc[8] * exp(-x66 - x68) -
-                     kf_qss[39] * sc[3] - kf_qss[3] * sc[5] - kf_qss[4] * x14 -
-                     kf_qss[5] * sc[1] * x95 - kf_qss[7] * sc[2] -
-                     kf_qss[8] * sc[2] -
-                     kf_qss[9] * sc[4] * exp(-g_RT[2] + g_RT[4] - x68) -
-                     sc[1] * x15 * x73 * x87 - sc[4] * x113 + 10.0e-13;
-  const amrex::Real x120 =
-    (kf_qss[25] * sc[3] + kf_qss[5] * sc[2] + 10.0e-13) / x115;
-  amrex::Real x122 = -618.9600262034819 * invT - 3.14 * logT;
-  amrex::Real x124 = 3200000000000000.0 * exp(x122);
-  amrex::Real x127 = log(
+  amrex::Real x106 = exp(M_LN10 * (0.43429448190325176 * x95 / x102)) /
+                     (1.0 + x13 * x92 / kf_qss[1]);
+  amrex::Real x111 = g_RT[2] - g_RT[4];
+  amrex::Real x115 = -g_RT[0] + g_RT[11] + g_RT[1] - g_RT_qss[2];
+  amrex::Real x117 = -kf_qss[11] * sc[6] * exp(-x69 - x87) -
+                     kf_qss[12] * sc[1] - kf_qss[13] * sc[0] * exp(-x115) -
+                     kf_qss[21] * sc[4] - kf_qss[22] * sc[5] * exp(-x45 - x69) -
+                     kf_qss[37] * sc[7] - kf_qss[38] * sc[8] * exp(-x67 - x69) -
+                     kf_qss[39] * sc[3] - kf_qss[3] * sc[5] - kf_qss[4] * x12 -
+                     kf_qss[5] * sc[1] * x82 - kf_qss[7] * sc[2] -
+                     kf_qss[8] * sc[2] - kf_qss[9] * sc[4] * exp(-x111 - x69) -
+                     sc[1] * x106 * x13 * x92 - sc[4] * x78 + 10.0e-13;
+  const amrex::Real x122 =
+    (kf_qss[25] * sc[3] + kf_qss[5] * sc[2] + 10.0e-13) / x117;
+  amrex::Real x124 = 0.43429448190325176 / x13;
+  amrex::Real x126 = x124 * ((x97) * (x97)) /
+                     ((-0.55155399201712974 * x95 - 0.14 * x97 + 0.75) *
+                      (-0.55155399201712974 * x95 - 0.14 * x97 + 0.75) *
+                      (-0.55155399201712974 * x95 - 0.14 * x97 + 0.75));
+  x97 = x124 * x97 /
+        ((-0.55155399201712974 * x95 - 0.14 * x97 + 0.75) *
+         (-0.55155399201712974 * x95 - 0.14 * x97 + 0.75));
+  amrex::Real x130 = sc[1] * x106 * x13 * x92 * x95 / ((x102) * (x102));
+  amrex::Real x133 = exp(M_LN10 * (0.43429448190325176 * x95 / x102)) * x13 /
+                     (kf_qss[1] * ((1.0 + x13 * x92 / kf_qss[1]) *
+                                   (1.0 + x13 * x92 / kf_qss[1])));
+  amrex::Real x136 =
+    sc[1] * x133 * exp(-1434.1756704714826 * invT - 5.14 * logT);
+  amrex::Real x137 = -2 * kf_qss[4] -
+                     2700000000000.0 * sc[1] * x106 * exp(x90) +
+                     x130 * (0.56 * x126 + 4.0 * x97) + 3.645e+24 * x136;
+  amrex::Real x138 = -kf_qss[13] * exp(-x115) + x137;
+  amrex::Real x142 = -618.9600262034819 * invT - 3.14 * logT;
+  amrex::Real x144 = 3200000000000000.0 * exp(x142);
+  amrex::Real x147 = log(
     exp(-5590.0 * invT) + 0.32 * exp(-0.01282051282051282 * T) +
     0.68 * exp(-0.00050125313283208019 * T));
-  amrex::Real x130 = -0.2909773028751787 * x127 +
-                     0.43429448190325176 * log(x124 * x15 / kf_qss[0]) - 0.4;
-  amrex::Real x135 =
-    ((x130) * (x130)) / ((-0.55155399201712974 * x127 - 0.14 * x130 + 0.75) *
-                         (-0.55155399201712974 * x127 - 0.14 * x130 + 0.75) *
-                         (-0.55155399201712974 * x127 - 0.14 * x130 + 0.75));
-  amrex::Real x136 = 0.43429448190325176 / x15;
-  amrex::Real x139 =
-    x130 / ((-0.55155399201712974 * x127 - 0.14 * x130 + 0.75) *
-            (-0.55155399201712974 * x127 - 0.14 * x130 + 0.75));
-  x130 =
-    ((x130) * (x130)) / ((-0.55155399201712974 * x127 - 0.14 * x130 + 0.75) *
-                         (-0.55155399201712974 * x127 - 0.14 * x130 + 0.75)) +
+  amrex::Real x150 = -0.2909773028751787 * x147 +
+                     0.43429448190325176 * log(x13 * x144 / kf_qss[0]) - 0.4;
+  amrex::Real x155 =
+    ((x150) * (x150)) / ((-0.55155399201712974 * x147 - 0.14 * x150 + 0.75) *
+                         (-0.55155399201712974 * x147 - 0.14 * x150 + 0.75)) +
     1.0;
-  amrex::Real x145 = exp(M_LN10 * (0.43429448190325176 * x127 / x130)) /
-                     (1.0 + x124 * x15 / kf_qss[0]);
-  amrex::Real x150 = sc[1] * x124 * x127 * x145 * x15 / ((x130) * (x130));
-  amrex::Real x153 = exp(M_LN10 * (0.43429448190325176 * x127 / x130)) * x15 /
-                     (kf_qss[0] * ((1.0 + x124 * x15 / kf_qss[0]) *
-                                   (1.0 + x124 * x15 / kf_qss[0])));
-  amrex::Real x157 =
-    sc[1] * x153 * exp(-1237.9200524069638 * invT - 6.28 * logT);
-  amrex::Real x158 = -6400000000000000.0 * sc[1] * x145 * exp(x122) +
-                     x150 * (0.56 * x135 * x136 + 4.0 * x136 * x139) +
-                     2.048e+31 * x157;
-  amrex::Real x162 = -kf_qss[17] * sc[4] -
+  amrex::Real x158 = exp(M_LN10 * (0.43429448190325176 * x147 / x155)) /
+                     (1.0 + x13 * x144 / kf_qss[0]);
+  amrex::Real x164 = -kf_qss[17] * sc[4] -
                      kf_qss[19] * sc[5] * exp(-g_RT[7] + g_RT_qss[0] - x45) -
                      kf_qss[24] * sc[6] - kf_qss[25] * sc[3] -
                      kf_qss[26] * sc[0] - kf_qss[27] * sc[8] -
-                     kf_qss[28] * sc[12] * x58 - kf_qss[32] * sc[5] * x58 -
-                     kf_qss[34] * sc[9] * x58 - kf_qss[35] * sc[10] * x58 -
-                     kf_qss[5] * sc[2] - sc[1] * x124 * x145 * x15 + 10.0e-13;
-  amrex::Real x165 =
-    (kf_qss[5] * sc[1] * x95 + sc[4] * x113 + 10.0e-13) / ((x162) * (x162));
-  amrex::Real x166 = x120 * x165;
-  amrex::Real x169 =
-    ((x79) * (x79)) / ((-0.55155399201712974 * x76 - 0.14 * x79 + 0.75) *
-                       (-0.55155399201712974 * x76 - 0.14 * x79 + 0.75) *
-                       (-0.55155399201712974 * x76 - 0.14 * x79 + 0.75));
-  x79 = x79 / ((-0.55155399201712974 * x76 - 0.14 * x79 + 0.75) *
-               (-0.55155399201712974 * x76 - 0.14 * x79 + 0.75));
-  amrex::Real x173 = sc[1] * x15 * x73 * x76 * x87 / ((x84) * (x84));
-  amrex::Real x176 = exp(M_LN10 * (0.43429448190325176 * x76 / x84)) * x15 /
-                     (kf_qss[1] * ((1.0 + x15 * x73 / kf_qss[1]) *
-                                   (1.0 + x15 * x73 / kf_qss[1])));
-  amrex::Real x180 =
-    -2 * kf_qss[4] +
-    3.645e+24 * sc[1] * x176 * exp(-1434.1756704714826 * invT - 5.14 * logT) -
-    2700000000000.0 * sc[1] * x87 * exp(x71) +
-    x173 * (0.56 * x136 * x169 + 4.0 * x136 * x79);
-  amrex::Real x181 = -kf_qss[13] * exp(-x107) + x180;
-  amrex::Real x183 = (kf_qss[5] * sc[1] * x95 + sc[4] * x113 + 10.0e-13) / x162;
-  amrex::Real x186 = x183 *
+                     kf_qss[28] * sc[12] * x59 - kf_qss[32] * sc[5] * x59 -
+                     kf_qss[34] * sc[9] * x59 - kf_qss[35] * sc[10] * x59 -
+                     kf_qss[5] * sc[2] - sc[1] * x13 * x144 * x158 + 10.0e-13;
+  amrex::Real x166 = kf_qss[5] * sc[1] * x82 + sc[4] * x78 + 10.0e-13;
+  amrex::Real x167 = x166 / x164;
+  amrex::Real x168 = x167 *
                      (kf_qss[25] * sc[3] + kf_qss[5] * sc[2] + 10.0e-13) /
-                     ((x115) * (x115));
+                     ((x117) * (x117));
+  amrex::Real x170 = x124 * ((x150) * (x150)) /
+                     ((-0.55155399201712974 * x147 - 0.14 * x150 + 0.75) *
+                      (-0.55155399201712974 * x147 - 0.14 * x150 + 0.75) *
+                      (-0.55155399201712974 * x147 - 0.14 * x150 + 0.75));
+  x150 = x124 * x150 /
+         ((-0.55155399201712974 * x147 - 0.14 * x150 + 0.75) *
+          (-0.55155399201712974 * x147 - 0.14 * x150 + 0.75));
+  amrex::Real x174 = sc[1] * x13 * x144 * x147 * x158 / ((x155) * (x155));
+  amrex::Real x177 = exp(M_LN10 * (0.43429448190325176 * x147 / x155)) * x13 /
+                     (kf_qss[0] * ((1.0 + x13 * x144 / kf_qss[0]) *
+                                   (1.0 + x13 * x144 / kf_qss[0])));
+  amrex::Real x181 =
+    sc[1] * x177 * exp(-1237.9200524069638 * invT - 6.28 * logT);
+  amrex::Real x182 = -6400000000000000.0 * sc[1] * x158 * exp(x142) +
+                     x174 * (4.0 * x150 + 0.56 * x170) + 2.048e+31 * x181;
+  amrex::Real x186 = x122 * x166 / ((x164) * (x164));
   amrex::Real x187 = kf_qss[28] * sc[12] + kf_qss[32] * sc[5] +
                      kf_qss[34] * sc[9] + kf_qss[35] * sc[10] + 10.0e-13;
-  amrex::Real x189 = x187 * x65 / ((x162) * (x162));
-  amrex::Real x191 =
-    ((x28) * (x28)) / ((-0.55155399201712974 * x25 - 0.14 * x28 + 0.75) *
-                       (-0.55155399201712974 * x25 - 0.14 * x28 + 0.75) *
-                       (-0.55155399201712974 * x25 - 0.14 * x28 + 0.75));
-  x28 = x28 / ((-0.55155399201712974 * x25 - 0.14 * x28 + 0.75) *
-               (-0.55155399201712974 * x25 - 0.14 * x28 + 0.75));
-  amrex::Real x197 = 1.27e+20 * x15 * x25 * x38 / ((x33) * (x33));
-  amrex::Real x198 =
-    exp(M_LN10 * (0.43429448190325176 * x25 / x33)) /
-    (kf_qss[2] * ((1.0 + x23 / kf_qss[2]) * (1.0 + x23 / kf_qss[2])));
-  const amrex::Real x200 = refC * x15;
-  amrex::Real x201 = x200 * exp(-6572.0471074938814 * invT - 9.64 * logT + x18);
-  amrex::Real x203 = x197 * (0.56 * x136 * x191 + 4.0 * x136 * x28) +
-                     3.2258e+40 * x198 * x201 - 2.54e+20 * x38;
-  amrex::Real x205 = (kf_qss[16] * sc[5] * x3 + 10.0e-13) / ((x40) * (x40));
-  amrex::Real x206 = x205 * x54;
-  amrex::Real x210 = x42 * x53 / ((x51) * (x51));
-  amrex::Real x215 = x187 * x63 / (x162 * x51 * ((x55) * (x55)));
-  amrex::Real x217 = x187 / (x162 * x55);
-  amrex::Real x219 = x217 * x63 / ((x51) * (x51));
-  amrex::Real x223 = kf_qss[40] * exp(g_RT[11] - g_RT_qss[3] - x103);
-  const amrex::Real x225 = exp(g_RT[11] - g_RT_qss[3] - x45);
-  const amrex::Real x230 = exp(-g_RT[1] + g_RT[4] + g_RT[7] - g_RT_qss[3]);
-  const amrex::Real x234 = exp(g_RT[0] + g_RT[11] - g_RT[1] - g_RT_qss[3]);
-  const amrex::Real x237 = exp(g_RT[11] - g_RT[2] + g_RT[4] - g_RT_qss[3]);
-  amrex::Real x243 =
-    kf_qss[10] * sc[11] * sc[4] * x237 + kf_qss[14] * sc[0] * sc[11] * x234 +
-    kf_qss[15] * sc[4] * sc[7] * x230 + kf_qss[23] * sc[11] * sc[5] * x225 +
-    sc[11] * sc[1] * x23 * x36 + sc[11] * sc[6] * x223 + 10.0e-13;
-  const amrex::Real x244 = x243 / x40;
-  const amrex::Real x247 = exp(-g_RT[0] + g_RT[1] + g_RT[7] - g_RT_qss[1]);
-  const amrex::Real x252 = exp(-g_RT[3] + g_RT[5] + g_RT[9] - g_RT_qss[1]);
-  const amrex::Real x255 =
+  amrex::Real x189 = x187 * x66 / ((x164) * (x164));
+  amrex::Real x192 = x187 / (x164 * x56);
+  amrex::Real x194 = x192 * x64 / ((x52) * (x52));
+  amrex::Real x196 = x124 * ((x26) * (x26)) /
+                     ((-0.55155399201712974 * x23 - 0.14 * x26 + 0.75) *
+                      (-0.55155399201712974 * x23 - 0.14 * x26 + 0.75) *
+                      (-0.55155399201712974 * x23 - 0.14 * x26 + 0.75));
+  x26 = x124 * x26 /
+        ((-0.55155399201712974 * x23 - 0.14 * x26 + 0.75) *
+         (-0.55155399201712974 * x23 - 0.14 * x26 + 0.75));
+  amrex::Real x200 = 1.27e+20 * x13 * x23 * x38 / ((x32) * (x32));
+  amrex::Real x201 =
+    exp(M_LN10 * (0.43429448190325176 * x23 / x32)) /
+    (kf_qss[2] * ((1.0 + 1.27e+20 * x13 * exp(x17) / kf_qss[2]) *
+                  (1.0 + 1.27e+20 * x13 * exp(x17) / kf_qss[2])));
+  const amrex::Real x203 = refC * x13;
+  amrex::Real x204 = x203 * exp(-6572.0471074938814 * invT - 9.64 * logT + x16);
+  amrex::Real x206 = x200 * (0.56 * x196 + 4.0 * x26) +
+                     3.2258e+40 * x201 * x204 - 2.54e+20 * x38;
+  amrex::Real x208 = (kf_qss[16] * sc[5] * x2 + 10.0e-13) / ((x41) * (x41));
+  amrex::Real x209 = x208 * x55;
+  amrex::Real x212 = x43 * x54 / ((x52) * (x52));
+  amrex::Real x216 = x187 * x64 / (x164 * x52 * ((x56) * (x56)));
+  const amrex::Real x219 = exp(g_RT[11] - g_RT_qss[3] - x111);
+  const amrex::Real x222 = exp(g_RT[11] - g_RT_qss[3] - x45);
+  amrex::Real x226 = kf_qss[40] * exp(g_RT[11] - g_RT_qss[3] - x87);
+  const amrex::Real x229 = exp(g_RT[0] + g_RT[11] - g_RT[1] - g_RT_qss[3]);
+  amrex::Real x232 = sc[11] * sc[1];
+  amrex::Real x233 = 1.27e+20 * x13 * x36 * exp(x17);
+  const amrex::Real x237 = exp(-g_RT[1] + g_RT[4] + g_RT[7] - g_RT_qss[3]);
+  amrex::Real x240 =
+    kf_qss[10] * sc[11] * sc[4] * x219 + kf_qss[14] * sc[0] * sc[11] * x229 +
+    kf_qss[15] * sc[4] * sc[7] * x237 + kf_qss[23] * sc[11] * sc[5] * x222 +
+    sc[11] * sc[6] * x226 + x232 * x233 + 10.0e-13;
+  const amrex::Real x241 = x240 / x41;
+  const amrex::Real x244 = exp(-g_RT[3] + g_RT[5] + g_RT[9] - g_RT_qss[1]);
+  const amrex::Real x247 = exp(g_RT[0] - g_RT[2] + g_RT[9] - g_RT_qss[1]);
+  const amrex::Real x251 = -2.0 * g_RT[7] + g_RT[8];
+  const amrex::Real x255 = exp(g_RT[11] + g_RT[1] - g_RT[4] - g_RT_qss[1]);
+  const amrex::Real x260 = refCinv * sc[1] * sc[9];
+  const amrex::Real x261 =
     exp(g_RT[1] - g_RT[3] + g_RT[4] + g_RT[9] - g_RT_qss[1]);
-  const amrex::Real x257 = refCinv * sc[1];
-  const amrex::Real x260 = exp(-g_RT[10] + g_RT[11] + g_RT[9] - g_RT_qss[1]);
-  const amrex::Real x265 = exp(g_RT[11] + g_RT[1] - g_RT[4] - g_RT_qss[1]);
-  const amrex::Real x269 = -2.0 * g_RT[7] + g_RT[8];
-  const amrex::Real x272 = exp(g_RT[0] - g_RT[2] + g_RT[9] - g_RT_qss[1]);
-  amrex::Real x275 =
-    kf_qss[18] * sc[11] * sc[1] * x265 + kf_qss[20] * sc[4] * sc[7] +
-    kf_qss[29] * sc[4] * sc[9] * x255 * x257 +
-    kf_qss[30] * sc[5] * sc[9] * x252 + kf_qss[31] * sc[1] * sc[7] * x247 +
-    kf_qss[33] * ((sc[7]) * (sc[7])) * exp(-g_RT_qss[1] - x269) +
-    kf_qss[36] * sc[11] * sc[9] * x260 + kf_qss[6] * sc[0] * sc[9] * x272 +
+  const amrex::Real x264 = exp(-g_RT[10] + g_RT[11] + g_RT[9] - g_RT_qss[1]);
+  const amrex::Real x269 = exp(-g_RT[0] + g_RT[1] + g_RT[7] - g_RT_qss[1]);
+  amrex::Real x272 =
+    kf_qss[18] * sc[11] * sc[1] * x255 + kf_qss[20] * sc[4] * sc[7] +
+    kf_qss[29] * sc[4] * x260 * x261 + kf_qss[30] * sc[5] * sc[9] * x244 +
+    kf_qss[31] * sc[1] * sc[7] * x269 +
+    kf_qss[33] * ((sc[7]) * (sc[7])) * exp(-g_RT_qss[1] - x251) +
+    kf_qss[36] * sc[11] * sc[9] * x264 + kf_qss[6] * sc[0] * sc[9] * x247 +
     10.0e-13;
-  amrex::Real x276 = x244 * x54 - x275 / x51;
-  amrex::Real x277 = -g_RT[9] + g_RT_qss[2];
-  amrex::Real x279 = kf_qss[39] * exp(-x103 - x277);
-  const amrex::Real x281 = refC * sc[11];
-  amrex::Real x283 = x87 * exp(g_RT[11] - g_RT[1] - g_RT_qss[2] + x71);
-  amrex::Real x288 = exp(g_RT[1] - x277);
-  const amrex::Real x290 = exp(-g_RT[2] + g_RT[4] - x277);
+  amrex::Real x273 = x241 * x55 - x272 / x52;
+  amrex::Real x278 = exp(g_RT[1] + g_RT[9] - g_RT_qss[2]);
+  amrex::Real x280 = -g_RT[9] + g_RT_qss[2];
+  amrex::Real x282 = kf_qss[39] * exp(-x280 - x87);
+  const amrex::Real x285 = refC * sc[11];
+  amrex::Real x287 = x106 * exp(g_RT[11] - g_RT[1] - g_RT_qss[2] + x90);
   const amrex::Real x294 = exp(g_RT[10] + g_RT[1] - g_RT[2] - g_RT_qss[2]);
-  const amrex::Real x298 = exp(-x277 - x45);
-  const amrex::Real x303 = exp(g_RT[0] - g_RT[1] - x277);
-  const amrex::Real x307 = exp(-x277 - x66);
-  amrex::Real x311 =
-    kf_qss[11] * sc[11] * sc[3] + kf_qss[12] * sc[0] * sc[9] * x303 +
-    kf_qss[13] * sc[11] * sc[1] + kf_qss[21] * sc[5] * sc[9] * x298 +
-    kf_qss[22] * sc[11] * sc[4] + kf_qss[37] * sc[8] * sc[9] * x307 +
-    kf_qss[38] * sc[11] * sc[7] + kf_qss[3] * sc[5] * sc[9] * x257 * x288 +
-    kf_qss[4] * sc[9] * x14 * x257 * x288 + kf_qss[7] * sc[4] * sc[9] * x290 +
+  const amrex::Real x297 = exp(-x280 - x67);
+  const amrex::Real x300 = exp(-x280 - x45);
+  const amrex::Real x303 = exp(-x111 - x280);
+  const amrex::Real x306 = exp(g_RT[0] - g_RT[1] - x280);
+  amrex::Real x310 =
+    kf_qss[11] * sc[11] * sc[3] + kf_qss[12] * sc[0] * sc[9] * x306 +
+    kf_qss[13] * sc[11] * sc[1] + kf_qss[21] * sc[5] * sc[9] * x300 +
+    kf_qss[22] * sc[11] * sc[4] + kf_qss[37] * sc[8] * sc[9] * x297 +
+    kf_qss[38] * sc[11] * sc[7] + kf_qss[3] * sc[5] * x260 * x278 +
+    kf_qss[4] * x12 * x260 * x278 + kf_qss[7] * sc[4] * sc[9] * x303 +
     kf_qss[8] * sc[10] * sc[1] * x294 + kf_qss[9] * sc[11] * sc[2] +
-    sc[6] * sc[9] * x279 + 1350000000000.0 * x15 * x281 * x283 + 10.0e-13;
-  const amrex::Real x312 = x311 / x115;
-  amrex::Real x316 =
+    sc[6] * sc[9] * x282 + 1350000000000.0 * x13 * x285 * x287 + 10.0e-13;
+  const amrex::Real x311 = x310 / x117;
+  const amrex::Real x313 = exp(g_RT[11] + g_RT[1] - g_RT[4] - g_RT_qss[0]);
+  const amrex::Real x316 = -g_RT[1] + g_RT[7] - g_RT_qss[0];
+  amrex::Real x319 = refC * sc[7] * exp(x142 + x316);
+  const amrex::Real x324 = exp(g_RT[11] + g_RT[4] - g_RT[6] - g_RT_qss[0]);
+  amrex::Real x330 =
     kf_qss[26] * exp(-g_RT[0] + g_RT[1] + g_RT[7] - g_RT_qss[0]);
-  const amrex::Real x319 = exp(g_RT[11] + g_RT[4] - g_RT[6] - g_RT_qss[0]);
-  const amrex::Real x323 = exp(g_RT[11] + g_RT[1] - g_RT[4] - g_RT_qss[0]);
-  amrex::Real x326 = -g_RT[1] + g_RT[7] - g_RT_qss[0];
-  amrex::Real x329 = 3200000000000000.0 * x145 * exp(x122 + x326);
-  amrex::Real x332 =
-    kf_qss[17] * sc[11] * sc[1] * x323 + kf_qss[19] * sc[4] * sc[7] +
-    kf_qss[24] * sc[11] * sc[4] * x319 +
-    kf_qss[27] * ((sc[7]) * (sc[7])) * exp(-g_RT_qss[0] - x269) +
-    sc[1] * sc[7] * x316 + sc[7] * x200 * x329 + 10.0e-13;
-  amrex::Real x335 = (x183 * x312 - x217 * x276 - x332 / x162) /
-                     ((-x120 * x183 + 1 - x187 * x65 / x162) *
-                      (-x120 * x183 + 1 - x187 * x65 / x162));
-  const amrex::Real x336 =
-    x335 *
-    (-kf_qss[31] * x219 + x166 * (-kf_qss[26] + x158) + x181 * x186 +
-     x189 * (-kf_qss[26] + x158) + x215 * (-kf_qss[31] * x210 + x203 * x206));
-  amrex::Real x337 = x332 / ((x162) * (x162));
-  x130 = sc[7] * x127 * x200 * x329 / ((x130) * (x130));
-  amrex::Real x341 =
-    refC * sc[7] * exp(-1237.9200524069638 * invT - 6.28 * logT + x326);
-  amrex::Real x343 =
-    -(6400000000000000.0 * refC * sc[7] * x145 * exp(x122 + x326) -
-      x130 * (0.56 * x135 * x136 + 4.0 * x136 * x139) -
-      2.048e+31 * x153 * x341) /
-    x162;
-  x84 = 1350000000000.0 * x15 * x281 * x283 * x76 / ((x84) * (x84));
-  amrex::Real x346 = x281 * exp(
+  amrex::Real x333 =
+    kf_qss[17] * sc[11] * sc[1] * x313 + kf_qss[19] * sc[4] * sc[7] +
+    kf_qss[24] * sc[11] * sc[4] * x324 +
+    kf_qss[27] * ((sc[7]) * (sc[7])) * exp(-g_RT_qss[0] - x251) +
+    sc[1] * sc[7] * x330 + 3200000000000000.0 * x13 * x158 * x319 + 10.0e-13;
+  amrex::Real x336 = (x167 * x311 - x192 * x273 - x333 / x164) /
+                     ((-x122 * x167 + 1 - x187 * x66 / x164) *
+                      (-x122 * x167 + 1 - x187 * x66 / x164));
+  const amrex::Real x337 =
+    x336 *
+    (-kf_qss[31] * x194 + x138 * x168 + x186 * (-kf_qss[26] + x182) +
+     x189 * (-kf_qss[26] + x182) + x216 * (-kf_qss[31] * x212 + x206 * x209));
+  amrex::Real x338 = x333 / ((x164) * (x164));
+  x102 = 1350000000000.0 * x13 * x285 * x287 * x95 / ((x102) * (x102));
+  amrex::Real x340 = x285 * exp(
                               g_RT[11] - g_RT[1] - g_RT_qss[2] -
                               1434.1756704714826 * invT - 5.14 * logT);
-  amrex::Real x347 = 2 * kf_qss[4] * sc[9] * x257 * x288 -
-                     3.645e+24 * x176 * x346 + 2700000000000.0 * x281 * x283 -
-                     x84 * (0.56 * x136 * x169 + 4.0 * x136 * x79);
-  amrex::Real x349 = x165 * x312;
-  x311 = x311 / ((x115) * (x115));
-  amrex::Real x353 = x187 * x276 / (((x162) * (x162)) * x55);
-  amrex::Real x354 = x187 * x276 / (x162 * ((x55) * (x55)));
-  x33 = sc[11] * sc[1] * x23 * x25 * x36 / ((x33) * (x33));
-  amrex::Real x359 =
-    sc[11] * sc[1] * x15 * exp(-6572.0471074938814 * invT - 9.64 * logT);
-  amrex::Real x361 = sc[11] * sc[1] * x36 * exp(x19);
-  amrex::Real x362 = -3.2258e+40 * x198 * x359 -
-                     x33 * (0.56 * x136 * x191 + 4.0 * x136 * x28) +
-                     2.54e+20 * x361;
-  x275 = x275 / ((x51) * (x51));
-  x243 = x243 / ((x40) * (x40));
-  amrex::Real x368 = x244 * x53 / ((x51) * (x51));
-  amrex::Real x369 = -kf_qss[31] * x275 + kf_qss[31] * x368 -
-                     kf_qss[6] * sc[9] * x272 / x51 - x203 * x243 * x54 +
-                     x54 * (kf_qss[14] * sc[11] * x234 + x362) / x40;
-  amrex::Real x370 = (1.0 / ((-x120 * x183 + 1 - x187 * x65 / x162)));
+  amrex::Real x342 = 2 * kf_qss[4] * x260 * x278 -
+                     x102 * (0.56 * x126 + 4.0 * x97) -
+                     3.645e+24 * x133 * x340 + 2700000000000.0 * x285 * x287;
+  x310 = x310 / ((x117) * (x117));
+  x166 = x166 * x311 / ((x164) * (x164));
+  amrex::Real x348 = x187 * x273 / (((x164) * (x164)) * x56);
+  x155 = 3200000000000000.0 * x13 * x147 * x158 * x319 / ((x155) * (x155));
+  amrex::Real x350 =
+    refC * sc[7] * exp(-1237.9200524069638 * invT - 6.28 * logT + x316);
+  amrex::Real x353 =
+    -(-x155 * (4.0 * x150 + 0.56 * x170) + 6400000000000000.0 * x158 * x319 -
+      2.048e+31 * x177 * x350) /
+    x164;
+  x272 = x272 / ((x52) * (x52));
+  x32 = x23 * x232 * x233 / ((x32) * (x32));
+  amrex::Real x358 = x13 * x232 * exp(-6572.0471074938814 * invT - 9.64 * logT);
+  amrex::Real x362 = -3.2258e+40 * x201 * x358 +
+                     2.54e+20 * x232 * x36 * exp(x17) -
+                     x32 * (0.56 * x196 + 4.0 * x26);
+  x240 = x240 / ((x41) * (x41));
+  amrex::Real x367 = x241 * x54 / ((x52) * (x52));
+  amrex::Real x368 = -kf_qss[31] * x272 + kf_qss[31] * x367 -
+                     kf_qss[6] * sc[9] * x247 / x52 - x206 * x240 * x55 +
+                     x55 * (kf_qss[14] * sc[11] * x229 + x362) / x41;
+  amrex::Real x369 = x187 * x273 / (x164 * ((x56) * (x56)));
+  amrex::Real x370 = (1.0 / ((-x122 * x167 + 1 - x187 * x66 / x164)));
   const amrex::Real x371 =
-    x370 * (-x181 * x183 * x311 - x217 * x369 + x337 * (-kf_qss[26] + x158) +
-            x343 - x349 * (-kf_qss[26] + x158) + x353 * (-kf_qss[26] + x158) +
-            x354 * (-kf_qss[31] * x210 + x203 * x206) +
-            x183 * (kf_qss[12] * sc[9] * x303 + x347) / x115);
-  amrex::Real x377 =
-    -sc[1] * x124 * x145 +
-    1.024e+31 * sc[1] * x153 * exp(-1237.9200524069638 * invT - 6.28 * logT) +
-    x150 * (0.28 * x135 * x136 + 2.0 * x136 * x139);
-  x124 = -x124 * x145 * x15 + x377;
-  amrex::Real x380 =
-    sc[1] * x176 * exp(-1434.1756704714826 * invT - 5.14 * logT);
-  amrex::Real x381 = -kf_qss[4] - sc[1] * x73 * x87 +
-                     x173 * (0.28 * x136 * x169 + 2.0 * x136 * x79) +
-                     1.8225e+24 * x380;
-  x73 = -kf_qss[12] - kf_qss[5] * x95 - x15 * x73 * x87 + x381;
-  amrex::Real x386 = x197 * (0.28 * x136 * x191 + 2.0 * x136 * x28) +
-                     1.6129e+40 * x198 * x201 - 1.27e+20 * x38;
-  amrex::Real x387 = -kf_qss[14] - kf_qss[15] - kf_qss[16] + x386;
-  amrex::Real x388 = -kf_qss[16] * x42 / x51 + x206 * x387;
-  const amrex::Real x389 =
-    x335 * (-kf_qss[5] * x120 * x95 / x162 + x124 * x166 + x124 * x189 +
-            x186 * x73 + x215 * x388);
-  amrex::Real x390 = refC * sc[7] * x329 -
-                     x130 * (0.28 * x135 * x136 + 2.0 * x136 * x139) -
-                     1.024e+31 * x153 * x341;
-  amrex::Real x396 = kf_qss[4] * sc[9] * x257 * x288 -
-                     1.8225e+24 * x176 * x346 + 1350000000000.0 * x281 * x283 -
-                     x84 * (0.28 * x136 * x169 + 2.0 * x136 * x79);
-  amrex::Real x397 =
-    (kf_qss[13] * sc[11] + kf_qss[3] * refCinv * sc[5] * sc[9] * x288 +
-     kf_qss[4] * refCinv * sc[9] * x14 * x288 + kf_qss[8] * sc[10] * x294 +
-     x396) /
-    x115;
-  amrex::Real x401 = -1.6129e+40 * x198 * x359 -
-                     x33 * (0.28 * x136 * x191 + 2.0 * x136 * x28) +
-                     1.27e+20 * x361;
-  const amrex::Real x404 =
-    (kf_qss[16] * x244 / x51 - x243 * x387 * x54 -
-     (kf_qss[18] * sc[11] * x265 + kf_qss[29] * refCinv * sc[4] * sc[9] * x255 +
-      kf_qss[31] * sc[7] * x247) /
-       x51 +
-     x54 * (sc[11] * x23 * x36 + x401) / x40) /
-    x55;
-  x124 = x370 * (kf_qss[5] * x312 * x95 / x162 + x124 * x337 - x124 * x349 +
-                 x124 * x353 - x183 * x311 * x73 + x183 * x397 + x354 * x388 -
-                 x187 * x404 / x162 -
-                 (kf_qss[17] * sc[11] * x323 + sc[7] * x316 + x390) / x162);
-  amrex::Real x407 = -kf_qss[7] - kf_qss[8] + x381;
-  amrex::Real x412 =
-    -kf_qss[6] * x42 * x53 / ((x51) * (x51)) + x206 * (-kf_qss[10] + x386);
-  const amrex::Real x413 = x335 * (-kf_qss[5] * x183 / x115 -
-                                   kf_qss[6] * x217 * x63 / ((x51) * (x51)) +
-                                   x166 * (-kf_qss[5] + x377) + x186 * x407 +
-                                   x189 * (-kf_qss[5] + x377) + x215 * x412);
-  amrex::Real x420 = kf_qss[6] * x244 * x53 / ((x51) * (x51)) -
-                     kf_qss[6] * x275 - x243 * x54 * (-kf_qss[10] + x386) +
-                     x401 * x54 / x40;
-  const amrex::Real x421 =
+    x370 * (-x138 * x167 * x310 - x166 * (-kf_qss[26] + x182) - x192 * x368 +
+            x338 * (-kf_qss[26] + x182) + x348 * (-kf_qss[26] + x182) + x353 +
+            x369 * (-kf_qss[31] * x212 + x206 * x209) +
+            x167 * (kf_qss[12] * sc[9] * x306 + x342) / x117);
+  amrex::Real x374 =
+    -sc[1] * x144 * x158 + x174 * (2.0 * x150 + 0.28 * x170) + 1.024e+31 * x181;
+  x144 = -x13 * x144 * x158 + x374;
+  amrex::Real x378 =
+    -kf_qss[4] - sc[1] * x106 * x92 +
+    1.8225e+24 * sc[1] * x133 * exp(-1434.1756704714826 * invT - 5.14 * logT) +
+    x130 * (0.28 * x126 + 2.0 * x97);
+  x92 = -kf_qss[12] - kf_qss[5] * x82 - x106 * x13 * x92 + x378;
+  amrex::Real x383 = x200 * (0.28 * x196 + 2.0 * x26) +
+                     1.6129e+40 * x201 * x204 - 1.27e+20 * x38;
+  amrex::Real x384 = -kf_qss[14] - kf_qss[15] - kf_qss[16] + x383;
+  amrex::Real x385 = -kf_qss[16] * x43 / x52 + x209 * x384;
+  const amrex::Real x386 =
+    x336 * (-kf_qss[5] * x122 * x82 / x164 + x144 * x186 + x144 * x189 +
+            x168 * x92 + x216 * x385);
+  amrex::Real x387 = -x155 * (2.0 * x150 + 0.28 * x170) +
+                     3200000000000000.0 * x158 * x319 - 1.024e+31 * x177 * x350;
+  amrex::Real x392 = kf_qss[4] * x260 * x278 -
+                     x102 * (0.28 * x126 + 2.0 * x97) -
+                     1.8225e+24 * x133 * x340 + 1350000000000.0 * x285 * x287;
+  amrex::Real x393 =
+    (kf_qss[13] * sc[11] + kf_qss[3] * refCinv * sc[5] * sc[9] * x278 +
+     kf_qss[4] * refCinv * sc[9] * x12 * x278 + kf_qss[8] * sc[10] * x294 +
+     x392) /
+    x117;
+  amrex::Real x396 = -1.6129e+40 * x201 * x358 +
+                     1.27e+20 * x232 * x36 * exp(x17) -
+                     x32 * (0.28 * x196 + 2.0 * x26);
+  const amrex::Real x399 =
+    (kf_qss[16] * x241 / x52 - x240 * x384 * x55 -
+     (kf_qss[18] * sc[11] * x255 + kf_qss[29] * refCinv * sc[4] * sc[9] * x261 +
+      kf_qss[31] * sc[7] * x269) /
+       x52 +
+     x55 * (sc[11] * x233 + x396) / x41) /
+    x56;
+  x144 = x370 * (kf_qss[5] * x311 * x82 / x164 - x144 * x166 + x144 * x338 +
+                 x144 * x348 - x167 * x310 * x92 + x167 * x393 + x369 * x385 -
+                 x187 * x399 / x164 -
+                 (kf_qss[17] * sc[11] * x313 + sc[7] * x330 + x387) / x164);
+  amrex::Real x402 = -kf_qss[7] - kf_qss[8] + x378;
+  amrex::Real x405 = -kf_qss[6] * x212 + x209 * (-kf_qss[10] + x383);
+  const amrex::Real x406 = x336 * (-kf_qss[5] * x167 / x117 - kf_qss[6] * x194 +
+                                   x168 * x402 + x186 * (-kf_qss[5] + x374) +
+                                   x189 * (-kf_qss[5] + x374) + x216 * x405);
+  amrex::Real x413 = -kf_qss[6] * x272 + kf_qss[6] * x367 -
+                     x240 * x55 * (-kf_qss[10] + x383) + x396 * x55 / x41;
+  const amrex::Real x414 =
     x370 *
-    (-x183 * x311 * x407 - x217 * x420 + x337 * (-kf_qss[5] + x377) -
-     x349 * (-kf_qss[5] + x377) + x353 * (-kf_qss[5] + x377) + x354 * x412 -
-     x390 / x162 + x183 * (kf_qss[9] * sc[11] + x396) / x115);
-  amrex::Real x424 = -kf_qss[29] - kf_qss[30];
-  amrex::Real x426 = x206 * (-kf_qss[40] + x386) + x210 * x424;
-  const amrex::Real x427 =
-    x335 * (-kf_qss[25] * x183 / x115 + x166 * (-kf_qss[25] + x377) +
-            x186 * (-kf_qss[39] + x381) + x189 * (-kf_qss[25] + x377) +
-            x215 * x426 + x219 * x424);
-  amrex::Real x431 = -x243 * x54 * (-kf_qss[40] + x386) + x275 * x424 -
-                     x368 * x424 + x401 * x54 / x40;
-  const amrex::Real x432 =
-    x370 * (-x183 * x311 * (-kf_qss[39] + x381) - x217 * x431 +
-            x337 * (-kf_qss[25] + x377) - x349 * (-kf_qss[25] + x377) +
-            x353 * (-kf_qss[25] + x377) + x354 * x426 - x390 / x162 +
-            x183 * (kf_qss[11] * sc[11] + x396) / x115);
-  amrex::Real x434 =
-    -kf_qss[21] - kf_qss[9] * exp(-g_RT[2] + g_RT[4] - x68) - x113 + x381;
-  amrex::Real x436 = -kf_qss[18] * x210 + x206 * (-kf_qss[23] + x386);
-  const amrex::Real x437 = x335 * (-kf_qss[18] * x219 - x113 * x120 / x162 +
-                                   x166 * (-kf_qss[17] + x377) + x186 * x434 +
-                                   x189 * (-kf_qss[17] + x377) + x215 * x436);
-  amrex::Real x445 =
-    -kf_qss[18] * x275 + kf_qss[18] * x368 - x243 * x54 * (-kf_qss[23] + x386) -
-    (kf_qss[20] * sc[7] + kf_qss[29] * sc[9] * x255 * x257) / x51 +
-    x54 * (kf_qss[10] * sc[11] * x237 + kf_qss[15] * sc[7] * x230 + x401) / x40;
-  x113 =
+    (-x166 * (-kf_qss[5] + x374) - x167 * x310 * x402 - x192 * x413 +
+     x338 * (-kf_qss[5] + x374) + x348 * (-kf_qss[5] + x374) + x369 * x405 -
+     x387 / x164 + x167 * (kf_qss[9] * sc[11] + x392) / x117);
+  amrex::Real x417 = -kf_qss[29] - kf_qss[30];
+  amrex::Real x419 = x209 * (-kf_qss[40] + x383) + x212 * x417;
+  const amrex::Real x420 =
+    x336 * (-kf_qss[25] * x167 / x117 + x168 * (-kf_qss[39] + x378) +
+            x186 * (-kf_qss[25] + x374) + x189 * (-kf_qss[25] + x374) +
+            x194 * x417 + x216 * x419);
+  amrex::Real x424 = -x240 * x55 * (-kf_qss[40] + x383) + x272 * x417 -
+                     x367 * x417 + x396 * x55 / x41;
+  const amrex::Real x425 =
     x370 *
-    (x113 * x312 / x162 - x183 * x311 * x434 - x217 * x445 +
-     x337 * (-kf_qss[17] + x377) - x349 * (-kf_qss[17] + x377) +
-     x353 * (-kf_qss[17] + x377) + x354 * x436 -
-     (kf_qss[19] * sc[7] + kf_qss[24] * sc[11] * x319 + x390) / x162 +
-     x183 * (kf_qss[22] * sc[11] + kf_qss[7] * sc[9] * x290 + x396) / x115);
-  amrex::Real x451 = -kf_qss[22] * exp(-x45 - x68) - kf_qss[3] -
-                     8100000000000.0 * sc[1] * x87 * exp(x71) +
-                     x173 * (1.68 * x136 * x169 + 12.0 * x136 * x79) +
-                     1.0935e+25 * x380;
-  amrex::Real x456 = -kf_qss[19] * exp(-g_RT[7] + g_RT_qss[0] - x45) -
-                     kf_qss[32] * x58 - 1.92e+16 * sc[1] * x145 * exp(x122) +
-                     x150 * (1.68 * x135 * x136 + 12.0 * x136 * x139) +
-                     6.144e+31 * x157;
-  amrex::Real x461 = -7.62e+20 * refC * x36 * exp(x18 + x19) +
-                     x197 * (1.68 * x136 * x191 + 12.0 * x136 * x28) +
-                     9.6774e+40 * x198 * x201;
-  amrex::Real x462 = -kf_qss[16] * x3 - kf_qss[20] * x47 - kf_qss[32];
-  amrex::Real x463 = -kf_qss[16] * x3 * x54 / x40 + x206 * x461 + x210 * x462;
-  const amrex::Real x464 =
-    x335 *
-    (-kf_qss[32] * x217 * x58 / x51 - kf_qss[32] * x65 / x162 + x166 * x456 +
-     x186 * x451 + x189 * x456 + x215 * x463 + x219 * x462);
-  amrex::Real x466 =
-    (kf_qss[21] * sc[9] * x298 + kf_qss[3] * sc[9] * x257 * x288 -
-     1.0935e+25 * x176 * x346 + 8100000000000.0 * x281 * x283 -
-     x84 * (1.68 * x136 * x169 + 12.0 * x136 * x79)) /
-    x115;
-  amrex::Real x471 =
-    (kf_qss[23] * sc[11] * x225 - 9.6774e+40 * x198 * x359 -
-     x33 * (1.68 * x136 * x191 + 12.0 * x136 * x28) + 7.62e+20 * x361) /
-    x40;
-  amrex::Real x473 = -kf_qss[30] * sc[9] * x252 / x51 - x243 * x461 * x54 +
-                     x275 * x462 - x368 * x462 + x471 * x54;
-  x456 = x370 *
-         (-kf_qss[32] * x276 / (x162 * x55) - x183 * x311 * x451 + x183 * x466 -
-          x217 * x473 + x337 * x456 - x349 * x456 + x353 * x456 + x354 * x463 -
-          (1.92e+16 * refC * sc[7] * x145 * exp(x122 + x326) -
-           x130 * (1.68 * x135 * x136 + 12.0 * x136 * x139) -
-           6.144e+31 * x153 * x341) /
-            x162);
-  amrex::Real x476 = -kf_qss[11] * exp(-x103 - x68) + x381;
-  x53 =
-    x187 * x205 * x386 * x53 * x63 / (x162 * ((x51) * (x51)) * ((x55) * (x55)));
-  const amrex::Real x478 = x335 * (x166 * (-kf_qss[24] + x377) + x186 * x476 +
-                                   x189 * (-kf_qss[24] + x377) + x53);
-  amrex::Real x485 = -x243 * x386 * x54;
-  const amrex::Real x486 = (x485 + x54 * (sc[11] * x223 + x401) / x40) / x55;
-  const amrex::Real x487 =
+    (-x166 * (-kf_qss[25] + x374) - x167 * x310 * (-kf_qss[39] + x378) -
+     x192 * x424 + x338 * (-kf_qss[25] + x374) + x348 * (-kf_qss[25] + x374) +
+     x369 * x419 - x387 / x164 + x167 * (kf_qss[11] * sc[11] + x392) / x117);
+  amrex::Real x428 = -kf_qss[21] - kf_qss[9] * exp(-x111 - x69) + x378 - x78;
+  amrex::Real x430 = -kf_qss[18] * x212 + x209 * (-kf_qss[23] + x383);
+  const amrex::Real x431 = x336 * (-kf_qss[18] * x194 - x122 * x78 / x164 +
+                                   x168 * x428 + x186 * (-kf_qss[17] + x374) +
+                                   x189 * (-kf_qss[17] + x374) + x216 * x430);
+  amrex::Real x436 =
+    -kf_qss[18] * x272 + kf_qss[18] * x367 - x240 * x55 * (-kf_qss[23] + x383) -
+    (kf_qss[20] * sc[7] + kf_qss[29] * x260 * x261) / x52 +
+    x55 * (kf_qss[10] * sc[11] * x219 + kf_qss[15] * sc[7] * x237 + x396) / x41;
+  x78 = x370 *
+        (-x166 * (-kf_qss[17] + x374) - x167 * x310 * x428 - x192 * x436 +
+         x338 * (-kf_qss[17] + x374) + x348 * (-kf_qss[17] + x374) +
+         x369 * x430 + x311 * x78 / x164 -
+         (kf_qss[19] * sc[7] + kf_qss[24] * sc[11] * x324 + x387) / x164 +
+         x167 * (kf_qss[22] * sc[11] + kf_qss[7] * sc[9] * x303 + x392) / x117);
+  x181 = -kf_qss[19] * exp(-g_RT[7] + g_RT_qss[0] - x45) - kf_qss[32] * x59 -
+         1.92e+16 * sc[1] * x158 * exp(x142) +
+         x174 * (12.0 * x150 + 1.68 * x170) + 6.144e+31 * x181;
+  amrex::Real x444 = -kf_qss[22] * exp(-x45 - x69) - kf_qss[3] -
+                     8100000000000.0 * sc[1] * x106 * exp(x90) +
+                     x130 * (1.68 * x126 + 12.0 * x97) + 1.0935e+25 * x136;
+  amrex::Real x450 = -7.62e+20 * refC * x36 * exp(x16 + x17) +
+                     x200 * (1.68 * x196 + 12.0 * x26) +
+                     9.6774e+40 * x201 * x204;
+  amrex::Real x451 = -kf_qss[16] * x2 - kf_qss[20] * x47 - kf_qss[32];
+  amrex::Real x452 = -kf_qss[16] * x2 * x55 / x41 + x209 * x450 + x212 * x451;
+  const amrex::Real x453 =
+    x336 *
+    (-kf_qss[32] * x192 * x59 / x52 - kf_qss[32] * x66 / x164 + x168 * x444 +
+     x181 * x186 + x181 * x189 + x194 * x451 + x216 * x452);
+  amrex::Real x454 =
+    (kf_qss[21] * sc[9] * x300 + kf_qss[3] * x260 * x278 -
+     x102 * (1.68 * x126 + 12.0 * x97) - 1.0935e+25 * x133 * x340 +
+     8100000000000.0 * x285 * x287) /
+    x117;
+  amrex::Real x458 =
+    (kf_qss[23] * sc[11] * x222 - 9.6774e+40 * x201 * x358 +
+     7.62e+20 * x232 * x36 * exp(x17) - x32 * (1.68 * x196 + 12.0 * x26)) /
+    x41;
+  amrex::Real x460 = -kf_qss[30] * sc[9] * x244 / x52 - x240 * x450 * x55 +
+                     x272 * x451 - x367 * x451 + x458 * x55;
+  x181 = x370 *
+         (-kf_qss[32] * x273 / (x164 * x56) - x166 * x181 - x167 * x310 * x444 +
+          x167 * x454 + x181 * x338 + x181 * x348 - x192 * x460 + x369 * x452 -
+          (-x155 * (12.0 * x150 + 1.68 * x170) + 1.92e+16 * x158 * x319 -
+           6.144e+31 * x177 * x350) /
+            x164);
+  amrex::Real x463 = -kf_qss[11] * exp(-x69 - x87) + x378;
+  amrex::Real x464 =
+    x187 * x208 * x383 * x54 * x64 / (x164 * ((x52) * (x52)) * ((x56) * (x56)));
+  const amrex::Real x465 = x336 * (x168 * x463 + x186 * (-kf_qss[24] + x374) +
+                                   x189 * (-kf_qss[24] + x374) + x464);
+  amrex::Real x472 = -x240 * x383 * x55;
+  const amrex::Real x473 = (x472 + x55 * (sc[11] * x226 + x396) / x41) / x56;
+  const amrex::Real x474 =
     x370 *
-    (-x183 * x311 * x476 + x206 * x354 * x386 + x337 * (-kf_qss[24] + x377) -
-     x349 * (-kf_qss[24] + x377) + x353 * (-kf_qss[24] + x377) -
-     x187 * x486 / x162 - x390 / x162 + x183 * (sc[9] * x279 + x396) / x115);
-  const amrex::Real x490 =
-    x335 * (x166 * x377 + x186 * (-kf_qss[37] + x381) + x189 * x377 + x53);
-  const amrex::Real x495 =
-    (x485 -
-     (kf_qss[20] * sc[4] + kf_qss[31] * sc[1] * x247 +
-      2.0 * kf_qss[33] * ((sc[7])) * exp(-g_RT_qss[1] - x269)) /
-       x51 +
-     x54 * (kf_qss[15] * sc[4] * x230 + x401) / x40) /
-    x55;
-  x316 = x370 * (-x183 * x311 * (-kf_qss[37] + x381) + x206 * x354 * x386 +
-                 x337 * x377 - x349 * x377 + x353 * x377 - x187 * x495 / x162 -
-                 (kf_qss[19] * sc[4] +
-                  2.0 * kf_qss[27] * ((sc[7])) * exp(-g_RT_qss[0] - x269) +
-                  sc[1] * x316 + x200 * x329 + x390) /
-                   x162 +
-                 x183 * (kf_qss[38] * sc[11] + x396) / x115);
-  x329 = -kf_qss[38] * exp(-x66 - x68) + x180;
-  const amrex::Real x501 =
-    x335 *
-    (-kf_qss[33] * x219 + x166 * (-kf_qss[27] + x158) + x186 * x329 +
-     x189 * (-kf_qss[27] + x158) + x215 * (-kf_qss[33] * x210 + x203 * x206));
-  amrex::Real x505 = -x203 * x243 * x54 + x362 * x54 / x40;
-  const amrex::Real x507 =
+    (-x166 * (-kf_qss[24] + x374) - x167 * x310 * x463 + x209 * x369 * x383 +
+     x338 * (-kf_qss[24] + x374) + x348 * (-kf_qss[24] + x374) -
+     x187 * x473 / x164 - x387 / x164 + x167 * (sc[9] * x282 + x392) / x117);
+  const amrex::Real x477 =
+    x336 * (x168 * (-kf_qss[37] + x378) + x186 * x374 + x189 * x374 + x464);
+  const amrex::Real x482 =
+    (x472 -
+     (kf_qss[20] * sc[4] + kf_qss[31] * sc[1] * x269 +
+      2.0 * kf_qss[33] * ((sc[7])) * exp(-g_RT_qss[1] - x251)) /
+       x52 +
+     x55 * (kf_qss[15] * sc[4] * x237 + x396) / x41) /
+    x56;
+  x330 =
     x370 *
-    (-x183 * x311 * x329 -
-     x217 * (-kf_qss[33] * x275 + kf_qss[33] * x368 + x505) +
-     x337 * (-kf_qss[27] + x158) + x343 - x349 * (-kf_qss[27] + x158) +
-     x353 * (-kf_qss[27] + x158) + x354 * (-kf_qss[33] * x210 + x203 * x206) +
-     x183 * (kf_qss[37] * sc[9] * x307 + x347) / x115);
-  x150 = -kf_qss[34] * x58 - 4800000000000000.0 * sc[1] * x145 * exp(x122) +
-         x150 * (0.42 * x135 * x136 + 3.0 * x136 * x139) + 1.536e+31 * x157;
-  x87 = -1.5 * kf_qss[4] - 2025000000000.0 * sc[1] * x87 * exp(x71) +
-        x173 * (0.42 * x136 * x169 + 3.0 * x136 * x79) + 2.73375e+24 * x380;
-  x38 = x197 * (0.42 * x136 * x191 + 3.0 * x136 * x28) +
-        2.41935e+40 * x198 * x201 - 1.905e+20 * x38;
-  x157 = x335 * (-kf_qss[34] * x217 * x58 / x51 - kf_qss[34] * x219 -
-                 kf_qss[34] * x65 / x162 + x150 * x166 + x150 * x189 +
-                 x186 * x87 + x215 * (-kf_qss[34] * x210 + x206 * x38));
-  x169 =
-    (kf_qss[12] * sc[0] * x303 + kf_qss[21] * sc[5] * x298 +
-     kf_qss[37] * sc[8] * x307 + kf_qss[3] * sc[5] * x257 * x288 +
-     1.5 * kf_qss[4] * sc[9] * x257 * x288 + kf_qss[4] * x14 * x257 * x288 +
-     kf_qss[7] * sc[4] * x290 + sc[6] * x279 - 2.73375e+24 * x176 * x346 +
-     2025000000000.0 * x281 * x283 -
-     x84 * (0.42 * x136 * x169 + 3.0 * x136 * x79)) /
-    x115;
-  x79 = (-2.41935e+40 * x198 * x359 -
-         x33 * (0.42 * x136 * x191 + 3.0 * x136 * x28) + 1.905e+20 * x361) /
-        x40;
-  x173 = -kf_qss[34] * x275 + kf_qss[34] * x368 - x243 * x38 * x54 + x54 * x79 -
-         (kf_qss[29] * sc[4] * x255 * x257 + kf_qss[30] * sc[5] * x252 +
-          kf_qss[36] * sc[11] * x260 + kf_qss[6] * sc[0] * x272) /
-           x51;
-  x122 = x370 * (-kf_qss[34] * x276 / (x162 * x55) + x150 * x337 - x150 * x349 +
-                 x150 * x353 + x169 * x183 - x173 * x217 - x183 * x311 * x87 +
-                 x354 * (-kf_qss[34] * x210 + x206 * x38) -
-                 (4800000000000000.0 * refC * sc[7] * x145 * exp(x122 + x326) -
-                  x130 * (0.42 * x135 * x136 + 3.0 * x136 * x139) -
-                  1.536e+31 * x153 * x341) /
-                   x162);
-  x135 = -kf_qss[35] * x58 + x158;
-  x139 = -kf_qss[35] - kf_qss[36];
-  x145 =
-    x335 * (-kf_qss[35] * x217 * x58 / x51 - kf_qss[35] * x65 / x162 +
-            x120 * x135 * x165 + x135 * x187 * x65 / ((x162) * (x162)) +
-            x139 * x219 + x180 * x186 + x215 * (x139 * x210 + x203 * x206));
-  x153 =
-    x370 * (-kf_qss[35] * x276 / (x162 * x55) - x135 * x165 * x312 +
-            x135 * x337 + x135 * x187 * x276 / (((x162) * (x162)) * x55) -
-            x180 * x183 * x311 - x217 * (x139 * x275 - x139 * x368 + x505) +
-            x343 + x354 * (x139 * x210 + x203 * x206) +
-            x183 * (kf_qss[8] * sc[1] * x294 + x347) / x115);
-  x158 = x335 * (x166 * x377 + x186 * x381 + x189 * x377 + x53);
-  x165 = (kf_qss[11] * sc[3] + kf_qss[13] * sc[1] + kf_qss[22] * sc[4] +
+    (-x166 * x374 - x167 * x310 * (-kf_qss[37] + x378) + x209 * x369 * x383 +
+     x338 * x374 + x348 * x374 - x187 * x482 / x164 -
+     (kf_qss[19] * sc[4] +
+      2.0 * kf_qss[27] * ((sc[7])) * exp(-g_RT_qss[0] - x251) + sc[1] * x330 +
+      3200000000000000.0 * x158 * x203 * exp(x142 + x316) + x387) /
+       x164 +
+     x167 * (kf_qss[38] * sc[11] + x392) / x117);
+  amrex::Real x486 = -kf_qss[38] * exp(-x67 - x69) + x137;
+  const amrex::Real x488 =
+    x336 *
+    (-kf_qss[33] * x194 + x168 * x486 + x186 * (-kf_qss[27] + x182) +
+     x189 * (-kf_qss[27] + x182) + x216 * (-kf_qss[33] * x212 + x206 * x209));
+  amrex::Real x492 = -x206 * x240 * x55 + x362 * x55 / x41;
+  const amrex::Real x494 =
+    x370 * (-x166 * (-kf_qss[27] + x182) - x167 * x310 * x486 -
+            x192 * (-kf_qss[33] * x272 + kf_qss[33] * x367 + x492) +
+            x338 * (-kf_qss[27] + x182) + x348 * (-kf_qss[27] + x182) + x353 +
+            x369 * (-kf_qss[33] * x212 + x206 * x209) +
+            x167 * (kf_qss[37] * sc[9] * x297 + x342) / x117);
+  x106 = -1.5 * kf_qss[4] - 2025000000000.0 * sc[1] * x106 * exp(x90) +
+         x130 * (0.42 * x126 + 3.0 * x97) + 2.73375e+24 * x136;
+  x38 = x200 * (0.42 * x196 + 3.0 * x26) + 2.41935e+40 * x201 * x204 -
+        1.905e+20 * x38;
+  x130 =
+    -kf_qss[34] * x59 - 4800000000000000.0 * sc[1] * x158 * exp(x142) +
+    1.536e+31 * sc[1] * x177 * exp(-1237.9200524069638 * invT - 6.28 * logT) +
+    x174 * (3.0 * x150 + 0.42 * x170);
+  x136 = x336 * (-kf_qss[34] * x192 * x59 / x52 - kf_qss[34] * x194 -
+                 kf_qss[34] * x66 / x164 + x106 * x168 + x130 * x186 +
+                 x130 * x189 + x216 * (-kf_qss[34] * x212 + x209 * x38));
+  x126 =
+    (kf_qss[12] * sc[0] * x306 + kf_qss[21] * sc[5] * x300 +
+     kf_qss[37] * sc[8] * x297 + kf_qss[3] * refCinv * sc[1] * sc[5] * x278 +
+     1.5 * kf_qss[4] * refCinv * sc[1] * sc[9] * x278 +
+     kf_qss[4] * refCinv * sc[1] * x12 * x278 + kf_qss[7] * sc[4] * x303 +
+     sc[6] * x282 - x102 * (0.42 * x126 + 3.0 * x97) -
+     2.73375e+24 * x133 * x340 + 2025000000000.0 * x285 * x287) /
+    x117;
+  x36 = (-2.41935e+40 * x201 * x358 + 1.905e+20 * x232 * x36 * exp(x17) -
+         x32 * (0.42 * x196 + 3.0 * x26)) /
+        x41;
+  x97 =
+    -kf_qss[34] * x272 + kf_qss[34] * x367 - x240 * x38 * x55 + x36 * x55 -
+    (kf_qss[29] * refCinv * sc[1] * sc[4] * x261 + kf_qss[30] * sc[5] * x244 +
+     kf_qss[36] * sc[11] * x264 + kf_qss[6] * sc[0] * x247) /
+      x52;
+  x133 = x370 * (-kf_qss[34] * x273 / (x164 * x56) - x106 * x167 * x310 +
+                 x126 * x167 - x130 * x166 + x130 * x338 + x130 * x348 -
+                 x192 * x97 + x369 * (-kf_qss[34] * x212 + x209 * x38) -
+                 (-x155 * (3.0 * x150 + 0.42 * x170) +
+                  4800000000000000.0 * x158 * x319 - 1.536e+31 * x177 * x350) /
+                   x164);
+  x142 = -kf_qss[35] * x59 + x182;
+  x158 = (-kf_qss[35] - kf_qss[36]) / ((x52) * (x52));
+  x170 = x336 * (-kf_qss[35] * x192 * x59 / x52 - kf_qss[35] * x66 / x164 +
+                 x137 * x168 + x142 * x186 + x142 * x189 + x158 * x192 * x64 +
+                 x216 * (x158 * x43 * x54 + x206 * x209));
+  x150 =
+    x370 *
+    (-kf_qss[35] * x273 / (x164 * x56) - x137 * x167 * x310 - x142 * x166 +
+     x142 * x338 + x142 * x348 -
+     x192 * (-x158 * x241 * x54 + x272 * (-kf_qss[35] - kf_qss[36]) + x492) +
+     x353 + x369 * (x158 * x43 * x54 + x206 * x209) +
+     x167 * (kf_qss[8] * sc[1] * x294 + x342) / x117);
+  x174 = x336 * (x168 * x378 + x186 * x374 + x189 * x374 + x464);
+  x177 = (kf_qss[11] * sc[3] + kf_qss[13] * sc[1] + kf_qss[22] * sc[4] +
           kf_qss[38] * sc[7] + kf_qss[9] * sc[2] +
-          1350000000000.0 * x200 * x283 + x396) /
-         x115;
-  x176 = (kf_qss[10] * sc[4] * x237 + kf_qss[14] * sc[0] * x234 +
-          kf_qss[23] * sc[5] * x225 + sc[1] * x23 * x36 + sc[6] * x223 + x401) /
-         x40;
-  x191 = (x176 * x54 + x485 -
-          (kf_qss[18] * sc[1] * x265 + kf_qss[36] * sc[9] * x260) / x51) /
-         x55;
+          1350000000000.0 * x203 * x287 + x392) /
+         x117;
+  x182 = (kf_qss[10] * sc[4] * x219 + kf_qss[14] * sc[0] * x229 +
+          kf_qss[23] * sc[5] * x222 + sc[1] * x233 + sc[6] * x226 + x396) /
+         x41;
+  x196 = (x182 * x55 + x472 -
+          (kf_qss[18] * sc[1] * x255 + kf_qss[36] * sc[9] * x264) / x52) /
+         x56;
   x187 =
     x370 *
-    (x165 * x183 - x183 * x311 * x381 + x206 * x354 * x386 + x337 * x377 -
-     x349 * x377 + x353 * x377 - x187 * x191 / x162 -
-     (kf_qss[17] * sc[1] * x323 + kf_qss[24] * sc[4] * x319 + x390) / x162);
-  x28 = -kf_qss[28] * x58 + x377;
-  x166 = x335 * (-kf_qss[28] * x217 * x58 / x51 - kf_qss[28] * x219 -
-                 kf_qss[28] * x65 / x162 + x166 * x28 + x186 * x381 +
-                 x189 * x28 + x215 * (-kf_qss[28] * x210 + x206 * x386));
+    (-x166 * x374 + x167 * x177 - x167 * x310 * x378 + x209 * x369 * x383 +
+     x338 * x374 + x348 * x374 - x187 * x196 / x164 -
+     (kf_qss[17] * sc[1] * x313 + kf_qss[24] * sc[4] * x324 + x387) / x164);
+  x26 = -kf_qss[28] * x59 + x374;
+  x168 = x336 * (-kf_qss[28] * x192 * x59 / x52 - kf_qss[28] * x194 -
+                 kf_qss[28] * x66 / x164 + x168 * x378 + x186 * x26 +
+                 x189 * x26 + x216 * (-kf_qss[28] * x212 + x209 * x383));
   x186 =
     x370 *
-    (-kf_qss[28] * x276 / (x162 * x55) - x183 * x311 * x381 -
-     x217 * (-kf_qss[28] * x275 + kf_qss[28] * x368 + x485 + x401 * x54 / x40) +
-     x28 * x337 - x28 * x349 + x28 * x353 +
-     x354 * (-kf_qss[28] * x210 + x206 * x386) - x390 / x162 +
-     x183 * x396 / x115);
-  x189 = sc_qss[0] * x63 / ((x51) * (x51));
-  x197 = (-kf_qss[31] * x189 + x369) / x55;
-  x198 = (-sc_qss[0] * x63 / x51 + x276) / ((x55) * (x55));
-  x201 = x198 * (-kf_qss[31] * x210 + x203 * x206);
-  x215 = x198 * x388;
-  x219 = (-kf_qss[6] * sc_qss[0] * x63 / ((x51) * (x51)) + x420) / x55;
-  x283 = x198 * x412;
-  x288 = (x189 * x424 + x431) / x55;
-  x335 = x198 * x426;
-  x337 = (-kf_qss[18] * x189 + x445) / x55;
-  x130 = x198 * x436;
-  x341 = (-kf_qss[32] * sc_qss[0] * x58 / x51 + x189 * x462 + x473) / x55;
-  x343 = x198 * x463;
-  x84 = x198 * x206 * x386;
-  x346 =
-    (-kf_qss[33] * x189 - kf_qss[33] * x275 + kf_qss[33] * x368 + x505) / x55;
-  x349 = x198 * (-kf_qss[33] * x210 + x203 * x206);
-  x353 = (-kf_qss[34] * sc_qss[0] * x58 / x51 - kf_qss[34] * x189 + x173) / x55;
-  x354 = x198 * (-kf_qss[34] * x210 + x206 * x38);
-  x33 = (-kf_qss[35] * sc_qss[0] * x58 / x51 + x139 * x189 + x139 * x275 -
-         x139 * x368 + x505) /
-        x55;
-  x359 = x198 * (x139 * x210 + x203 * x206);
-  x54 = (-kf_qss[28] * sc_qss[0] * x58 / x51 - kf_qss[28] * x189 -
-         kf_qss[28] * x275 + kf_qss[28] * x368 + x485 + x401 * x54 / x40) /
-        x55;
-  x58 = x198 * (-kf_qss[28] * x210 + x206 * x386);
-  x206 = sc_qss[0] * (kf_qss[25] * sc[3] + kf_qss[5] * sc[2] + 10.0e-13) /
-         ((x115) * (x115));
-  x181 = x181 * x206 + x181 * x311 - (kf_qss[12] * sc[9] * x303 + x347) / x115;
-  x210 = x206 * x73 + x311 * x73 - x397;
-  x361 = -kf_qss[5] * sc_qss[0] / x115 + x206 * x407 + x311 * x407 -
-         (kf_qss[9] * sc[11] + x396) / x115;
-  x275 = -kf_qss[25] * sc_qss[0] / x115 + x206 * (-kf_qss[39] + x381) +
-         x311 * (-kf_qss[39] + x381) - (kf_qss[11] * sc[11] + x396) / x115;
-  x368 = x206 * x434 + x311 * x434 -
-         (kf_qss[22] * sc[11] + kf_qss[7] * sc[9] * x290 + x396) / x115;
-  x369 = x206 * x451 + x311 * x451 - x466;
-  x279 = x206 * x476 + x311 * x476 - (sc[9] * x279 + x396) / x115;
-  x377 = x206 * (-kf_qss[37] + x381) + x311 * (-kf_qss[37] + x381) -
-         (kf_qss[38] * sc[11] + x396) / x115;
-  x380 = x206 * x329 + x311 * x329 - (kf_qss[37] * sc[9] * x307 + x347) / x115;
-  x73 = -x169 + x206 * x87 + x311 * x87;
-  x180 = x180 * x206 + x180 * x311 - (kf_qss[8] * sc[1] * x294 + x347) / x115;
-  x347 = -x165 + x206 * x381 + x311 * x381;
-  x115 = x206 * x381 + x311 * x381 - x396 / x115;
-  x311 = sc_qss[1] * x203 * x205 + x203 * x243 -
-         (kf_qss[14] * sc[11] * x234 + x362) / x40;
-  x23 =
-    sc_qss[1] * x205 * x387 + x243 * x387 - (sc[11] * x23 * x36 + x401) / x40;
-  x36 = sc_qss[1] * x205 * (-kf_qss[10] + x386) + x243 * (-kf_qss[10] + x386) -
-        x401 / x40;
-  x381 = sc_qss[1] * x205 * (-kf_qss[40] + x386) + x243 * (-kf_qss[40] + x386) -
-         x401 / x40;
-  x387 = sc_qss[1] * x205 * (-kf_qss[23] + x386) + x243 * (-kf_qss[23] + x386) -
-         (kf_qss[10] * sc[11] * x237 + kf_qss[15] * sc[7] * x230 + x401) / x40;
-  x388 = -kf_qss[16] * sc_qss[1] * x3 / x40 + sc_qss[1] * x205 * x461 +
-         x243 * x461 - x471;
-  x386 = sc_qss[1] * x205 * x386 + x243 * x386;
-  x223 = x386 - (sc[11] * x223 + x401) / x40;
-  x390 = x386 - (kf_qss[15] * sc[4] * x230 + x401) / x40;
-  x203 = sc_qss[1] * x203 * x205 + x203 * x243 - x362 / x40;
-  x205 = sc_qss[1] * x205 * x38 + x243 * x38 - x79;
-  x362 = -x176 + x386;
-  x40 = x386 - x401 / x40;
-  x107 = 23000.0 * exp(-1648.0439722084579 * invT + 1.05 * logT - x107);
-  x243 = sc[0] * x107;
-  x396 = 130.8370787096791 * invT + 0.48 * logT;
-  x71 = 1238532.1100917431 * x15 * exp(-x396 + x71);
-  x397 = -0.2909773028751787 * x76 + 0.43429448190325176 * log(x71) - 0.4;
-  x401 = -0.14 * x397 - 0.55155399201712974 * x76 + 0.75;
-  x407 = ((x397) * (x397)) / ((x401) * (x401)) + 1.0;
-  x412 = exp(M_LN10 * (0.43429448190325176 * x76 / x407)) *
-         exp(-586.25075652606222 * invT - 2.09 * logT - x396) / (x71 + 1.0);
-  x420 = 1350000000000.0 * sc[1] * x15 * x412;
-  x424 = 80000000.0 * sc[1] * x95;
-  x426 = 6000000.0 * sc[5] * x3;
-  x431 = exp(-8554.7320694790178 * invT - logT);
-  x434 = 2244000000000.0 * sc[5] * x431;
-  x436 = 187000000000.0 * x14 * x431;
-  x445 = -3286.0235537469412 * invT - 4.82 * logT;
-  x19 = 235185185185185.2 * x15 *
-        exp(1811.5903205955569 * invT - 0.454 * logT + x19);
-  x451 = -0.2909773028751787 * x25 + 0.43429448190325176 * log(x19) - 0.4;
-  x461 = -0.55155399201712974 * x25 - 0.14 * x451 + 0.75;
-  x462 = ((x451) * (x451)) / ((x461) * (x461)) + 1.0;
-  x463 = exp(M_LN10 * (0.43429448190325176 * x25 / x462)) / (x19 + 1.0);
-  x466 = 1.27e+20 * x15 * x463;
-  x471 = refC * x466 * exp(x18 + x445);
-  x473 = 39000000.0 * exp(-g_RT[2] + g_RT[4] - 1781.3971485856309 * invT - x68);
-  x476 = sc[4] * x473;
-  x53 = 100000000.0 * exp(-20128.78133995063 * invT - x103 - x68);
-  x485 = sc[6] * x53;
-  x329 = 13200000.0 * exp(
+    (-kf_qss[28] * x273 / (x164 * x56) - x166 * x26 - x167 * x310 * x378 -
+     x192 * (-kf_qss[28] * x272 + kf_qss[28] * x367 + x396 * x55 / x41 + x472) +
+     x26 * x338 + x26 * x348 + x369 * (-kf_qss[28] * x212 + x209 * x383) -
+     x387 / x164 + x167 * x392 / x117);
+  x189 = sc_qss[0] * x64 / ((x52) * (x52));
+  x194 = (-kf_qss[31] * x189 + x368) / x56;
+  x200 = (-sc_qss[0] * x64 / x52 + x273) / ((x56) * (x56));
+  x201 = x200 * (-kf_qss[31] * x212 + x206 * x209);
+  x204 = x200 * x385;
+  x216 = (-kf_qss[6] * x189 + x413) / x56;
+  x278 = x200 * x405;
+  x287 = (x189 * x417 + x424) / x56;
+  x319 = x200 * x419;
+  x336 = (-kf_qss[18] * x189 + x436) / x56;
+  x338 = x200 * x430;
+  x102 = (-kf_qss[32] * sc_qss[0] * x59 / x52 + x189 * x451 + x460) / x56;
+  x340 = x200 * x452;
+  x166 = x200 * x209 * x383;
+  x348 =
+    (-kf_qss[33] * x189 - kf_qss[33] * x272 + kf_qss[33] * x367 + x492) / x56;
+  x155 = x200 * (-kf_qss[33] * x212 + x206 * x209);
+  x350 = (-kf_qss[34] * sc_qss[0] * x59 / x52 - kf_qss[34] * x189 + x97) / x56;
+  x353 = x200 * (-kf_qss[34] * x212 + x209 * x38);
+  x32 = (-kf_qss[35] * sc_qss[0] * x59 / x52 + sc_qss[0] * x158 * x64 -
+         x158 * x241 * x54 + x272 * (-kf_qss[35] - kf_qss[36]) + x492) /
+        x56;
+  x54 = x200 * (x158 * x43 * x54 + x206 * x209);
+  x55 = (-kf_qss[28] * sc_qss[0] * x59 / x52 - kf_qss[28] * x189 -
+         kf_qss[28] * x272 + kf_qss[28] * x367 + x396 * x55 / x41 + x472) /
+        x56;
+  x59 = x200 * (-kf_qss[28] * x212 + x209 * x383);
+  x209 = sc_qss[0] * (kf_qss[25] * sc[3] + kf_qss[5] * sc[2] + 10.0e-13) /
+         ((x117) * (x117));
+  x138 = x138 * x209 + x138 * x310 - (kf_qss[12] * sc[9] * x306 + x342) / x117;
+  x212 = x209 * x92 + x310 * x92 - x393;
+  x272 = -kf_qss[5] * sc_qss[0] / x117 + x209 * x402 + x310 * x402 -
+         (kf_qss[9] * sc[11] + x392) / x117;
+  x358 = -kf_qss[25] * sc_qss[0] / x117 + x209 * (-kf_qss[39] + x378) +
+         x310 * (-kf_qss[39] + x378) - (kf_qss[11] * sc[11] + x392) / x117;
+  x367 = x209 * x428 + x310 * x428 -
+         (kf_qss[22] * sc[11] + kf_qss[7] * sc[9] * x303 + x392) / x117;
+  x368 = x209 * x444 + x310 * x444 - x454;
+  x282 = x209 * x463 + x310 * x463 - (sc[9] * x282 + x392) / x117;
+  x369 = x209 * (-kf_qss[37] + x378) + x310 * (-kf_qss[37] + x378) -
+         (kf_qss[38] * sc[11] + x392) / x117;
+  x374 = x209 * x486 + x310 * x486 - (kf_qss[37] * sc[9] * x297 + x342) / x117;
+  x92 = x106 * x209 + x106 * x310 - x126;
+  x137 = x137 * x209 + x137 * x310 - (kf_qss[8] * sc[1] * x294 + x342) / x117;
+  x342 = -x177 + x209 * x378 + x310 * x378;
+  x117 = x209 * x378 + x310 * x378 - x392 / x117;
+  x310 = sc_qss[1] * x206 * x208 + x206 * x240 -
+         (kf_qss[14] * sc[11] * x229 + x362) / x41;
+  x233 = sc_qss[1] * x208 * x384 + x240 * x384 - (sc[11] * x233 + x396) / x41;
+  x378 = sc_qss[1] * x208 * (-kf_qss[10] + x383) + x240 * (-kf_qss[10] + x383) -
+         x396 / x41;
+  x384 = sc_qss[1] * x208 * (-kf_qss[40] + x383) + x240 * (-kf_qss[40] + x383) -
+         x396 / x41;
+  x385 = sc_qss[1] * x208 * (-kf_qss[23] + x383) + x240 * (-kf_qss[23] + x383) -
+         (kf_qss[10] * sc[11] * x219 + kf_qss[15] * sc[7] * x237 + x396) / x41;
+  x387 = -kf_qss[16] * sc_qss[1] * x2 / x41 + sc_qss[1] * x208 * x450 +
+         x240 * x450 - x458;
+  x383 = sc_qss[1] * x208 * x383 + x240 * x383;
+  x226 = x383 - (sc[11] * x226 + x396) / x41;
+  x392 = x383 - (kf_qss[15] * sc[4] * x237 + x396) / x41;
+  x206 = sc_qss[1] * x206 * x208 + x206 * x240 - x362 / x41;
+  x208 = sc_qss[1] * x208 * x38 + x240 * x38 - x36;
+  x362 = -x182 + x383;
+  x41 = x383 - x396 / x41;
+  x115 = 23000.0 * exp(-1648.0439722084579 * invT + 1.05 * logT - x115);
+  x240 = sc[0] * x115;
+  x393 = -717.0878352357413 * invT - 2.57 * logT;
+  x90 = 1238532.1100917431 * x13 *
+        exp(-130.8370787096791 * invT - 0.48 * logT + x90);
+  x396 = -0.2909773028751787 * x95 + 0.43429448190325176 * log(x90) - 0.4;
+  x402 = -0.14 * x396 - 0.55155399201712974 * x95 + 0.75;
+  x405 = exp(
+    M_LN10 * (0.43429448190325176 * x95 /
+              (((x396) * (x396)) / ((x402) * (x402)) + 1.0)));
+  x413 = 1350000000000.0 * sc[1] * x13 * x405 * exp(x393) / (x90 + 1.0);
+  x417 = 6000000.0 * sc[5] * x2;
+  x419 = 80000000.0 * sc[1] * x82;
+  x424 = exp(-8554.7320694790178 * invT - logT);
+  x428 = 187000000000.0 * x12 * x424;
+  x430 = 2244000000000.0 * sc[5] * x424;
+  x436 = -1811.5903205955569 * invT + 0.454 * logT;
+  x17 = 235185185185185.2 * x13 * exp(x17 - x436);
+  x444 = -0.2909773028751787 * x23 + 0.43429448190325176 * log(x17) - 0.4;
+  x450 = -0.55155399201712974 * x23 - 0.14 * x444 + 0.75;
+  x451 = exp(
+    M_LN10 * (0.43429448190325176 * x23 /
+              (((x444) * (x444)) / ((x450) * (x450)) + 1.0)));
+  x452 = x451 * exp(-5097.6138743424981 * invT - 4.366 * logT + x16 - x436) /
+         (x17 + 1.0);
+  x454 = 1.27e+20 * refC * x13 * x452;
+  x458 = 39000000.0 * exp(-1781.3971485856309 * invT - x111 - x69);
+  x460 = sc[4] * x458;
+  x463 = 7600000.0 * sc[3] * exp(-201.28781339950632 * invT);
+  x464 = 100000000.0 * exp(-20128.78133995063 * invT - x69 - x87);
+  x472 = sc[6] * x464;
+  x486 = 13200000.0 * exp(
                         -g_RT[3] + g_RT[4] - g_RT_qss[0] + g_RT_qss[2] -
                         754.82930024814868 * invT);
-  x505 = sc[4] * x329;
-  x150 = 7600000.0 * sc[3] * exp(-201.28781339950632 * invT);
-  x87 = 18000000.0 * sc[3] * exp(-452.89758014888923 * invT);
+  x492 = sc[4] * x486;
+  x106 = 18000000.0 * sc[3] * exp(-452.89758014888923 * invT);
   x38 = 25010000.0 * sc[5] * x47;
-  x169 = 3430.0 * exp(224.93913147394832 * invT + 1.18 * logT - x45 - x68);
-  x79 = sc[5] * x169;
-  x173 = 32000000.0 * sc[8] * exp(286.83513409429651 * invT);
-  x68 = 0.00332 * exp(-2948.8664663027675 * invT + 2.81 * logT - x66 - x68);
-  x135 = sc[8] * x68;
-  x139 = 16000000.0 * sc[8] * exp(286.83513409429651 * invT);
-  x165 = 28000000.0 *
+  x130 = 3430.0 * exp(224.93913147394832 * invT + 1.18 * logT - x45 - x69);
+  x126 = sc[5] * x130;
+  x69 = 0.00332 * exp(-2948.8664663027675 * invT + 2.81 * logT - x67 - x69);
+  x36 = sc[8] * x69;
+  x97 = 32000000.0 * sc[8] * exp(286.83513409429651 * invT);
+  x142 = 16000000.0 * sc[8] * exp(286.83513409429651 * invT);
+  x158 = 28000000.0 *
          exp(g_RT[0] - g_RT[1] + g_RT[3] - g_RT[6] - 537.43846177668183 * invT);
-  x176 = 0.05 * exp(-3165.2508657072367 * invT + 2.67 * logT);
-  x28 = 216.0 * sc[4] * exp(-1726.0429999007667 * invT + 1.51 * logT);
-  x189 = 0.5 * exp(-3638.2772271960766 * invT + 2.0 * logT);
-  x198 = sc[0] * x189;
-  x206 = g_RT[0] - 2.0 * g_RT[1];
-  x386 = exp(-logT + x206);
-  const amrex::Real x772 = refC * sc[0];
-  const amrex::Real x776 = sc_qss[0] * x120;
-  const amrex::Real x777 = -x312 - x776;
-  const amrex::Real x781 = 660.0 * exp(
-                                     g_RT[0] - g_RT[1] + g_RT[7] - g_RT[8] -
-                                     5454.8997431266216 * invT + 1.62 * logT);
-  x51 = (-sc_qss[0] * x63 / x51 + x276) / x55;
-  x55 = x370 * (x183 * x312 - x217 * x276 - x332 / x162);
-  x63 = -42446.567650620898 * invT - 3.42 * logT;
-  x162 =
-    117906976744186.05 * x15 * exp(-2390.2927841191413 * invT - 4.92 * logT);
-  x183 = log(
+  x177 = 0.05 * exp(-3165.2508657072367 * invT + 2.67 * logT);
+  x182 = 216.0 * sc[4] * exp(-1726.0429999007667 * invT + 1.51 * logT);
+  x26 = 0.5 * exp(-3638.2772271960766 * invT + 2.0 * logT);
+  x189 = sc[0] * x26;
+  x164 = x370 * (x167 * x311 - x192 * x273 - x333 / x164);
+  x167 = 660.0 * exp(
+                   g_RT[0] - g_RT[1] + g_RT[7] - g_RT[8] -
+                   5454.8997431266216 * invT + 1.62 * logT);
+  x192 = g_RT[0] - 2.0 * g_RT[1];
+  x333 = refC * sc[0];
+  x52 = (-sc_qss[0] * x64 / x52 + x273) / x56;
+  x56 = sc_qss[0] * x122;
+  x64 = -x311 - x56;
+  x273 = exp(-logT + x192);
+  x370 =
+    117906976744186.05 * x13 * exp(-2390.2927841191413 * invT - 4.92 * logT);
+  x200 = log(
     exp(-10300.0 * invT) + 0.068 * exp(-0.005076142131979695 * T) +
     0.932 * exp(-0.00064935064935064935 * T));
-  x217 = -0.2909773028751787 * x183 + 0.43429448190325176 * log(x162) - 0.4;
-  x276 = -0.55155399201712974 * x183 - 0.14 * x217 + 0.75;
-  x332 = exp(
-    M_LN10 * (0.43429448190325176 * x183 /
-              (((x217) * (x217)) / ((x276) * (x276)) + 1.0)));
-  x370 = x332 * exp(-g_RT[0] + g_RT[11] - g_RT[9] + x63) / (x162 + 1.0);
-  const amrex::Real x815 = x281 * x370;
-  const amrex::Real x817 = x332 / ((x162 + 1.0) * (x162 + 1.0));
-  const amrex::Real x820 =
-    sc[0] * sc[9] * x15 * exp(-44836.86043474004 * invT - 8.34 * logT);
-  amrex::Real x825 = ((x217) * (x217)) / ((x276) * (x276) * (x276));
-  amrex::Real x826 = 4.0 * x136 * x217 / ((x276) * (x276)) + 0.56 * x136 * x825;
-  x183 = 5070000000000000.0 * x15 * x183 /
-         ((((x217) * (x217)) / ((x276) * (x276)) + 1.0) *
-          (((x217) * (x217)) / ((x276) * (x276)) + 1.0));
-  const amrex::Real x832 = sc[0] * sc[9] * x332 * exp(x63) / (x162 + 1.0);
-  const amrex::Real x837 =
-    x15 * x281 *
+  x209 = -0.2909773028751787 * x200 + 0.43429448190325176 * log(x370) - 0.4;
+  x383 = x124 * x209 /
+         ((-0.55155399201712974 * x200 - 0.14 * x209 + 0.75) *
+          (-0.55155399201712974 * x200 - 0.14 * x209 + 0.75));
+  const amrex::Real x800 = x124 * ((x209) * (x209)) /
+                           ((-0.55155399201712974 * x200 - 0.14 * x209 + 0.75) *
+                            (-0.55155399201712974 * x200 - 0.14 * x209 + 0.75) *
+                            (-0.55155399201712974 * x200 - 0.14 * x209 + 0.75));
+  x209 =
+    ((x209) * (x209)) / ((-0.55155399201712974 * x200 - 0.14 * x209 + 0.75) *
+                         (-0.55155399201712974 * x200 - 0.14 * x209 + 0.75)) +
+    1.0;
+  const amrex::Real x805 =
+    exp(M_LN10 * (0.43429448190325176 * x200 / x209)) / (x370 + 1.0);
+  amrex::Real x806 = -42446.567650620898 * invT - 3.42 * logT;
+  const amrex::Real x809 = sc[0] * sc[9] * exp(x806);
+  const amrex::Real x813 =
+    5070000000000000.0 * x13 * x200 * x805 * x809 / ((x209) * (x209));
+  const amrex::Real x817 = x285 * exp(-g_RT[0] + g_RT[11] - g_RT[9] + x806);
+  x370 = exp(M_LN10 * (0.43429448190325176 * x200 / x209)) * x13 /
+         ((x370 + 1.0) * (x370 + 1.0));
+  const amrex::Real x823 =
+    x285 *
     exp(-g_RT[0] + g_RT[11] - g_RT[9] - 44836.86043474004 * invT - 8.34 * logT);
-  const amrex::Real x840 =
-    -x183 * x815 * x826 + x183 * x826 * x832 + 1.014e+16 * x815 +
-    1.1955767441860465e+30 * x817 * x820 -
-    1.1955767441860465e+30 * x817 * x837 - 1.014e+16 * x832;
-  x63 = 5070000000000000.0 * x15 * x332 * exp(x63) / (x162 + 1.0);
-  x162 = 73400000.0 * sc[1] * x181 + 15000000.0 * sc[2] * x197 -
-         15000000.0 * sc[2] * x201 - 15000000.0 * sc[9] * x272 -
-         73400000.0 * sc[9] * x303 - sc[9] * x63;
-  x332 = 28000000.0 * exp(-537.43846177668183 * invT);
-  const amrex::Real x855 = 0.05 * exp(
-                                    -g_RT[0] + g_RT[1] - g_RT[2] + g_RT[4] -
-                                    3165.2508657072367 * invT + 2.67 * logT);
-  const amrex::Real x857 =
-    216.0 *
-    exp(-g_RT[0] + g_RT[1] - 1726.0429999007667 * invT + 1.51 * logT - x45);
-  const amrex::Real x862 = exp(-logT);
-  const amrex::Real x866 =
-    660.0 * sc[8] * exp(-5454.8997431266216 * invT + 1.62 * logT);
-  const amrex::Real x874 = 0.5 * exp(
+  x200 = 5070000000000000.0 * x13 * x200 * x805 * x817 / ((x209) * (x209));
+  x209 = sc[0] * sc[9] * exp(-44836.86043474004 * invT - 8.34 * logT);
+  const amrex::Real x832 =
+    -x200 * (4.0 * x383 + 0.56 * x800) + 1.1955767441860465e+30 * x209 * x370 -
+    1.1955767441860465e+30 * x370 * x823 - 1.014e+16 * x805 * x809 +
+    1.014e+16 * x805 * x817 + x813 * (4.0 * x383 + 0.56 * x800);
+  const amrex::Real x838 = 5070000000000000.0 * x13 * x805 * exp(x806);
+  const amrex::Real x843 =
+    73400000.0 * sc[1] * x138 + 15000000.0 * sc[2] * x194 -
+    15000000.0 * sc[2] * x201 - 15000000.0 * sc[9] * x247 -
+    73400000.0 * sc[9] * x306 - sc[9] * x838;
+  const amrex::Real x846 = 28000000.0 * exp(-537.43846177668183 * invT);
+  const amrex::Real x848 =
+    0.05 *
+    exp(-g_RT[0] + g_RT[1] - 3165.2508657072367 * invT + 2.67 * logT - x111);
+  const amrex::Real x850 = 0.5 * exp(
                                    -g_RT[0] + g_RT[1] + g_RT[7] - g_RT_qss[0] -
                                    3638.2772271960766 * invT + 2.0 * logT);
-  const amrex::Real x876 =
+  const amrex::Real x856 =
     23000.0 * exp(-1648.0439722084579 * invT + 1.05 * logT);
-  const amrex::Real x878 = exp(-2.0 * logT);
-  amrex::Real x888 = 2.0 * x136 * x217 / ((x276) * (x276)) + 0.28 * x136 * x825;
-  const amrex::Real x892 =
-    -x183 * x815 * x888 + x183 * x832 * x888 + 5070000000000000.0 * x815 +
-    5.9778837209302323e+29 * x817 * x820 -
-    5.9778837209302323e+29 * x817 * x837 - 5070000000000000.0 * x832;
-  const amrex::Real x893 =
-    1000000.0 * ((sc[1]) * (sc[1])) * x862 - 1000000.0 * x386 * x772 + x892;
-  const amrex::Real x899 =
-    73400000.0 * sc[1] * x210 - 15000000.0 * sc[2] * x215 +
-    15000000.0 * sc[2] * x404 - 73400000.0 * x312 - 73400000.0 * x776;
-  const amrex::Real x900 = sc_qss[1] * x42;
-  const amrex::Real x931 =
+  const amrex::Real x863 = exp(-logT);
+  const amrex::Real x867 =
+    660.0 * sc[8] * exp(-5454.8997431266216 * invT + 1.62 * logT);
+  const amrex::Real x870 =
+    216.0 *
+    exp(-g_RT[0] + g_RT[1] - 1726.0429999007667 * invT + 1.51 * logT - x45);
+  const amrex::Real x872 = exp(-2.0 * logT);
+  const amrex::Real x882 =
+    -x200 * (2.0 * x383 + 0.28 * x800) + 5.9778837209302323e+29 * x209 * x370 -
+    5.9778837209302323e+29 * x370 * x823 - 5070000000000000.0 * x805 * x809 +
+    5070000000000000.0 * x805 * x817 + x813 * (2.0 * x383 + 0.28 * x800);
+  const amrex::Real x883 =
+    1000000.0 * ((sc[1]) * (sc[1])) * x863 - 1000000.0 * x273 * x333 + x882;
+  const amrex::Real x889 =
+    73400000.0 * sc[1] * x212 - 15000000.0 * sc[2] * x204 +
+    15000000.0 * sc[2] * x399 - 73400000.0 * x311 - 73400000.0 * x56;
+  const amrex::Real x890 = sc_qss[1] * x43;
+  const amrex::Real x919 =
     216.0 * sc[0] * exp(-1726.0429999007667 * invT + 1.51 * logT);
-  const amrex::Real x955 =
-    12.0 * x136 * x217 / ((x276) * (x276)) + 1.68 * x136 * x825;
-  const amrex::Real x959 =
-    73400000.0 * sc[1] * x369 + 15000000.0 * sc[2] * x341 -
-    15000000.0 * sc[2] * x343 - x183 * x815 * x955 + x183 * x832 * x955 +
-    3.042e+16 * x815 + 3.5867302325581395e+30 * x817 * x820 -
-    3.5867302325581395e+30 * x817 * x837 - 3.042e+16 * x832;
-  const amrex::Real x969 =
-    70000000.0 * sc[0] * x84 - 15000000.0 * sc[2] * x84 + x893;
-  const amrex::Real x989 =
+  const amrex::Real x950 =
+    73400000.0 * sc[1] * x368 + 15000000.0 * sc[2] * x102 -
+    15000000.0 * sc[2] * x340 - x200 * (12.0 * x383 + 1.68 * x800) +
+    3.5867302325581395e+30 * x209 * x370 -
+    3.5867302325581395e+30 * x370 * x823 - 3.042e+16 * x805 * x809 +
+    3.042e+16 * x805 * x817 + x813 * (12.0 * x383 + 1.68 * x800);
+  const amrex::Real x960 =
+    70000000.0 * sc[0] * x166 - 15000000.0 * sc[2] * x166 + x883;
+  const amrex::Real x982 =
     660.0 * sc[1] * exp(-5454.8997431266216 * invT + 1.62 * logT);
-  x217 = 3.0 * x136 * x217 / ((x276) * (x276)) + 0.42 * x136 * x825;
-  x276 = -15000000.0 * sc[0] * x272 - 73400000.0 * sc[0] * x303 - sc[0] * x63 +
-         73400000.0 * sc[1] * x73 + 15000000.0 * sc[2] * x353 -
-         15000000.0 * sc[2] * x354 - x183 * x217 * x815 + x183 * x217 * x832 +
-         7605000000000000.0 * x815 + 8.9668255813953487e+29 * x817 * x820 -
-         8.9668255813953487e+29 * x817 * x837 - 7605000000000000.0 * x832;
-  x825 =
-    127999.99999999999 * x15 * exp(-618.9600262034819 * invT - 2.34 * logT);
-  amrex::Real x1061 =
-    -0.2909773028751787 * x127 + 0.43429448190325176 * log(x825) - 0.4;
-  amrex::Real x1065 = ((x1061) * (x1061)) /
-                        ((-0.14 * x1061 - 0.55155399201712974 * x127 + 0.75) *
-                         (-0.14 * x1061 - 0.55155399201712974 * x127 + 0.75)) +
+  const amrex::Real x1012 =
+    -15000000.0 * sc[0] * x247 - 73400000.0 * sc[0] * x306 - sc[0] * x838 +
+    73400000.0 * sc[1] * x92 + 15000000.0 * sc[2] * x350 -
+    15000000.0 * sc[2] * x353 - x200 * (3.0 * x383 + 0.42 * x800) +
+    8.9668255813953487e+29 * x209 * x370 -
+    8.9668255813953487e+29 * x370 * x823 - 7605000000000000.0 * x805 * x809 +
+    7605000000000000.0 * x805 * x817 + x813 * (3.0 * x383 + 0.42 * x800);
+  x806 = 5070000000000000.0 * x203 * x805 *
+         exp(-g_RT[0] + g_RT[11] - g_RT[9] + x806);
+  const amrex::Real x1044 = -618.9600262034819 * invT - 3.14 * logT;
+  amrex::Real x1047 =
+    127999.99999999999 * x13 * exp(-618.9600262034819 * invT - 2.34 * logT);
+  amrex::Real x1048 =
+    -0.2909773028751787 * x147 + 0.43429448190325176 * log(x1047) - 0.4;
+  amrex::Real x1052 = ((x1048) * (x1048)) /
+                        ((-0.14 * x1048 - 0.55155399201712974 * x147 + 0.75) *
+                         (-0.14 * x1048 - 0.55155399201712974 * x147 + 0.75)) +
                       1.0;
-  amrex::Real x1068 =
-    exp(M_LN10 * (0.43429448190325176 * x127 / x1065)) / (x825 + 1.0);
-  const amrex::Real x1069 =
-    3199999999999999.5 * x1068 * exp(-618.9600262034819 * invT - 3.14 * logT);
-  const amrex::Real x1070 = sc[1] * x1069 * x15;
-  const amrex::Real x1074 = sc[1] * sc[3];
-  const amrex::Real x1076 = exp(-0.86 * logT);
-  const amrex::Real x1082 = refC * sc[6] * exp(-g_RT[1] - 0.86 * logT - x103);
-  const amrex::Real x1084 = -2800000.0 * x1074 * x1076 + 2800000.0 * x1082;
-  const amrex::Real x1088 = sc[1] * sc[4] * x878;
-  const amrex::Real x1090 = exp(-g_RT[1] - g_RT[4] + g_RT[5] - 2.0 * logT);
-  const amrex::Real x1091 = refC * sc[5] * x1090;
-  const amrex::Real x1093 = sc[2] * x176 + 28000000.0 * sc[3] * x197 -
-                            28000000.0 * sc[3] * x201 - 16060000000.0 * x1088 +
-                            16060000000.0 * x1091;
-  amrex::Real x1097 =
-    195039370078.74014 * x15 * exp(-1035.1225804069613 * invT - 4.13 * logT);
-  amrex::Real x1098 = log(
+  const amrex::Real x1055 =
+    exp(M_LN10 * (0.43429448190325176 * x147 / x1052)) / (x1047 + 1.0);
+  const amrex::Real x1058 =
+    3199999999999999.5 * sc[1] * x1055 * x13 * exp(x1044);
+  const amrex::Real x1071 = -g_RT[1] - g_RT[3] + g_RT[6];
+  const amrex::Real x1075 = refC * sc[6] * exp(-0.86 * logT + x1071);
+  const amrex::Real x1079 = sc[1] * sc[3] * exp(-0.86 * logT);
+  const amrex::Real x1081 = 2800000.0 * x1075 - 2800000.0 * x1079;
+  const amrex::Real x1084 = exp(-g_RT[1] - 2.0 * logT - x45);
+  const amrex::Real x1085 = refC * sc[5] * x1084;
+  const amrex::Real x1087 = sc[1] * sc[4] * x872;
+  const amrex::Real x1089 = sc[2] * x177 + 28000000.0 * sc[3] * x194 -
+                            28000000.0 * sc[3] * x201 + 16060000000.0 * x1085 -
+                            16060000000.0 * x1087;
+  amrex::Real x1093 =
+    195039370078.74014 * x13 * exp(-1035.1225804069613 * invT - 4.13 * logT);
+  amrex::Real x1094 = log(
     exp(-6964.0 * invT) + 0.217 * exp(-0.013513513513513514 * T) +
     0.783 * exp(-0.00034002040122407346 * T));
-  amrex::Real x1100 =
-    -0.2909773028751787 * x1098 + 0.43429448190325176 * log(x1097) - 0.4;
-  amrex::Real x1102 = -0.55155399201712974 * x1098 - 0.14 * x1100 + 0.75;
-  const amrex::Real x1107 =
-    exp(
-      M_LN10 * (0.43429448190325176 * x1098 /
-                (((x1100) * (x1100)) / ((x1102) * (x1102)) + 1.0))) /
-    ((x1097 + 1.0) * (x1097 + 1.0));
-  const amrex::Real x1111 =
-    sc[8] * x200 * exp(-g_RT[1] - 2262.97824214395 * invT - 8.89 * logT - x66);
+  amrex::Real x1095 =
+    -0.2909773028751787 * x1094 + 0.43429448190325176 * log(x1093) - 0.4;
+  amrex::Real x1099 = ((x1095) * (x1095)) /
+                        ((-0.55155399201712974 * x1094 - 0.14 * x1095 + 0.75) *
+                         (-0.55155399201712974 * x1094 - 0.14 * x1095 + 0.75)) +
+                      1.0;
+  const amrex::Real x1102 =
+    exp(M_LN10 * (0.43429448190325176 * x1094 / x1099)) * x13 /
+    ((x1093 + 1.0) * (x1093 + 1.0));
+  const amrex::Real x1106 =
+    sc[1] * sc[7] * exp(-2262.97824214395 * invT - 8.89 * logT);
+  const amrex::Real x1109 =
+    x1095 * x124 /
+    ((-0.55155399201712974 * x1094 - 0.14 * x1095 + 0.75) *
+     (-0.55155399201712974 * x1094 - 0.14 * x1095 + 0.75));
+  x1095 = ((x1095) * (x1095)) * x124 /
+          ((-0.55155399201712974 * x1094 - 0.14 * x1095 + 0.75) *
+           (-0.55155399201712974 * x1094 - 0.14 * x1095 + 0.75) *
+           (-0.55155399201712974 * x1094 - 0.14 * x1095 + 0.75));
   const amrex::Real x1113 = -1227.8556617369886 * invT - 4.76 * logT;
-  const amrex::Real x1114 = exp(-g_RT[1] + x1113 - x66);
-  x1097 = exp(
-            M_LN10 * (0.43429448190325176 * x1098 /
-                      (((x1100) * (x1100)) / ((x1102) * (x1102)) + 1.0))) /
-          (x1097 + 1.0);
-  const amrex::Real x1119 = 2.477e+21 * sc[8] * x1097 * x1114 * x200;
-  amrex::Real x1122 = ((x1100) * (x1100)) / ((x1102) * (x1102) * (x1102));
-  x1098 = x1098 / ((((x1100) * (x1100)) / ((x1102) * (x1102)) + 1.0) *
-                   (((x1100) * (x1100)) / ((x1102) * (x1102)) + 1.0));
-  amrex::Real x1125 =
-    x1098 * (4.0 * x1100 * x136 / ((x1102) * (x1102)) + 0.56 * x1122 * x136);
-  const amrex::Real x1127 =
-    sc[1] * sc[7] * x15 * exp(-2262.97824214395 * invT - 8.89 * logT);
-  const amrex::Real x1131 = sc[1] * sc[7] * exp(x1113);
-  const amrex::Real x1135 = refC * sc[8] * x1114;
-  const amrex::Real x1138 = 2.477e+21 * x1097 * x1131 * x15;
-  amrex::Real x1140 = -4.954e+21 * x1097 * x1131 + 4.954e+21 * x1097 * x1135 -
-                      9.6622503937007858e+32 * x1107 * x1111 +
-                      9.6622503937007858e+32 * x1107 * x1127 - x1119 * x1125 +
-                      x1125 * x1138;
-  const amrex::Real x1141 = 70000000.0 * sc[0] * x197 -
-                            70000000.0 * sc[0] * x201 + x1140 + x189 * x55 -
-                            x198 * x336 + x198 * x371 + 70000000.0 * x51;
-  amrex::Real x1150 = x136 * x451 / ((x461) * (x461));
-  amrex::Real x1152 = x136 * ((x451) * (x451)) / ((x461) * (x461) * (x461));
-  const amrex::Real x1155 = -x244 - x900;
-  amrex::Real x1157 = refC * x1155 * exp(x18 + x445);
-  amrex::Real x1161 = sc[11] * exp(x445);
-  x19 = exp(M_LN10 * (0.43429448190325176 * x25 / x462)) /
-        ((x19 + 1.0) * (x19 + 1.0));
-  amrex::Real x1166 =
-    x1155 * x200 * exp(-4760.456786898324 * invT - 10.094 * logT + x18);
-  amrex::Real x1169 =
-    sc[11] * sc[1] * x15 * exp(-4760.456786898324 * invT - 10.094 * logT);
-  amrex::Real x1171 =
-    sc[1] * x1161 * x25 * x466 * (4.0 * x1150 + 0.56 * x1152) /
-      ((x462) * (x462)) -
-    2.54e+20 * sc[1] * x1161 * x463 -
-    x1157 * x25 * x466 * (4.0 * x1150 + 0.56 * x1152) / ((x462) * (x462)) +
-    2.54e+20 * x1157 * x463 - 5.973703703703704e+34 * x1166 * x19 +
-    5.973703703703704e+34 * x1169 * x19;
-  const amrex::Real x1172 =
-    30000000.0 * sc[4] * x197 - 30000000.0 * sc[4] * x201 -
-    20000000.0 * sc[4] * x336 + 20000000.0 * sc[4] * x371 + x107 * x777 +
-    x1171 + x181 * x243 + x311 * x471;
-  const amrex::Real x1179 =
-    0.56 * x136 * ((x397) * (x397)) / ((x401) * (x401) * (x401)) +
-    4.0 * x136 * x397 / ((x401) * (x401));
-  const amrex::Real x1181 = sc[1] * x412 * x777;
-  const amrex::Real x1184 =
-    1350000000000.0 * x1181 * x15 * x76 / ((x407) * (x407));
-  const amrex::Real x1186 = exp(M_LN10 * (0.43429448190325176 * x76 / x407)) /
-                            ((x71 + 1.0) * (x71 + 1.0));
-  const amrex::Real x1188 =
-    x15 * x281 *
-    exp(
-      g_RT[11] - g_RT[1] - g_RT_qss[2] - 1303.3385917618034 * invT -
-      4.66 * logT - 2 * x396);
-  x825 = exp(M_LN10 * (0.43429448190325176 * x127 / x1065)) /
-         ((x825 + 1.0) * (x825 + 1.0));
+  const amrex::Real x1116 = refC * sc[8] * exp(-g_RT[1] + x1113 - x67);
+  x1093 = exp(M_LN10 * (0.43429448190325176 * x1094 / x1099)) / (x1093 + 1.0);
+  const amrex::Real x1121 =
+    2.477e+21 * x1093 * x1094 * x1116 * x13 / ((x1099) * (x1099));
+  const amrex::Real x1125 =
+    refC * sc[8] * exp(-g_RT[1] - 2262.97824214395 * invT - 8.89 * logT - x67);
+  const amrex::Real x1128 = sc[1] * sc[7] * exp(x1113);
+  x1094 = 2.477e+21 * x1093 * x1094 * x1128 * x13 / ((x1099) * (x1099));
+  x1099 = 4.954e+21 * x1093 * x1116 - 4.954e+21 * x1093 * x1128 +
+          x1094 * (0.56 * x1095 + 4.0 * x1109) +
+          9.6622503937007858e+32 * x1102 * x1106 -
+          9.6622503937007858e+32 * x1102 * x1125 -
+          x1121 * (0.56 * x1095 + 4.0 * x1109);
+  const amrex::Real x1134 = 70000000.0 * sc[0] * x194 -
+                            70000000.0 * sc[0] * x201 + x1099 + x164 * x26 -
+                            x189 * x337 + x189 * x371 + 70000000.0 * x52;
+  amrex::Real x1140 = x451 / ((x17 + 1.0) * (x17 + 1.0));
+  const amrex::Real x1142 = -x241 - x890;
+  x16 = x1142 * x203 *
+        exp(-8383.6374280894379 * invT - 9.186 * logT + x16 - 2 * x436);
+  amrex::Real x1146 = x124 * x444 / ((x450) * (x450));
+  amrex::Real x1147 = x124 * ((x444) * (x444)) / ((x450) * (x450) * (x450));
+  x23 = x23 / ((((x444) * (x444)) / ((x450) * (x450)) + 1.0) *
+               (((x444) * (x444)) / ((x450) * (x450)) + 1.0));
+  x17 =
+    x451 * exp(-5097.6138743424981 * invT - 4.366 * logT - x436) / (x17 + 1.0);
+  x444 = refC * x1142 * x452;
+  x436 = x13 * x232 * exp(-8383.6374280894379 * invT - 9.186 * logT - 2 * x436);
+  x450 = -5.973703703703704e+34 * x1140 * x16 +
+         5.973703703703704e+34 * x1140 * x436 +
+         1.27e+20 * x13 * x17 * x23 * x232 * (4.0 * x1146 + 0.56 * x1147) -
+         1.27e+20 * x13 * x23 * x444 * (4.0 * x1146 + 0.56 * x1147) -
+         2.54e+20 * x17 * x232 + 2.54e+20 * x444;
+  x451 = 30000000.0 * sc[4] * x194 - 30000000.0 * sc[4] * x201 -
+         20000000.0 * sc[4] * x337 + 20000000.0 * sc[4] * x371 + x115 * x64 +
+         x138 * x240 + x310 * x454 + x450;
+  const amrex::Real x1162 = refC * sc[7] * exp(x1044 + x316);
+  const amrex::Real x1166 = sc[1] * x164 * exp(x1044);
+  const amrex::Real x1170 =
+    ((x1048) * (x1048)) * x124 /
+    ((-0.14 * x1048 - 0.55155399201712974 * x147 + 0.75) *
+     (-0.14 * x1048 - 0.55155399201712974 * x147 + 0.75) *
+     (-0.14 * x1048 - 0.55155399201712974 * x147 + 0.75));
+  x1048 = x1048 * x124 /
+          ((-0.14 * x1048 - 0.55155399201712974 * x147 + 0.75) *
+           (-0.14 * x1048 - 0.55155399201712974 * x147 + 0.75));
+  amrex::Real x1173 = x147 * (4.0 * x1048 + 0.56 * x1170) / ((x1052) * (x1052));
+  amrex::Real x1175 =
+    3199999999999999.5 * sc[1] * x1055 * x13 * x164 * exp(x1044);
+  const amrex::Real x1180 = x405 * x64 * exp(x393) / (x90 + 1.0);
+  amrex::Real x1184 = x124 * ((x396) * (x396)) / ((x402) * (x402) * (x402));
+  amrex::Real x1185 = 0.56 * x1184 + 4.0 * x124 * x396 / ((x402) * (x402));
+  const amrex::Real x1188 = 1350000000000.0 * sc[1] * x1180 * x13 * x95 /
+                            ((((x396) * (x396)) / ((x402) * (x402)) + 1.0) *
+                             (((x396) * (x396)) / ((x402) * (x402)) + 1.0));
+  x1047 = exp(M_LN10 * (0.43429448190325176 * x147 / x1052)) /
+          ((x1047 + 1.0) * (x1047 + 1.0));
   const amrex::Real x1193 =
-    sc[1] * x15 * x55 * exp(-1237.9200524069638 * invT - 5.48 * logT);
+    sc[1] * x13 * x164 * exp(-1237.9200524069638 * invT - 5.48 * logT);
+  const amrex::Real x1195 = x405 / ((x90 + 1.0) * (x90 + 1.0));
   const amrex::Real x1197 =
-    ((x1061) * (x1061)) * x136 /
-    ((-0.14 * x1061 - 0.55155399201712974 * x127 + 0.75) *
-     (-0.14 * x1061 - 0.55155399201712974 * x127 + 0.75) *
-     (-0.14 * x1061 - 0.55155399201712974 * x127 + 0.75));
-  x1061 = x1061 * x136 /
-          ((-0.14 * x1061 - 0.55155399201712974 * x127 + 0.75) *
-           (-0.14 * x1061 - 0.55155399201712974 * x127 + 0.75));
-  const amrex::Real x1203 =
-    sc[1] * x1069 * x127 * x15 * x55 / ((x1065) * (x1065));
-  const amrex::Real x1206 =
-    sc[1] * x1068 * x55 * exp(-618.9600262034819 * invT - 3.14 * logT);
-  const amrex::Real x1208 =
-    sc[1] * x15 * x777 *
-    exp(-1303.3385917618034 * invT - 4.66 * logT - 2 * x396);
-  x396 = exp(M_LN10 * (0.43429448190325176 * x76 / x407)) *
-         exp(
-           g_RT[11] - g_RT[1] - g_RT_qss[2] - 586.25075652606222 * invT -
-           2.09 * logT - x396) /
-         (x71 + 1.0);
-  x76 = 1350000000000.0 * x15 * x281 * x396 * x76 / ((x407) * (x407));
-  x71 = sc[7] * x200 * exp(-1237.9200524069638 * invT - 5.48 * logT + x326);
-  x407 = 3199999999999999.5 * x1068 * x200 *
-         exp(-618.9600262034819 * invT - 3.14 * logT + x326);
-  const amrex::Real x1224 = sc[7] * x127 * x407 / ((x1065) * (x1065));
-  x326 =
-    refC * sc[7] * x1068 * exp(-618.9600262034819 * invT - 3.14 * logT + x326);
-  x1068 = refC * exp(-g_RT[1] - g_RT[2] + g_RT[4] - logT);
-  const amrex::Real x1230 = sc[4] * x1068;
-  const amrex::Real x1233 = sc[1] * sc[2] * x862;
-  amrex::Real x1236 = exp(g_RT[1] - 8554.7320694790178 * invT - logT - x277);
-  const amrex::Real x1239 =
-    -374000000000.0 * sc[9] * x1236 * x257 + 374000000000.0 * x431 * x777;
-  const amrex::Real x1240 =
-    x1179 * x1184 - x1179 * x76 - 2700000000000.0 * x1181 -
-    3.3440366972477061e+18 * x1186 * x1188 +
-    3.3440366972477061e+18 * x1186 * x1208 + 8.192e+20 * x1193 * x825 +
-    x1203 * (4.0 * x1061 + 0.56 * x1197) - 6399999999999999.0 * x1206 -
-    x1224 * (4.0 * x1061 + 0.56 * x1197) + 1000000.0 * x1230 -
-    1000000.0 * x1233 + x1239 + 2700000000000.0 * x281 * x396 +
-    6399999999999999.0 * x326 - 8.192e+20 * x71 * x825;
-  const amrex::Real x1246 = 28000000.0 * refCinv * sc[4] * sc[9] * x255;
-  const amrex::Real x1263 = 47.6 * exp(
+    sc[1] * x13 * x64 * exp(-1565.0127491811616 * invT - 5.62 * logT);
+  x393 = x405 * exp(g_RT[11] - g_RT[1] - g_RT_qss[2] + x393) / (x90 + 1.0);
+  x90 = x13 * x285 *
+        exp(
+          g_RT[11] - g_RT[1] - g_RT_qss[2] - 1565.0127491811616 * invT -
+          5.62 * logT);
+  x405 =
+    refC * sc[7] * x13 * exp(-1237.9200524069638 * invT - 5.48 * logT + x316);
+  x95 = 1350000000000.0 * x13 * x285 * x393 * x95 /
+        ((((x396) * (x396)) / ((x402) * (x402)) + 1.0) *
+         (((x396) * (x396)) / ((x402) * (x402)) + 1.0));
+  const amrex::Real x1210 = refC * exp(-g_RT[1] - logT - x111);
+  const amrex::Real x1211 = sc[4] * x1210;
+  const amrex::Real x1214 = sc[1] * sc[2] * x863;
+  amrex::Real x1217 =
+    exp(g_RT[1] + g_RT[9] - g_RT_qss[2] - 8554.7320694790178 * invT - logT);
+  const amrex::Real x1220 =
+    -374000000000.0 * x1217 * x260 + 374000000000.0 * x424 * x64;
+  const amrex::Real x1221 =
+    -2700000000000.0 * sc[1] * x1180 + 8.192e+20 * x1047 * x1193 -
+    8.192e+20 * x1047 * x405 -
+    3199999999999999.5 * x1055 * x1162 * x1173 * x13 +
+    6399999999999999.0 * x1055 * x1162 - 6399999999999999.0 * x1055 * x1166 +
+    x1173 * x1175 + x1185 * x1188 - x1185 * x95 +
+    3.3440366972477061e+18 * x1195 * x1197 -
+    3.3440366972477061e+18 * x1195 * x90 + 1000000.0 * x1211 -
+    1000000.0 * x1214 + x1220 + 2700000000000.0 * x285 * x393;
+  const amrex::Real x1228 = 28000000.0 * sc[4] * x261;
+  const amrex::Real x1246 = 47.6 * exp(
                                      g_RT[10] + g_RT[1] - g_RT[4] - g_RT[9] -
                                      35.225367344913607 * invT + 1.228 * logT);
-  const amrex::Real x1271 = 3970000.0 * exp(-337.66030697767184 * invT);
-  const amrex::Real x1273 =
-    -sc[6] * x1271 - sc[6] * x332 -
+  const amrex::Real x1253 = 3970000.0 * exp(-337.66030697767184 * invT);
+  const amrex::Real x1255 =
+    -sc[6] * x1253 - sc[6] * x846 -
     134000000.0 * sc[6] * exp(-319.5444037717163 * invT);
-  const amrex::Real x1275 = 83000000.0 * exp(-7252.9031363177119 * invT);
-  const amrex::Real x1277 = sc[0] + 1.5 * sc[10] + sc[11] + sc[1] + sc[2] +
-                            sc[4] + sc[6] + sc[7] + sc[8] + 0.75 * sc[9];
-  const amrex::Real x1281 = exp(-1.72 * logT);
-  const amrex::Real x1287 = 9380000.0 * exp(-0.76 * logT);
-  const amrex::Real x1290 = -375000000.0 * sc[12] * sc[3] * x1281 -
-                            300000000.0 * ((sc[3]) * (sc[3])) * x1281 -
-                            sc[3] * sc[5] * x1287 -
-                            2800000.0 * sc[3] * x1076 * x1277 - sc[3] * x1275;
-  const amrex::Real x1293 = -2244000000000.0 * refCinv * sc[5] * sc[9] * x1236 -
-                            187000000000.0 * refCinv * sc[9] * x1236 * x14 +
-                            x210 * x434 + x210 * x436;
-  const amrex::Real x1296 =
-    -70000000.0 * sc[0] * x215 + 70000000.0 * sc[0] * x404 -
-    2.477e+21 * sc[7] * x1097 * x15 * exp(x1113) - 70000000.0 * sc[7] * x247 -
-    sc[7] * x874 + x124 * x198 - x198 * x389;
-  const amrex::Real x1297 = 16060000000.0 * sc[0] + 22000000000.0 * sc[10] +
+  const amrex::Real x1256 = 2800000.0 * sc[0] + 4200000.0 * sc[10] +
+                            2800000.0 * sc[11] + 2800000.0 * sc[1] +
+                            2800000.0 * sc[2] + 2800000.0 * sc[4] +
+                            2800000.0 * sc[6] + 2800000.0 * sc[7] +
+                            2800000.0 * sc[8] + 2100000.0 * sc[9];
+  const amrex::Real x1260 = 83000000.0 * exp(-7252.9031363177119 * invT);
+  const amrex::Real x1264 = exp(-1.72 * logT);
+  const amrex::Real x1268 = 9380000.0 * exp(-0.76 * logT);
+  const amrex::Real x1271 = -375000000.0 * sc[12] * sc[3] * x1264 -
+                            300000000.0 * ((sc[3]) * (sc[3])) * x1264 -
+                            sc[3] * sc[5] * x1268 -
+                            sc[3] * x1256 * exp(-0.86 * logT) - sc[3] * x1260;
+  const amrex::Real x1274 = -2244000000000.0 * refCinv * sc[5] * sc[9] * x1217 -
+                            187000000000.0 * refCinv * sc[9] * x12 * x1217 +
+                            x212 * x428 + x212 * x430;
+  const amrex::Real x1275 = 2.477e+21 * x1093 * x13 * exp(x1113);
+  const amrex::Real x1277 =
+    -70000000.0 * sc[0] * x204 + 70000000.0 * sc[0] * x399 - sc[7] * x1275 -
+    70000000.0 * sc[7] * x269 - sc[7] * x850 + x144 * x189 - x189 * x386;
+  const amrex::Real x1278 = 16060000000.0 * sc[0] + 22000000000.0 * sc[10] +
                             22000000000.0 * sc[3] + 80300000000.0 * sc[5] +
-                            22000000000.0 * sc[9] + 22000000000.0 * x10;
-  const amrex::Real x1299 = -28000000.0 * sc[3] * x215 +
-                            28000000.0 * sc[3] * x404 - sc[4] * x1297 * x878 -
-                            sc[4] * x855;
-  const amrex::Real x1308 =
+                            22000000000.0 * sc[9] + 22000000000.0 * x8;
+  const amrex::Real x1280 = -28000000.0 * sc[3] * x204 +
+                            28000000.0 * sc[3] * x399 - sc[4] * x1278 * x872 -
+                            sc[4] * x848;
+  const amrex::Real x1287 =
     84300000.0 * exp(g_RT[11] + g_RT[1] - g_RT[2] - g_RT[7]);
-  const amrex::Real x1310 =
-    -sc[11] * x1308 - 30000000.0 * sc[11] * x265 - 20000000.0 * sc[11] * x323 -
-    sc[11] * x876 + 20000000.0 * sc[4] * x124 - 30000000.0 * sc[4] * x215 -
-    20000000.0 * sc[4] * x389 + 30000000.0 * sc[4] * x404 - x1161 * x466 +
-    x210 * x243 + x23 * x471;
-  amrex::Real x1314 =
-    x1098 * (2.0 * x1100 * x136 / ((x1102) * (x1102)) + 0.28 * x1122 * x136);
-  const amrex::Real x1318 =
-    2.477e+21 * refC * sc[8] * x1097 * x1114 - 2.477e+21 * x1097 * x1131 -
-    4.8311251968503929e+32 * x1107 * x1111 +
-    4.8311251968503929e+32 * x1107 * x1127 - x1119 * x1314 + x1138 * x1314;
-  amrex::Real x1322 = sc[1] * x1161 * x25 * x466 / ((x462) * (x462));
-  const amrex::Real x1323 =
-    -1.27e+20 * sc[1] * x1161 * x463 -
-    x1157 * x25 * x466 * (2.0 * x1150 + 0.28 * x1152) / ((x462) * (x462)) +
-    1.27e+20 * x1157 * x463 - 2.986851851851852e+34 * x1166 * x19 +
-    2.986851851851852e+34 * x1169 * x19 + x1322 * (2.0 * x1150 + 0.28 * x1152);
-  const amrex::Real x1330 =
-    0.28 * x136 * ((x397) * (x397)) / ((x401) * (x401) * (x401)) +
-    2.0 * x136 * x397 / ((x401) * (x401));
-  const amrex::Real x1340 =
-    -187000000000.0 * sc[9] * x1236 * x257 + 187000000000.0 * x431 * x777;
-  const amrex::Real x1343 = -22000000000.0 * x1088 + 22000000000.0 * x1091;
-  const amrex::Real x1345 =
-    -2000000.0 * ((sc[1]) * (sc[1])) * x862 - sc[1] * x1069 * x55 -
-    1350000000000.0 * x1181 + x1184 * x1330 -
-    1.6720183486238531e+18 * x1186 * x1188 +
-    1.6720183486238531e+18 * x1186 * x1208 + 4.096e+20 * x1193 * x825 +
-    x1203 * (2.0 * x1061 + 0.28 * x1197) -
-    x1224 * (2.0 * x1061 + 0.28 * x1197) + 500000.0 * x1230 - 500000.0 * x1233 -
-    x1330 * x76 + x1340 + x1343 + 1350000000000.0 * x281 * x396 +
-    3199999999999999.5 * x326 + 2000000.0 * x386 * x772 -
-    4.096e+20 * x71 * x825;
-  const amrex::Real x1350 =
+  const amrex::Real x1291 =
+    -sc[11] * x1287 - 1.27e+20 * sc[11] * x13 * x17 -
+    30000000.0 * sc[11] * x255 - 20000000.0 * sc[11] * x313 - sc[11] * x856 +
+    20000000.0 * sc[4] * x144 - 30000000.0 * sc[4] * x204 -
+    20000000.0 * sc[4] * x386 + 30000000.0 * sc[4] * x399 + x212 * x240 +
+    x233 * x454;
+  const amrex::Real x1299 = 2.477e+21 * x1093 * x1116 -
+                            2.477e+21 * x1093 * x1128 +
+                            x1094 * (0.28 * x1095 + 2.0 * x1109) +
+                            4.8311251968503929e+32 * x1102 * x1106 -
+                            4.8311251968503929e+32 * x1102 * x1125 -
+                            x1121 * (0.28 * x1095 + 2.0 * x1109);
+  const amrex::Real x1303 =
+    -2.986851851851852e+34 * x1140 * x16 +
+    2.986851851851852e+34 * x1140 * x436 +
+    1.27e+20 * x13 * x17 * x23 * x232 * (2.0 * x1146 + 0.28 * x1147) -
+    1.27e+20 * x13 * x23 * x444 * (2.0 * x1146 + 0.28 * x1147) -
+    1.27e+20 * x17 * x232 + 1.27e+20 * x444;
+  const amrex::Real x1306 = x1175 * x147 / ((x1052) * (x1052));
+  amrex::Real x1315 = 0.28 * x1184 + 2.0 * x124 * x396 / ((x402) * (x402));
+  x147 = 3199999999999999.5 * x1055 * x1162 * x13 * x147 / ((x1052) * (x1052));
+  x1052 = -187000000000.0 * x1217 * x260 + 187000000000.0 * x424 * x64;
+  const amrex::Real x1327 = 22000000000.0 * x1085 - 22000000000.0 * x1087;
+  const amrex::Real x1329 =
+    -2000000.0 * ((sc[1]) * (sc[1])) * x863 - 1350000000000.0 * sc[1] * x1180 +
+    4.096e+20 * x1047 * x1193 - 4.096e+20 * x1047 * x405 + x1052 +
+    3199999999999999.5 * x1055 * x1162 - 3199999999999999.5 * x1055 * x1166 +
+    x1188 * x1315 + 1.6720183486238531e+18 * x1195 * x1197 -
+    1.6720183486238531e+18 * x1195 * x90 + 500000.0 * x1211 - 500000.0 * x1214 +
+    x1306 * (2.0 * x1048 + 0.28 * x1170) - x1315 * x95 + x1327 -
+    x147 * (2.0 * x1048 + 0.28 * x1170) + 2000000.0 * x273 * x333 +
+    1350000000000.0 * x285 * x393;
+  const amrex::Real x1334 =
     3970000.0 *
     exp(-g_RT[1] + g_RT[2] + g_RT[5] - g_RT[6] - 337.66030697767184 * invT);
-  const amrex::Real x1353 =
+  const amrex::Real x1336 =
     83000000.0 *
     exp(-g_RT[1] + g_RT[2] - g_RT[3] + g_RT[4] - 7252.9031363177119 * invT);
-  const amrex::Real x1366 =
-    30000000.0 * sc[2] * x361 - 30000000.0 * x312 - 30000000.0 * x776;
-  const amrex::Real x1375 =
-    30000000.0 * sc[4] * x219 - 30000000.0 * sc[4] * x283 -
-    20000000.0 * sc[4] * x413 + 20000000.0 * sc[4] * x421 + 84300000.0 * sc[7] +
-    x243 * x361 + x36 * x471;
-  const amrex::Real x1392 = exp(-g_RT[1] - 1.72 * logT - x103);
-  const amrex::Real x1395 =
-    300000000.0 * refC * sc[6] * x1392 - 375000000.0 * sc[12] * sc[1] * x1281 -
-    sc[1] * sc[5] * x1287 - 2800000.0 * sc[1] * x1076 * x1277 - sc[1] * x1275 -
-    600000000.0 * x1074 * x1281;
-  const amrex::Real x1402 =
-    30000000.0 * sc[4] * x288 - 30000000.0 * sc[4] * x335 -
-    20000000.0 * sc[4] * x427 + 20000000.0 * sc[4] * x432 + x243 * x275 +
-    x381 * x471;
-  const amrex::Real x1404 =
+  const amrex::Real x1349 =
+    30000000.0 * sc[2] * x272 - 30000000.0 * x311 - 30000000.0 * x56;
+  const amrex::Real x1358 =
+    30000000.0 * sc[4] * x216 - 30000000.0 * sc[4] * x278 -
+    20000000.0 * sc[4] * x406 + 20000000.0 * sc[4] * x414 + 84300000.0 * sc[7] +
+    x240 * x272 + x378 * x454;
+  const amrex::Real x1369 = exp(-1.72 * logT + x1071);
+  const amrex::Real x1378 =
+    300000000.0 * refC * sc[6] * x1369 - 375000000.0 * sc[12] * sc[1] * x1264 -
+    600000000.0 * sc[1] * sc[3] * x1264 - sc[1] * sc[5] * x1268 -
+    sc[1] * x1256 * exp(-0.86 * logT) - sc[1] * x1260;
+  const amrex::Real x1385 =
+    30000000.0 * sc[4] * x287 - 30000000.0 * sc[4] * x319 -
+    20000000.0 * sc[4] * x420 + 20000000.0 * sc[4] * x425 + x240 * x358 +
+    x384 * x454;
+  const amrex::Real x1387 =
     47.6 * sc[9] * exp(-35.225367344913607 * invT + 1.228 * logT);
-  const amrex::Real x1406 =
+  const amrex::Real x1389 =
     sc[4] * exp(-g_RT[1] + 2.0 * g_RT[4] - g_RT[6] - 319.5444037717163 * invT);
-  const amrex::Real x1432 =
-    20000000.0 * sc[4] * x113 - 30000000.0 * sc[4] * x130 +
-    30000000.0 * sc[4] * x337 - 20000000.0 * sc[4] * x437 + x243 * x368 +
-    x387 * x471 + 30000000.0 * x51 + 20000000.0 * x55;
-  const amrex::Real x1434 = -sc[1] * x1297 * x878 - sc[1] * x855 -
-                            28000000.0 * sc[3] * x130 +
-                            28000000.0 * sc[3] * x337;
-  const amrex::Real x1447 =
-    1.68 * x136 * ((x397) * (x397)) / ((x401) * (x401) * (x401)) +
-    12.0 * x136 * x397 / ((x401) * (x401));
-  const amrex::Real x1464 = 9380000.0 * exp(-g_RT[1] - 0.76 * logT - x103);
-  const amrex::Real x1471 =
-    30000000.0 * sc[2] * x369 - 2244000000000.0 * sc[9] * x1236 * x257 +
-    x369 * x434 + x369 * x436 + 2244000000000.0 * x431 * x777;
-  const amrex::Real x1477 =
-    x1098 * (12.0 * x1100 * x136 / ((x1102) * (x1102)) + 1.68 * x1122 * x136);
-  const amrex::Real x1481 =
-    70000000.0 * sc[0] * x341 - 70000000.0 * sc[0] * x343 -
-    1.4862e+22 * x1097 * x1131 + 1.4862e+22 * x1097 * x1135 -
-    2.8986751181102357e+33 * x1107 * x1111 +
-    2.8986751181102357e+33 * x1107 * x1127 - x1119 * x1477 + x1138 * x1477 +
-    x198 * x456 - x198 * x464;
-  const amrex::Real x1485 = refC * x1090 * x1297 + 28000000.0 * sc[3] * x341 -
-                            28000000.0 * sc[3] * x343 - 80300000000.0 * x1088 +
-                            80300000000.0 * x1091;
-  x18 = 7.62e+20 * refC * x1155 * x463 * exp(x18 + x445) -
-        7.62e+20 * sc[1] * x1161 * x463 + 30000000.0 * sc[4] * x341 -
-        30000000.0 * sc[4] * x343 + 20000000.0 * sc[4] * x456 -
-        20000000.0 * sc[4] * x464 -
-        x1157 * x25 * x466 *
-          (12.0 * x1150 +
-           1.68 * x136 * ((x451) * (x451)) / ((x461) * (x461) * (x461))) /
-          ((x462) * (x462)) -
-        1.7921111111111108e+35 * x1166 * x19 +
-        1.7921111111111108e+35 * x1169 * x19 +
-        x1322 * (12.0 * x1150 +
-                 1.68 * x136 * ((x451) * (x451)) / ((x461) * (x461) * (x461))) +
-        x243 * x369 + x388 * x471;
-  x1150 = -sc[1] * x1271 - sc[1] * x332 -
-          134000000.0 * sc[1] * exp(-319.5444037717163 * invT);
-  const amrex::Real x1507 =
-    375000000.0 * refC * sc[12] * x1392 + 300000000.0 * refC * sc[3] * x1392 +
-    refC * sc[5] * x1464 +
-    2800000.0 * refC * x1277 * exp(-g_RT[1] - 0.86 * logT - x103);
-  const amrex::Real x1511 = -28000000.0 * sc[3] * x84;
-  const amrex::Real x1516 =
-    -20000000.0 * sc[4] * x478 + 30000000.0 * sc[4] * x486 +
-    20000000.0 * sc[4] * x487 + x223 * x471 + x243 * x279;
-  const amrex::Real x1521 = -70000000.0 * sc[0] * x84 -
-                            30000000.0 * sc[4] * x84 + x1084 + x1318 + x1323 +
-                            x1345 - x426 * x84;
+  const amrex::Real x1414 =
+    30000000.0 * sc[4] * x336 - 30000000.0 * sc[4] * x338 -
+    20000000.0 * sc[4] * x431 + 20000000.0 * sc[4] * x78 + 20000000.0 * x164 +
+    x240 * x367 + x385 * x454 + 30000000.0 * x52;
+  const amrex::Real x1416 = -sc[1] * x1278 * x872 - sc[1] * x848 +
+                            28000000.0 * sc[3] * x336 -
+                            28000000.0 * sc[3] * x338;
+  const amrex::Real x1431 =
+    1.68 * x1184 + 12.0 * x124 * x396 / ((x402) * (x402));
+  const amrex::Real x1443 = 9380000.0 * exp(-0.76 * logT + x1071);
+  const amrex::Real x1450 = 30000000.0 * sc[2] * x368 -
+                            2244000000000.0 * x1217 * x260 + x368 * x428 +
+                            x368 * x430 + 2244000000000.0 * x424 * x64;
+  const amrex::Real x1459 =
+    70000000.0 * sc[0] * x102 - 70000000.0 * sc[0] * x340 +
+    1.4862e+22 * x1093 * x1116 - 1.4862e+22 * x1093 * x1128 +
+    x1094 * (1.68 * x1095 + 12.0 * x1109) +
+    2.8986751181102357e+33 * x1102 * x1106 -
+    2.8986751181102357e+33 * x1102 * x1125 -
+    x1121 * (1.68 * x1095 + 12.0 * x1109) + x181 * x189 - x189 * x453;
+  const amrex::Real x1463 = refC * x1084 * x1278 + 28000000.0 * sc[3] * x102 -
+                            28000000.0 * sc[3] * x340 + 80300000000.0 * x1085 -
+                            80300000000.0 * x1087;
+  x452 = 7.62e+20 * refC * x1142 * x452 + 30000000.0 * sc[4] * x102 +
+         20000000.0 * sc[4] * x181 - 30000000.0 * sc[4] * x340 -
+         20000000.0 * sc[4] * x453 - 1.7921111111111108e+35 * x1140 * x16 +
+         1.7921111111111108e+35 * x1140 * x436 +
+         1.27e+20 * x13 * x17 * x23 * x232 * (12.0 * x1146 + 1.68 * x1147) -
+         1.27e+20 * x13 * x23 * x444 * (12.0 * x1146 + 1.68 * x1147) -
+         7.62e+20 * x17 * x232 + x240 * x368 + x387 * x454;
+  const amrex::Real x1478 =
+    -sc[1] * x1253 - sc[1] * x846 -
+    134000000.0 * sc[1] * exp(-319.5444037717163 * invT);
+  const amrex::Real x1484 =
+    375000000.0 * refC * sc[12] * x1369 + 300000000.0 * refC * sc[3] * x1369 +
+    refC * sc[5] * x1443 + refC * x1256 * exp(-0.86 * logT + x1071);
+  const amrex::Real x1488 = -28000000.0 * sc[3] * x166;
+  const amrex::Real x1493 =
+    -20000000.0 * sc[4] * x465 + 30000000.0 * sc[4] * x473 +
+    20000000.0 * sc[4] * x474 + x226 * x454 + x240 * x282;
+  const amrex::Real x1498 = -70000000.0 * sc[0] * x166 -
+                            30000000.0 * sc[4] * x166 + x1081 + x1299 + x1303 +
+                            x1329 - x166 * x417;
+  const amrex::Real x1515 =
+    84300000.0 * sc[2] + 20000000.0 * sc[4] * x330 - 20000000.0 * sc[4] * x477 +
+    30000000.0 * sc[4] * x482 + x240 * x369 + x392 * x454;
+  const amrex::Real x1517 = 70000000.0 * sc[0] * x482 - sc[1] * x1275 -
+                            70000000.0 * sc[1] * x269 - sc[1] * x850 +
+                            x189 * x330 - x189 * x477;
   const amrex::Real x1537 =
-    84300000.0 * sc[2] + 20000000.0 * sc[4] * x316 - 20000000.0 * sc[4] * x490 +
-    30000000.0 * sc[4] * x495 + x243 * x377 + x390 * x471;
+    -30000000.0 * sc[4] * x155 + 30000000.0 * sc[4] * x348 -
+    20000000.0 * sc[4] * x488 + 20000000.0 * sc[4] * x494 + x206 * x454 +
+    x240 * x374 + x450;
   const amrex::Real x1539 =
-    70000000.0 * sc[0] * x495 - 2.477e+21 * sc[1] * x1097 * x15 * exp(x1113) -
-    70000000.0 * sc[1] * x247 - sc[1] * x874 + x198 * x316 - x198 * x490;
-  const amrex::Real x1559 =
-    30000000.0 * sc[4] * x346 - 30000000.0 * sc[4] * x349 -
-    20000000.0 * sc[4] * x501 + 20000000.0 * sc[4] * x507 + x1171 +
-    x203 * x471 + x243 * x380;
-  const amrex::Real x1560 =
-    70000000.0 * sc[0] * x346 - 70000000.0 * sc[0] * x349 +
-    2.477e+21 * x1097 * x1114 * x200 + x1140 - x198 * x501 + x198 * x507;
-  const amrex::Real x1562 =
+    -70000000.0 * sc[0] * x155 + 70000000.0 * sc[0] * x348 +
+    2.477e+21 * x1093 * x203 * exp(-g_RT[1] + x1113 - x67) + x1099 -
+    x189 * x488 + x189 * x494;
+  const amrex::Real x1541 =
     47.6 * sc[4] * exp(-35.225367344913607 * invT + 1.228 * logT);
-  x127 = x127 * (3.0 * x1061 + 0.42 * x1197) / ((x1065) * (x1065));
-  x397 = 0.42 * x136 * ((x397) * (x397)) / ((x401) * (x401) * (x401)) +
-         3.0 * x136 * x397 / ((x401) * (x401));
-  x401 =
-    x1098 * (3.0 * x1100 * x136 / ((x1102) * (x1102)) + 0.42 * x1122 * x136);
-  x1065 = 70000000.0 * sc[0] * x353 - 70000000.0 * sc[0] * x354 -
-          3.7155e+21 * x1097 * x1131 + 3.7155e+21 * x1097 * x1135 -
-          7.2466877952755894e+32 * x1107 * x1111 +
-          7.2466877952755894e+32 * x1107 * x1127 - x1119 * x401 + x1138 * x401 +
-          x122 * x198 - x157 * x198;
-  x25 = -1.905e+20 * sc[1] * x1161 * x463 + 20000000.0 * sc[4] * x122 -
-        20000000.0 * sc[4] * x157 + 30000000.0 * sc[4] * x353 -
-        30000000.0 * sc[4] * x354 -
-        x1157 * x25 * x466 *
-          (0.42 * x1152 + 3.0 * x136 * x451 / ((x461) * (x461))) /
-          ((x462) * (x462)) +
-        1.905e+20 * x1157 * x463 - 4.4802777777777771e+34 * x1166 * x19 +
-        4.4802777777777771e+34 * x1169 * x19 +
-        x1322 * (0.42 * x1152 + 3.0 * x136 * x451 / ((x461) * (x461))) +
-        x205 * x471 + x243 * x73;
-  x136 = 30000000.0 * sc[2] * x73 - 2244000000000.0 * sc[5] * x1236 * x257 -
-         280500000000.0 * sc[9] * x1236 * x257 -
-         187000000000.0 * x1236 * x14 * x257 + 280500000000.0 * x431 * x777 +
-         x434 * x73 + x436 * x73;
-  x451 = 70000000.0 * sc[0] * x33 - 70000000.0 * sc[0] * x359 + x1140 -
-         x145 * x198 + x153 * x198;
-  x461 = -20000000.0 * sc[4] * x145 + 20000000.0 * sc[4] * x153 +
-         30000000.0 * sc[4] * x33 - 30000000.0 * sc[4] * x359 + x1171 +
-         x180 * x243 + x203 * x471;
-  x445 = -sc[1] * x1308 - 30000000.0 * sc[1] * x265 -
-         20000000.0 * sc[1] * x323 - sc[1] * x466 * exp(x445) - sc[1] * x876 -
-         20000000.0 * sc[4] * x158 + 20000000.0 * sc[4] * x187 +
-         30000000.0 * sc[4] * x191 + x243 * x347 + x362 * x471;
-  x462 = 70000000.0 * sc[0] * x54 - 70000000.0 * sc[0] * x58 + x1318 -
-         x166 * x198 + x186 * x198;
-  x463 = -20000000.0 * sc[4] * x166 + 20000000.0 * sc[4] * x186 +
-         30000000.0 * sc[4] * x54 - 30000000.0 * sc[4] * x58 + x115 * x243 +
-         x1323 + x40 * x471;
-  x466 = refC * exp(-2.0 * g_RT[2] + g_RT[3] - logT);
-  x1100 = sc[3] * x466;
-  x1102 = ((sc[2]) * (sc[2])) * x862;
-  x1122 = refC * exp(g_RT[10] - g_RT[2] - g_RT[9] - 1509.6586004962974 * invT);
-  x1098 = sc[10] * x1122;
-  x1140 = exp(-1509.6586004962974 * invT);
-  x1152 = sc[2] * sc[9] * x1140;
-  x1157 = 602.0 * x1098 + 240000.0 * x1100 - 240000.0 * x1102 - 602.0 * x1152 +
-          500000.0 * x1230 - 500000.0 * x1233;
-  x1161 =
+  x124 = 0.42 * x1184 + 3.0 * x124 * x396 / ((x402) * (x402));
+  x396 = 70000000.0 * sc[0] * x350 - 70000000.0 * sc[0] * x353 +
+         3.7155e+21 * x1093 * x1116 - 3.7155e+21 * x1093 * x1128 +
+         x1094 * (0.42 * x1095 + 3.0 * x1109) +
+         7.2466877952755894e+32 * x1102 * x1106 -
+         7.2466877952755894e+32 * x1102 * x1125 -
+         x1121 * (0.42 * x1095 + 3.0 * x1109) + x133 * x189 - x136 * x189;
+  x12 = -2244000000000.0 * refCinv * sc[1] * sc[5] * x1217 -
+        187000000000.0 * refCinv * sc[1] * x12 * x1217 +
+        30000000.0 * sc[2] * x92 + 2244000000000.0 * sc[5] * x424 * x92 -
+        280500000000.0 * x1217 * x260 + 280500000000.0 * x424 * x64 +
+        x428 * x92;
+  x232 = 20000000.0 * sc[4] * x133 - 20000000.0 * sc[4] * x136 +
+         30000000.0 * sc[4] * x350 - 30000000.0 * sc[4] * x353 -
+         4.4802777777777771e+34 * x1140 * x16 +
+         4.4802777777777771e+34 * x1140 * x436 +
+         1.27e+20 * x13 * x17 * x23 * x232 * (3.0 * x1146 + 0.42 * x1147) -
+         1.27e+20 * x13 * x23 * x444 * (3.0 * x1146 + 0.42 * x1147) -
+         1.905e+20 * x17 * x232 + x208 * x454 + x240 * x92 + 1.905e+20 * x444;
+  x402 = 70000000.0 * sc[0] * x32 - 70000000.0 * sc[0] * x54 + x1099 +
+         x150 * x189 - x170 * x189;
+  x424 = 20000000.0 * sc[4] * x150 - 20000000.0 * sc[4] * x170 +
+         30000000.0 * sc[4] * x32 - 30000000.0 * sc[4] * x54 + x137 * x240 +
+         x206 * x454 + x450;
+  x1099 = -sc[1] * x1287 - 1.27e+20 * sc[1] * x13 * x17 -
+          30000000.0 * sc[1] * x255 - 20000000.0 * sc[1] * x313 - sc[1] * x856 -
+          20000000.0 * sc[4] * x174 + 20000000.0 * sc[4] * x187 +
+          30000000.0 * sc[4] * x196 + x240 * x342 + x362 * x454;
+  x1140 = 70000000.0 * sc[0] * x55 - 70000000.0 * sc[0] * x59 + x1299 -
+          x168 * x189 + x186 * x189;
+  x16 = -20000000.0 * sc[4] * x168 + 20000000.0 * sc[4] * x186 +
+        30000000.0 * sc[4] * x55 - 30000000.0 * sc[4] * x59 + x117 * x240 +
+        x1303 + x41 * x454;
+  x1146 = refC * exp(-2.0 * g_RT[2] + g_RT[3] - logT);
+  x1147 = sc[3] * x1146;
+  x23 = ((sc[2]) * (sc[2])) * x863;
+  x17 = exp(-1509.6586004962974 * invT);
+  x444 = sc[2] * sc[9] * x17;
+  x436 = exp(g_RT[10] - g_RT[2] - g_RT[9] - 1509.6586004962974 * invT);
+  x450 = refC * sc[10] * x436;
+  x1184 = 240000.0 * x1147 + 500000.0 * x1211 - 500000.0 * x1214 -
+          240000.0 * x23 - 602.0 * x444 + 602.0 * x450;
+  x1217 =
     2500000.0 *
     exp(g_RT[10] + g_RT[2] - g_RT[3] - g_RT[9] - 24053.893701241006 * invT);
-  x19 = 1020.0 * exp(-4327.6879880893857 * invT + 1.5 * logT);
-  x1166 = 1204.0 * sc[0] + 2107.0 * sc[10] + 3612.0 * sc[3] + 3612.0 * sc[5] +
-          903.0 * sc[9] + 602.0 * x10;
-  x1169 =
-    2.4 * sc[0] + 3.6 * sc[10] + sc[3] + 15.4 * sc[5] + 1.75 * sc[9] + x10;
-  x1171 = exp(
+  const amrex::Real x1685 =
+    1020.0 * exp(-4327.6879880893857 * invT + 1.5 * logT);
+  const amrex::Real x1688 = 1204.0 * sc[0] + 2107.0 * sc[10] + 3612.0 * sc[3] +
+                            3612.0 * sc[5] + 903.0 * sc[9] + 602.0 * x8;
+  const amrex::Real x1696 =
+    2.4 * sc[0] + 3.6 * sc[10] + sc[3] + 15.4 * sc[5] + 1.75 * sc[9] + x8;
+  const amrex::Real x1700 = exp(
     g_RT[2] - 2.0 * g_RT[4] + g_RT[5] + 1061.7932156823958 * invT + 2.4 * logT);
-  x1236 = 39000000.0 * exp(-1781.3971485856309 * invT);
-  x1322 = 2500000.0 * sc[9] * exp(-24053.893701241006 * invT);
-  const amrex::Real x1732 =
-    20000000.0 * sc[4] * exp(-g_RT[2] + g_RT[3] + g_RT[4] - g_RT[6]);
-  const amrex::Real x1739 =
-    20000000.0 * sc[3] * exp(-g_RT[2] + g_RT[3] + g_RT[4] - g_RT[6]);
-  const amrex::Real x1741 = 1020.0 * exp(
-                                       -g_RT[2] + g_RT[4] + g_RT[7] - g_RT[8] -
-                                       4327.6879880893857 * invT + 1.5 * logT);
-  const amrex::Real x1748 = sc[4] * exp(1061.7932156823958 * invT + 2.4 * logT);
-  const amrex::Real x1770 = 2500000.0 * sc[3] * exp(-24053.893701241006 * invT);
-  const amrex::Real x1794 =
+  const amrex::Real x1704 = 39000000.0 * exp(-1781.3971485856309 * invT);
+  const amrex::Real x1708 = 2500000.0 * sc[9] * exp(-24053.893701241006 * invT);
+  const amrex::Real x1711 = 20000000.0 * sc[4] * exp(g_RT[3] - g_RT[6] - x111);
+  const amrex::Real x1718 = 20000000.0 * sc[3] * exp(g_RT[3] - g_RT[6] - x111);
+  x111 = 1020.0 *
+         exp(g_RT[7] - g_RT[8] - 4327.6879880893857 * invT + 1.5 * logT - x111);
+  const amrex::Real x1725 = sc[4] * exp(1061.7932156823958 * invT + 2.4 * logT);
+  const amrex::Real x1750 = 2500000.0 * sc[3] * exp(-24053.893701241006 * invT);
+  const amrex::Real x1774 =
     13200000.0 * sc[3] * exp(-754.82930024814868 * invT);
-  const amrex::Real x1810 = -120000.0 * x1100 + 120000.0 * x1102;
-  x66 = 1000000.0 * exp(g_RT[3] - g_RT[6] - x66);
-  const amrex::Real x1824 =
+  const amrex::Real x1790 = -120000.0 * x1147 + 120000.0 * x23;
+  const amrex::Real x1800 = 1000000.0 * exp(g_RT[3] - g_RT[6] - x67);
+  const amrex::Real x1804 =
     29000000.0 * exp(g_RT[3] - g_RT[6] + 251.60976674938291 * invT - x45);
-  const amrex::Real x1838 = 36000.0 * exp(-4498.7826294789666 * invT);
-  const amrex::Real x1844 = 100000000.0 * exp(-20128.78133995063 * invT);
-  const amrex::Real x1853 = 29000000.0 * sc[6] * exp(251.60976674938291 * invT);
-  const amrex::Real x1855 =
+  const amrex::Real x1818 = 36000.0 * exp(-4498.7826294789666 * invT);
+  const amrex::Real x1825 = 100000000.0 * exp(-20128.78133995063 * invT);
+  const amrex::Real x1829 = 29000000.0 * sc[6] * exp(251.60976674938291 * invT);
+  const amrex::Real x1835 =
     36000.0 *
     exp(g_RT[11] - g_RT[3] + g_RT[4] - g_RT[7] - 4498.7826294789666 * invT);
-  const amrex::Real x1874 = 29000000.0 * sc[4] * exp(251.60976674938291 * invT);
-  x277 = 7600000.0 * exp(-201.28781339950632 * invT - x103 - x277);
-  const amrex::Real x1882 =
-    18000000.0 * exp(g_RT[11] - g_RT_qss[3] - 452.89758014888923 * invT - x103);
-  const amrex::Real x1957 =
+  const amrex::Real x1855 = 29000000.0 * sc[4] * exp(251.60976674938291 * invT);
+  x280 = 7600000.0 * exp(-201.28781339950632 * invT - x280 - x87);
+  x87 =
+    18000000.0 * exp(g_RT[11] - g_RT_qss[3] - 452.89758014888923 * invT - x87);
+  const amrex::Real x1939 =
     56.0 *
     exp(-g_RT[7] + g_RT_qss[0] - 2727.4498715633108 * invT + 1.6 * logT - x45);
-  const amrex::Real x1958 = sc[5] * x1957;
-  const amrex::Real x1963 = 12000000.0 * sc[1] * x311 - x1958 * x336 +
-                            x1958 * x371 + x197 * x38 - x201 * x38;
-  const amrex::Real x1967 = -500000.0 * x1230 + 500000.0 * x1233 + x1343;
-  const amrex::Real x1973 = 12000000.0 * sc[1] * x23 + x124 * x1958 -
-                            x1958 * x389 - x215 * x38 - 12000000.0 * x244 +
-                            x38 * x404 - 12000000.0 * x900;
-  const amrex::Real x1985 = 12000000.0 * sc[1] * x36 + sc[8] * x19 -
-                            x1958 * x413 + x1958 * x421 + x219 * x38 -
-                            x283 * x38;
-  const amrex::Real x1989 = 10000000.0 * sc[2] * x36 -
-                            20000000.0 * sc[6] * x413 +
-                            20000000.0 * sc[6] * x421 - 10000000.0 * x244 +
-                            x361 * x79 - 10000000.0 * x900;
-  const amrex::Real x1996 = 12000000.0 * sc[1] * x381 - x1958 * x427 +
-                            x1958 * x432 + x288 * x38 - x335 * x38;
-  const amrex::Real x2000 =
-    10000000.0 * sc[2] * x381 - 20000000.0 * sc[6] * x427 +
-    20000000.0 * sc[6] * x432 + sc[7] * x1838 + x275 * x79;
-  const amrex::Real x2004 =
+  const amrex::Real x1940 = sc[5] * x1939;
+  const amrex::Real x1944 = 12000000.0 * sc[1] * x310 + x194 * x38 -
+                            x1940 * x337 + x1940 * x371 - x201 * x38;
+  const amrex::Real x1948 = -500000.0 * x1211 + 500000.0 * x1214 + x1327;
+  const amrex::Real x1954 = 12000000.0 * sc[1] * x233 + x144 * x1940 -
+                            x1940 * x386 - x204 * x38 - 12000000.0 * x241 +
+                            x38 * x399 - 12000000.0 * x890;
+  const amrex::Real x1966 = 12000000.0 * sc[1] * x378 + sc[8] * x1685 -
+                            x1940 * x406 + x1940 * x414 + x216 * x38 -
+                            x278 * x38;
+  const amrex::Real x1970 = 10000000.0 * sc[2] * x378 -
+                            20000000.0 * sc[6] * x406 +
+                            20000000.0 * sc[6] * x414 + x126 * x272 -
+                            10000000.0 * x241 - 10000000.0 * x890;
+  const amrex::Real x1977 = 12000000.0 * sc[1] * x384 - x1940 * x420 +
+                            x1940 * x425 + x287 * x38 - x319 * x38;
+  const amrex::Real x1981 =
+    10000000.0 * sc[2] * x384 - 20000000.0 * sc[6] * x420 +
+    20000000.0 * sc[6] * x425 + sc[7] * x1818 + x126 * x358;
+  const amrex::Real x1985 =
     100.0 * sc[8] * exp(-1570.0449445161494 * invT + 1.6 * logT);
-  const amrex::Real x2014 =
+  const amrex::Real x1995 =
     150000000.0 *
     exp(g_RT[10] + g_RT[4] - g_RT[6] - g_RT[9] - 11875.980990570873 * invT);
-  const amrex::Real x2020 = 56.0 * exp(-2727.4498715633108 * invT + 1.6 * logT);
-  const amrex::Real x2025 = 12000000.0 * sc[1] * x387 - sc[7] * x1741 -
-                            sc[7] * x2020 - 12000000.0 * sc[7] * x230 -
-                            25010000.0 * sc[7] + x113 * x1958 - x130 * x38 -
-                            x1958 * x437 + x337 * x38;
-  const amrex::Real x2028 =
+  const amrex::Real x2000 = 56.0 * exp(-2727.4498715633108 * invT + 1.6 * logT);
+  const amrex::Real x2006 = 12000000.0 * sc[1] * x385 - sc[7] * x111 -
+                            sc[7] * x2000 - 12000000.0 * sc[7] * x237 -
+                            25010000.0 * sc[7] - x1940 * x431 + x1940 * x78 +
+                            x336 * x38 - x338 * x38;
+  const amrex::Real x2009 =
     3430.0 * exp(224.93913147394832 * invT + 1.18 * logT);
-  const amrex::Real x2032 =
-    -sc[11] * x1855 - sc[11] * x2028 - 10000000.0 * sc[11] * x237 -
-    20000000.0 * sc[11] * x319 + 10000000.0 * sc[2] * x387 +
-    20000000.0 * sc[6] * x113 - 20000000.0 * sc[6] * x437 + x368 * x79;
+  const amrex::Real x2013 =
+    -sc[11] * x1835 - sc[11] * x2009 - 10000000.0 * sc[11] * x219 -
+    20000000.0 * sc[11] * x324 + 10000000.0 * sc[2] * x385 -
+    20000000.0 * sc[6] * x431 + 20000000.0 * sc[6] * x78 + x126 * x367;
   x45 = 100.0 *
         exp(g_RT[7] - g_RT[8] - 1570.0449445161494 * invT + 1.6 * logT - x45);
-  const amrex::Real x2046 = 12000000.0 * sc[1] * x388 + x1957 * x55 +
-                            x1958 * x456 - x1958 * x464 + x341 * x38 -
-                            x343 * x38 + 25010000.0 * x47 * x51;
-  const amrex::Real x2051 =
-    10000000.0 * sc[2] * x388 + 20000000.0 * sc[6] * x456 -
-    20000000.0 * sc[6] * x464 + x169 * x777 + x369 * x79;
-  const amrex::Real x2055 = 150000000.0 * exp(-11875.980990570873 * invT);
-  const amrex::Real x2063 = 12000000.0 * sc[1] * x223 - x1958 * x478 +
-                            x1958 * x487 + x38 * x486 - x38 * x84;
-  const amrex::Real x2068 =
-    10000000.0 * sc[2] * x223 - 20000000.0 * sc[6] * x478 +
-    20000000.0 * sc[6] * x487 + x279 * x79 + 20000000.0 * x55;
-  const amrex::Real x2076 = 10000000.0 * sc[2] * x390 + sc[3] * x1838 +
-                            20000000.0 * sc[6] * x316 -
-                            20000000.0 * sc[6] * x490 + x377 * x79;
-  const amrex::Real x2082 = 12000000.0 * sc[1] * x390 - sc[4] * x1741 -
-                            sc[4] * x2020 - 12000000.0 * sc[4] * x230 -
-                            25010000.0 * sc[4] + x1958 * x316 - x1958 * x490 +
-                            x38 * x495;
-  const amrex::Real x2083 =
+  const amrex::Real x2027 = 12000000.0 * sc[1] * x387 + x102 * x38 +
+                            x164 * x1939 + x181 * x1940 - x1940 * x453 -
+                            x340 * x38 + 25010000.0 * x47 * x52;
+  const amrex::Real x2032 =
+    10000000.0 * sc[2] * x387 + 20000000.0 * sc[6] * x181 -
+    20000000.0 * sc[6] * x453 + x126 * x368 + x130 * x64;
+  const amrex::Real x2036 = 150000000.0 * exp(-11875.980990570873 * invT);
+  const amrex::Real x2044 = 12000000.0 * sc[1] * x226 - x166 * x38 -
+                            x1940 * x465 + x1940 * x474 + x38 * x473;
+  const amrex::Real x2049 =
+    10000000.0 * sc[2] * x226 - 20000000.0 * sc[6] * x465 +
+    20000000.0 * sc[6] * x474 + x126 * x282 + 20000000.0 * x164;
+  const amrex::Real x2057 = 10000000.0 * sc[2] * x392 + sc[3] * x1818 +
+                            20000000.0 * sc[6] * x330 -
+                            20000000.0 * sc[6] * x477 + x126 * x369;
+  const amrex::Real x2063 = 12000000.0 * sc[1] * x392 - sc[4] * x111 -
+                            sc[4] * x2000 - 12000000.0 * sc[4] * x237 -
+                            25010000.0 * sc[4] + x1940 * x330 - x1940 * x477 +
+                            x38 * x482;
+  const amrex::Real x2064 =
     100.0 * sc[4] * exp(-1570.0449445161494 * invT + 1.6 * logT);
-  const amrex::Real x2097 =
-    sc[2] * x19 - x1958 * x501 + x1958 * x507 + x346 * x38 - x349 * x38;
-  const amrex::Real x2107 = 12000000.0 * sc[1] * x205 + x122 * x1958 -
-                            x157 * x1958 + x353 * x38 - x354 * x38;
-  const amrex::Real x2137 =
-    10000000.0 * sc[2] * x362 - sc[4] * x1855 - sc[4] * x2028 -
-    10000000.0 * sc[4] * x237 - 20000000.0 * sc[4] * x319 -
-    20000000.0 * sc[6] * x158 + 20000000.0 * sc[6] * x187 + x347 * x79;
-  const amrex::Real x2148 = 12000000.0 * sc[1] * x40 - x166 * x1958 +
-                            x186 * x1958 + x38 * x54 - x38 * x58;
-  const amrex::Real x2149 = 22000000000.0 * x1088 - 22000000000.0 * x1091;
-  const amrex::Real x2155 =
-    -12000000.0 * sc[3] * x84 + x2149 + x38 * x84 + x426 * x84;
-  const amrex::Real x2160 = 2800000.0 * x1074 * x1076 - 2800000.0 * x1082;
-  const amrex::Real x2173 = -4161.6255420347934 * invT + 2.0 * logT;
-  const amrex::Real x2176 = 4.92 * sc[8] * exp(x2173);
-  const amrex::Real x2177 =
-    -8.192e+20 * x1193 * x825 - x1203 * (4.0 * x1061 + 0.56 * x1197) +
-    6399999999999999.0 * x1206 + x1224 * (4.0 * x1061 + 0.56 * x1197) -
-    6399999999999999.0 * x326 + 8.192e+20 * x71 * x825;
-  const amrex::Real x2180 = sc[1] * x1069 * x55 - 4.096e+20 * x1193 * x825 -
-                            x1203 * (2.0 * x1061 + 0.28 * x1197) +
-                            x1224 * (2.0 * x1061 + 0.28 * x1197) -
-                            3199999999999999.5 * x326 + 4.096e+20 * x71 * x825;
-  const amrex::Real x2192 =
-    -70000000.0 * sc[0] * x84 + x1318 - x173 * x84 + x2180;
-  const amrex::Real x2200 =
+  const amrex::Real x2078 =
+    sc[2] * x1685 - x155 * x38 - x1940 * x488 + x1940 * x494 + x348 * x38;
+  const amrex::Real x2088 = 12000000.0 * sc[1] * x208 + x133 * x1940 -
+                            x136 * x1940 + x350 * x38 - x353 * x38;
+  const amrex::Real x2118 =
+    10000000.0 * sc[2] * x362 - sc[4] * x1835 - sc[4] * x2009 -
+    10000000.0 * sc[4] * x219 - 20000000.0 * sc[4] * x324 -
+    20000000.0 * sc[6] * x174 + 20000000.0 * sc[6] * x187 + x126 * x342;
+  const amrex::Real x2129 = 12000000.0 * sc[1] * x41 - x168 * x1940 +
+                            x186 * x1940 + x38 * x55 - x38 * x59;
+  const amrex::Real x2130 = -22000000000.0 * x1085 + 22000000000.0 * x1087;
+  const amrex::Real x2136 =
+    -12000000.0 * sc[3] * x166 + x166 * x38 + x166 * x417 + x2130;
+  const amrex::Real x2141 = -2800000.0 * x1075 + 2800000.0 * x1079;
+  const amrex::Real x2153 = -4161.6255420347934 * invT + 2.0 * logT;
+  const amrex::Real x2156 = 4.92 * sc[8] * exp(x2153);
+  x1173 = -8.192e+20 * x1047 * x1193 + 8.192e+20 * x1047 * x405 +
+          3199999999999999.5 * x1055 * x1162 * x1173 * x13 -
+          6399999999999999.0 * x1055 * x1162 +
+          6399999999999999.0 * x1055 * x1166 - x1173 * x1175;
+  x1175 =
+    -4.096e+20 * x1047 * x1193 + 4.096e+20 * x1047 * x405 -
+    3199999999999999.5 * x1055 * x1162 + 3199999999999999.5 * x1055 * x1166 -
+    x1306 * (2.0 * x1048 + 0.28 * x1170) + x147 * (2.0 * x1048 + 0.28 * x1170);
+  const amrex::Real x2173 =
+    -70000000.0 * sc[0] * x166 + x1175 + x1299 - x166 * x97;
+  const amrex::Real x2181 =
     0.00332 * exp(-2948.8664663027675 * invT + 2.81 * logT);
-  const amrex::Real x2223 = 2.46 * sc[8] * exp(x2173);
-  x1125 = 4.954e+21 * x1097 * x1131 - 4.954e+21 * x1097 * x1135 +
-          9.6622503937007858e+32 * x1107 * x1111 -
-          9.6622503937007858e+32 * x1107 * x1127 + x1119 * x1125 -
-          x1125 * x1138;
-  x1314 = -2.477e+21 * refC * sc[8] * x1097 * x1114 +
-          2.477e+21 * x1097 * x1131 + 4.8311251968503929e+32 * x1107 * x1111 -
-          4.8311251968503929e+32 * x1107 * x1127 + x1119 * x1314 -
-          x1138 * x1314;
-  const amrex::Real x2236 = 602.0 * x1098 - 602.0 * x1152 + x1340 + x892;
-  const amrex::Real x2253 = -14000000.0 * sc[10] * x84;
-  const amrex::Real x2256 =
-    -15000000.0 * sc[2] * x84 - 40000000.0 * sc[3] * x84 + x2236;
-  const amrex::Real x2278 = -602.0 * x1098 + 602.0 * x1152;
-  x826 = -x1179 * x1184 + x1179 * x76 + 2700000000000.0 * x1181 +
-         3.3440366972477061e+18 * x1186 * x1188 -
-         3.3440366972477061e+18 * x1186 * x1208 + x183 * x815 * x826 -
-         x183 * x826 * x832 - 2700000000000.0 * x281 * x396 - 1.014e+16 * x815 -
-         1.1955767441860465e+30 * x817 * x820 +
-         1.1955767441860465e+30 * x817 * x837 + 1.014e+16 * x832;
-  x888 = 1350000000000.0 * x1181 - x1184 * x1330 +
-         1.6720183486238531e+18 * x1186 * x1188 -
-         1.6720183486238531e+18 * x1186 * x1208 + x1330 * x76 +
-         x183 * x815 * x888 - x183 * x832 * x888 -
-         1350000000000.0 * x281 * x396 - 5070000000000000.0 * x815 -
-         5.9778837209302323e+29 * x817 * x820 +
-         5.9778837209302323e+29 * x817 * x837 + 5070000000000000.0 * x832;
+  const amrex::Real x2204 = 2.46 * sc[8] * exp(x2153);
+  const amrex::Real x2205 = -4.954e+21 * x1093 * x1116 +
+                            4.954e+21 * x1093 * x1128 -
+                            x1094 * (0.56 * x1095 + 4.0 * x1109) -
+                            9.6622503937007858e+32 * x1102 * x1106 +
+                            9.6622503937007858e+32 * x1102 * x1125 +
+                            x1121 * (0.56 * x1095 + 4.0 * x1109);
+  const amrex::Real x2206 = -2.477e+21 * x1093 * x1116 +
+                            2.477e+21 * x1093 * x1128 -
+                            x1094 * (0.28 * x1095 + 2.0 * x1109) -
+                            4.8311251968503929e+32 * x1102 * x1106 +
+                            4.8311251968503929e+32 * x1102 * x1125 +
+                            x1121 * (0.28 * x1095 + 2.0 * x1109);
+  const amrex::Real x2217 = x1052 - 602.0 * x444 + 602.0 * x450 + x882;
+  const amrex::Real x2235 = -14000000.0 * sc[10] * x166;
+  const amrex::Real x2236 =
+    -15000000.0 * sc[2] * x166 - 40000000.0 * sc[3] * x166 + x2217;
+  const amrex::Real x2258 = 602.0 * x444 - 602.0 * x450;
+  x1185 = 2700000000000.0 * sc[1] * x1180 - x1185 * x1188 + x1185 * x95 -
+          3.3440366972477061e+18 * x1195 * x1197 +
+          3.3440366972477061e+18 * x1195 * x90 +
+          x200 * (4.0 * x383 + 0.56 * x800) -
+          1.1955767441860465e+30 * x209 * x370 - 2700000000000.0 * x285 * x393 +
+          1.1955767441860465e+30 * x370 * x823 + 1.014e+16 * x805 * x809 -
+          1.014e+16 * x805 * x817 - x813 * (4.0 * x383 + 0.56 * x800);
+  x1315 = 1350000000000.0 * sc[1] * x1180 - x1188 * x1315 -
+          1.6720183486238531e+18 * x1195 * x1197 +
+          1.6720183486238531e+18 * x1195 * x90 + x1315 * x95 +
+          x200 * (2.0 * x383 + 0.28 * x800) -
+          5.9778837209302323e+29 * x209 * x370 - 1350000000000.0 * x285 * x393 +
+          5.9778837209302323e+29 * x370 * x823 +
+          5070000000000000.0 * x805 * x809 - 5070000000000000.0 * x805 * x817 -
+          x813 * (2.0 * x383 + 0.28 * x800);
   // Write the full Jacobian expression...
-  J[0] = -550000000.0 * refC * sc[10] * exp(-2.0 * logT + x206) -
-         60000000.0 * refC * sc[5] * exp(-1.25 * logT + x206) -
-         1000000.0 * refC * x386 * (sc[3] + sc[9] + x10) -
-         70000000.0 * sc[0] * x197 + 70000000.0 * sc[0] * x201 -
-         20000000.0 * sc[11] * x234 +
-         90000.0 * ((sc[1]) * (sc[1])) * exp(-0.6 * logT) +
-         20000000.0 * sc[1] * x311 - sc[2] * x176 - sc[3] * x165 -
-         sc[7] * x781 - x107 * x777 + x162 - x181 * x243 - x189 * x55 +
-         x198 * x336 - x198 * x371 - x28 - 70000000.0 * x51 -
-         180000.0 * x772 * exp(-0.6 * logT + x206) + x840 +
-         (70000000.0 * sc[0] * x65 - 73400000.0 * sc[1] * x120 -
-          15000000.0 * sc[2] * x65 + x120 * x243) *
-           (-x336 + x371) +
-         (-20000000.0 * sc[1] * x42) * (x197 - x201 + (-x65) * (-x336 + x371));
+  J[0] =
+    -550000000.0 * refC * sc[10] * exp(-2.0 * logT + x192) -
+    60000000.0 * refC * sc[5] * exp(-1.25 * logT + x192) -
+    1000000.0 * refC * x273 * (sc[3] + sc[9] + x8) - 70000000.0 * sc[0] * x194 +
+    70000000.0 * sc[0] * x201 - 20000000.0 * sc[11] * x229 +
+    90000.0 * ((sc[1]) * (sc[1])) * exp(-0.6 * logT) +
+    20000000.0 * sc[1] * x310 - sc[2] * x177 - sc[3] * x158 - sc[7] * x167 -
+    x115 * x64 - x138 * x240 - x164 * x26 - x182 + x189 * x337 - x189 * x371 -
+    180000.0 * x333 * exp(-0.6 * logT + x192) - 70000000.0 * x52 + x832 + x843 +
+    (70000000.0 * sc[0] * x66 - 73400000.0 * sc[1] * x122 -
+     15000000.0 * sc[2] * x66 + x122 * x240) *
+      (-x337 + x371) +
+    (-20000000.0 * sc[1] * x43) * (x194 - x201 + (-x66) * (-x337 + x371));
   J[14] = 180000.0 * sc[0] * sc[1] * exp(-0.6 * logT) +
-          70000000.0 * sc[0] * x215 - 70000000.0 * sc[0] * x404 +
-          1100000000.0 * sc[10] * sc[1] * x878 + sc[11] * x876 +
+          70000000.0 * sc[0] * x204 - 70000000.0 * sc[0] * x399 +
+          1100000000.0 * sc[10] * sc[1] * x872 + sc[11] * x856 +
           120000000.0 * sc[1] * sc[5] * exp(-1.25 * logT) +
-          20000000.0 * sc[1] * x23 +
-          2000000.0 * sc[1] * x862 * (sc[3] + sc[9] + x10) + sc[4] * x855 +
-          sc[5] * x857 + sc[6] * x332 + 70000000.0 * sc[7] * x247 +
-          sc[7] * x874 - x124 * x198 + x198 * x389 - x210 * x243 -
-          20000000.0 * x244 + x866 + x893 + x899 - 20000000.0 * x900 +
-          (70000000.0 * sc[0] * x65 - 73400000.0 * sc[1] * x120 -
-           15000000.0 * sc[2] * x65 + x120 * x243) *
-            (x124 - x389) +
-          (-20000000.0 * sc[1] * x42) * (-x215 + x404 + (-x65) * (x124 - x389));
-  J[28] = -sc[0] * x176 - 70000000.0 * sc[0] * x219 +
-          70000000.0 * sc[0] * x283 + 20000000.0 * sc[1] * x36 +
-          73400000.0 * sc[1] * x361 + 15000000.0 * sc[2] * x219 -
-          15000000.0 * sc[2] * x283 + x198 * x413 - x198 * x421 - x243 * x361 +
-          15000000.0 * x51 + x893 +
-          (70000000.0 * sc[0] * x65 - 73400000.0 * sc[1] * x120 -
-           15000000.0 * sc[2] * x65 + x120 * x243) *
-            (-x413 + x421) +
-          (-20000000.0 * sc[1] * x42) * (x219 - x283 + (-x65) * (-x413 + x421));
-  J[42] = -sc[0] * x165 - 70000000.0 * sc[0] * x288 +
-          70000000.0 * sc[0] * x335 + 73400000.0 * sc[1] * x275 +
-          20000000.0 * sc[1] * x381 + 15000000.0 * sc[2] * x288 -
-          15000000.0 * sc[2] * x335 + x198 * x427 - x198 * x432 - x243 * x275 +
-          x893 +
-          (70000000.0 * sc[0] * x65 - 73400000.0 * sc[1] * x120 -
-           15000000.0 * sc[2] * x65 + x120 * x243) *
-            (-x427 + x432) +
-          (-20000000.0 * sc[1] * x42) * (x288 - x335 + (-x65) * (-x427 + x432));
-  J[56] = 70000000.0 * sc[0] * x130 - 70000000.0 * sc[0] * x337 +
-          73400000.0 * sc[1] * x368 + 20000000.0 * sc[1] * x387 + sc[1] * x855 -
-          15000000.0 * sc[2] * x130 + 15000000.0 * sc[2] * x337 - x113 * x198 +
-          x198 * x437 - x243 * x368 + x893 - x931 +
-          (70000000.0 * sc[0] * x65 - 73400000.0 * sc[1] * x120 -
-           15000000.0 * sc[2] * x65 + x120 * x243) *
-            (x113 - x437) +
-          (-20000000.0 * sc[1] * x42) * (-x130 + x337 + (-x65) * (x113 - x437));
-  J[70] = -70000000.0 * sc[0] * x341 + 70000000.0 * sc[0] * x343 +
+          20000000.0 * sc[1] * x233 +
+          2000000.0 * sc[1] * x863 * (sc[3] + sc[9] + x8) + sc[4] * x848 +
+          sc[5] * x870 + sc[6] * x846 + 70000000.0 * sc[7] * x269 +
+          sc[7] * x850 - x144 * x189 + x189 * x386 - x212 * x240 -
+          20000000.0 * x241 + x867 + x883 + x889 - 20000000.0 * x890 +
+          (70000000.0 * sc[0] * x66 - 73400000.0 * sc[1] * x122 -
+           15000000.0 * sc[2] * x66 + x122 * x240) *
+            (x144 - x386) +
+          (-20000000.0 * sc[1] * x43) * (-x204 + x399 + (-x66) * (x144 - x386));
+  J[28] = -sc[0] * x177 - 70000000.0 * sc[0] * x216 +
+          70000000.0 * sc[0] * x278 + 73400000.0 * sc[1] * x272 +
+          20000000.0 * sc[1] * x378 + 15000000.0 * sc[2] * x216 -
+          15000000.0 * sc[2] * x278 + x189 * x406 - x189 * x414 - x240 * x272 +
+          15000000.0 * x52 + x883 +
+          (70000000.0 * sc[0] * x66 - 73400000.0 * sc[1] * x122 -
+           15000000.0 * sc[2] * x66 + x122 * x240) *
+            (-x406 + x414) +
+          (-20000000.0 * sc[1] * x43) * (x216 - x278 + (-x66) * (-x406 + x414));
+  J[42] = -sc[0] * x158 - 70000000.0 * sc[0] * x287 +
+          70000000.0 * sc[0] * x319 + 73400000.0 * sc[1] * x358 +
+          20000000.0 * sc[1] * x384 + 15000000.0 * sc[2] * x287 -
+          15000000.0 * sc[2] * x319 + x189 * x420 - x189 * x425 - x240 * x358 +
+          x883 +
+          (70000000.0 * sc[0] * x66 - 73400000.0 * sc[1] * x122 -
+           15000000.0 * sc[2] * x66 + x122 * x240) *
+            (-x420 + x425) +
+          (-20000000.0 * sc[1] * x43) * (x287 - x319 + (-x66) * (-x420 + x425));
+  J[56] = -70000000.0 * sc[0] * x336 + 70000000.0 * sc[0] * x338 +
+          73400000.0 * sc[1] * x367 + 20000000.0 * sc[1] * x385 + sc[1] * x848 +
+          15000000.0 * sc[2] * x336 - 15000000.0 * sc[2] * x338 + x189 * x431 -
+          x189 * x78 - x240 * x367 + x883 - x919 +
+          (70000000.0 * sc[0] * x66 - 73400000.0 * sc[1] * x122 -
+           15000000.0 * sc[2] * x66 + x122 * x240) *
+            (-x431 + x78) +
+          (-20000000.0 * sc[1] * x43) * (x336 - x338 + (-x66) * (-x431 + x78));
+  J[70] = -70000000.0 * sc[0] * x102 + 70000000.0 * sc[0] * x340 +
           60000000.0 * ((sc[1]) * (sc[1])) * exp(-1.25 * logT) +
-          20000000.0 * sc[1] * x388 + sc[1] * x857 - x198 * x456 + x198 * x464 -
-          x243 * x369 - 60000000.0 * x772 * exp(-1.25 * logT + x206) + x959 +
-          (70000000.0 * sc[0] * x65 - 73400000.0 * sc[1] * x120 -
-           15000000.0 * sc[2] * x65 + x120 * x243) *
-            (x456 - x464) +
-          (-20000000.0 * sc[1] * x42) * (x341 - x343 + (-x65) * (x456 - x464));
-  J[84] = -70000000.0 * sc[0] * x486 + 20000000.0 * sc[1] * x223 +
-          73400000.0 * sc[1] * x279 + sc[1] * x332 + 15000000.0 * sc[2] * x486 +
-          x198 * x478 - x198 * x487 - x243 * x279 + x969 +
-          (70000000.0 * sc[0] * x65 - 73400000.0 * sc[1] * x120 -
-           15000000.0 * sc[2] * x65 + x120 * x243) *
-            (-x478 + x487) +
-          (-20000000.0 * sc[1] * x42) * (x486 - x84 + (-x65) * (-x478 + x487));
-  J[98] = -70000000.0 * sc[0] * x495 - sc[0] * x781 +
-          70000000.0 * sc[1] * x247 + 73400000.0 * sc[1] * x377 +
-          20000000.0 * sc[1] * x390 + sc[1] * x874 + 15000000.0 * sc[2] * x495 -
-          x198 * x316 + x198 * x490 - x243 * x377 + x969 +
-          (70000000.0 * sc[0] * x65 - 73400000.0 * sc[1] * x120 -
-           15000000.0 * sc[2] * x65 + x120 * x243) *
-            (x316 - x490) +
-          (-20000000.0 * sc[1] * x42) * (x495 - x84 + (-x65) * (x316 - x490));
+          20000000.0 * sc[1] * x387 + sc[1] * x870 - x181 * x189 + x189 * x453 -
+          x240 * x368 - 60000000.0 * x333 * exp(-1.25 * logT + x192) + x950 +
+          (70000000.0 * sc[0] * x66 - 73400000.0 * sc[1] * x122 -
+           15000000.0 * sc[2] * x66 + x122 * x240) *
+            (x181 - x453) +
+          (-20000000.0 * sc[1] * x43) * (x102 - x340 + (-x66) * (x181 - x453));
+  J[84] =
+    -70000000.0 * sc[0] * x473 + 20000000.0 * sc[1] * x226 +
+    73400000.0 * sc[1] * x282 + sc[1] * x846 + 15000000.0 * sc[2] * x473 +
+    x189 * x465 - x189 * x474 - x240 * x282 + x960 +
+    (70000000.0 * sc[0] * x66 - 73400000.0 * sc[1] * x122 -
+     15000000.0 * sc[2] * x66 + x122 * x240) *
+      (-x465 + x474) +
+    (-20000000.0 * sc[1] * x43) * (-x166 + x473 + (-x66) * (-x465 + x474));
+  J[98] = -sc[0] * x167 - 70000000.0 * sc[0] * x482 +
+          70000000.0 * sc[1] * x269 + 73400000.0 * sc[1] * x369 +
+          20000000.0 * sc[1] * x392 + sc[1] * x850 + 15000000.0 * sc[2] * x482 -
+          x189 * x330 + x189 * x477 - x240 * x369 + x960 +
+          (70000000.0 * sc[0] * x66 - 73400000.0 * sc[1] * x122 -
+           15000000.0 * sc[2] * x66 + x122 * x240) *
+            (x330 - x477) +
+          (-20000000.0 * sc[1] * x43) * (-x166 + x482 + (-x66) * (x330 - x477));
   J[112] =
-    -70000000.0 * sc[0] * x346 + 70000000.0 * sc[0] * x349 +
-    2000000.0 * ((sc[1]) * (sc[1])) * x862 + 20000000.0 * sc[1] * x203 +
-    73400000.0 * sc[1] * x380 + 15000000.0 * sc[2] * x346 -
-    15000000.0 * sc[2] * x349 + x198 * x501 - x198 * x507 - x243 * x380 -
-    2000000.0 * x386 * x772 + x840 + x989 +
-    (70000000.0 * sc[0] * x65 - 73400000.0 * sc[1] * x120 -
-     15000000.0 * sc[2] * x65 + x120 * x243) *
-      (-x501 + x507) +
-    (-20000000.0 * sc[1] * x42) * (x346 - x349 + (-x65) * (-x501 + x507));
-  J[126] = -70000000.0 * sc[0] * x353 + 70000000.0 * sc[0] * x354 +
-           1000000.0 * ((sc[1]) * (sc[1])) * x862 + 20000000.0 * sc[1] * x205 -
-           x122 * x198 + x157 * x198 - x243 * x73 + x276 -
-           1000000.0 * x386 * x772 +
-           (70000000.0 * sc[0] * x65 - 73400000.0 * sc[1] * x120 -
-            15000000.0 * sc[2] * x65 + x120 * x243) *
-             (x122 - x157) +
-           (-20000000.0 * sc[1] * x42) * (x353 - x354 + (-x65) * (x122 - x157));
-  J[140] = -70000000.0 * sc[0] * x33 + 70000000.0 * sc[0] * x359 +
-           550000000.0 * ((sc[1]) * (sc[1])) * x878 +
-           73400000.0 * sc[1] * x180 + 20000000.0 * sc[1] * x203 +
-           15000000.0 * sc[2] * x33 - 15000000.0 * sc[2] * x359 + x145 * x198 -
-           x153 * x198 - x180 * x243 -
-           550000000.0 * x772 * exp(-2.0 * logT + x206) + x840 +
-           (70000000.0 * sc[0] * x65 - 73400000.0 * sc[1] * x120 -
-            15000000.0 * sc[2] * x65 + x120 * x243) *
-             (-x145 + x153) +
-           (-20000000.0 * sc[1] * x42) * (x33 - x359 + (-x65) * (-x145 + x153));
-  J[154] = -70000000.0 * sc[0] * x191 - 20000000.0 * sc[0] * x234 +
-           73400000.0 * sc[1] * x347 + 20000000.0 * sc[1] * x362 +
-           sc[1] * x876 + 15000000.0 * sc[2] * x191 + x158 * x198 -
-           x187 * x198 + 5070000000000000.0 * x200 * x370 - x243 * x347 + x969 +
-           (70000000.0 * sc[0] * x65 - 73400000.0 * sc[1] * x120 -
-            15000000.0 * sc[2] * x65 + x120 * x243) *
-             (-x158 + x187) +
-           (-20000000.0 * sc[1] * x42) * (x191 - x84 + (-x65) * (-x158 + x187));
-  J[168] = -70000000.0 * sc[0] * x54 + 70000000.0 * sc[0] * x58 +
-           73400000.0 * sc[1] * x115 + 20000000.0 * sc[1] * x40 +
-           15000000.0 * sc[2] * x54 - 15000000.0 * sc[2] * x58 - x115 * x243 +
-           x166 * x198 - x186 * x198 + x893 +
-           (70000000.0 * sc[0] * x65 - 73400000.0 * sc[1] * x120 -
-            15000000.0 * sc[2] * x65 + x120 * x243) *
-             (-x166 + x186) +
-           (-20000000.0 * sc[1] * x42) * (x54 - x58 + (-x65) * (-x166 + x186));
-  J[1] = 1100000000.0 * refC * sc[10] * exp(-2.0 * logT + x206) +
-         120000000.0 * refC * sc[5] * exp(-1.25 * logT + x206) +
-         2000000.0 * refC * x386 * (sc[3] + sc[9] + x10) +
-         20000000.0 * sc[11] * x234 -
+    70000000.0 * sc[0] * x155 - 70000000.0 * sc[0] * x348 +
+    2000000.0 * ((sc[1]) * (sc[1])) * x863 + 20000000.0 * sc[1] * x206 +
+    73400000.0 * sc[1] * x374 - 15000000.0 * sc[2] * x155 +
+    15000000.0 * sc[2] * x348 + x189 * x488 - x189 * x494 - x240 * x374 -
+    2000000.0 * x273 * x333 + x832 + x982 +
+    (70000000.0 * sc[0] * x66 - 73400000.0 * sc[1] * x122 -
+     15000000.0 * sc[2] * x66 + x122 * x240) *
+      (-x488 + x494) +
+    (-20000000.0 * sc[1] * x43) * (-x155 + x348 + (-x66) * (-x488 + x494));
+  J[126] = -70000000.0 * sc[0] * x350 + 70000000.0 * sc[0] * x353 +
+           1000000.0 * ((sc[1]) * (sc[1])) * x863 + 20000000.0 * sc[1] * x208 +
+           x1012 - x133 * x189 + x136 * x189 - x240 * x92 -
+           1000000.0 * x273 * x333 +
+           (70000000.0 * sc[0] * x66 - 73400000.0 * sc[1] * x122 -
+            15000000.0 * sc[2] * x66 + x122 * x240) *
+             (x133 - x136) +
+           (-20000000.0 * sc[1] * x43) * (x350 - x353 + (-x66) * (x133 - x136));
+  J[140] = -70000000.0 * sc[0] * x32 + 70000000.0 * sc[0] * x54 +
+           550000000.0 * ((sc[1]) * (sc[1])) * x872 +
+           73400000.0 * sc[1] * x137 + 20000000.0 * sc[1] * x206 +
+           15000000.0 * sc[2] * x32 - 15000000.0 * sc[2] * x54 - x137 * x240 -
+           x150 * x189 + x170 * x189 -
+           550000000.0 * x333 * exp(-2.0 * logT + x192) + x832 +
+           (70000000.0 * sc[0] * x66 - 73400000.0 * sc[1] * x122 -
+            15000000.0 * sc[2] * x66 + x122 * x240) *
+             (x150 - x170) +
+           (-20000000.0 * sc[1] * x43) * (x32 - x54 + (-x66) * (x150 - x170));
+  J[154] =
+    -70000000.0 * sc[0] * x196 - 20000000.0 * sc[0] * x229 +
+    73400000.0 * sc[1] * x342 + 20000000.0 * sc[1] * x362 + sc[1] * x856 +
+    15000000.0 * sc[2] * x196 + x174 * x189 - x187 * x189 - x240 * x342 + x806 +
+    x960 +
+    (70000000.0 * sc[0] * x66 - 73400000.0 * sc[1] * x122 -
+     15000000.0 * sc[2] * x66 + x122 * x240) *
+      (-x174 + x187) +
+    (-20000000.0 * sc[1] * x43) * (-x166 + x196 + (-x66) * (-x174 + x187));
+  J[168] = -70000000.0 * sc[0] * x55 + 70000000.0 * sc[0] * x59 +
+           73400000.0 * sc[1] * x117 + 20000000.0 * sc[1] * x41 +
+           15000000.0 * sc[2] * x55 - 15000000.0 * sc[2] * x59 - x117 * x240 +
+           x168 * x189 - x186 * x189 + x883 +
+           (70000000.0 * sc[0] * x66 - 73400000.0 * sc[1] * x122 -
+            15000000.0 * sc[2] * x66 + x122 * x240) *
+             (-x168 + x186) +
+           (-20000000.0 * sc[1] * x43) * (x55 - x59 + (-x66) * (-x168 + x186));
+  J[1] = 1100000000.0 * refC * sc[10] * exp(-2.0 * logT + x192) +
+         120000000.0 * refC * sc[5] * exp(-1.25 * logT + x192) +
+         2000000.0 * refC * x273 * (sc[3] + sc[9] + x8) +
+         20000000.0 * sc[11] * x229 -
          180000.0 * ((sc[1]) * (sc[1])) * exp(-0.6 * logT) -
-         73400000.0 * sc[1] * x181 - 38000000.0 * sc[1] * x311 +
-         30000000.0 * sc[2] * x181 - 80000000.0 * sc[2] * x336 +
-         80000000.0 * sc[2] * x371 + sc[3] * x165 +
-         2244000000000.0 * sc[5] * x181 * x431 + sc[7] * x781 +
-         73400000.0 * sc[9] * x303 + x1070 * x336 - x1070 * x371 + x1084 +
-         x1093 + x1141 + x1172 + x1240 + 187000000000.0 * x14 * x181 * x431 -
-         x181 * x420 - x181 * x424 + x197 * x426 - x201 * x426 + x28 +
-         360000.0 * x772 * exp(-0.6 * logT + x206) +
-         (-70000000.0 * sc[0] * x65 + 73400000.0 * sc[1] * x120 -
-          30000000.0 * sc[2] * x120 - 28000000.0 * sc[3] * x65 -
-          30000000.0 * sc[4] * x65 - x120 * x243 + x120 * x420 + x120 * x424 -
-          x120 * x434 - x120 * x436 - x426 * x65) *
-           (-x336 + x371) +
-         (38000000.0 * sc[1] * x42 - x42 * x471) *
-           (x197 - x201 + (-x65) * (-x336 + x371));
-  J[15] = -360000.0 * sc[0] * sc[1] * exp(-0.6 * logT) -
-          2200000000.0 * sc[10] * sc[1] * x878 - sc[10] * x1263 -
+         73400000.0 * sc[1] * x138 - 38000000.0 * sc[1] * x310 +
+         30000000.0 * sc[2] * x138 - 80000000.0 * sc[2] * x337 +
+         80000000.0 * sc[2] * x371 + sc[3] * x158 + sc[7] * x167 +
+         73400000.0 * sc[9] * x306 + x1058 * x337 - x1058 * x371 + x1081 +
+         x1089 + x1134 + x1221 - x138 * x413 - x138 * x419 + x138 * x428 +
+         x138 * x430 + x182 + x194 * x417 - x201 * x417 +
+         360000.0 * x333 * exp(-0.6 * logT + x192) + x451 +
+         (-70000000.0 * sc[0] * x66 + 73400000.0 * sc[1] * x122 -
+          30000000.0 * sc[2] * x122 - 28000000.0 * sc[3] * x66 -
+          30000000.0 * sc[4] * x66 - x122 * x240 + x122 * x413 + x122 * x419 -
+          x122 * x428 - x122 * x430 - x417 * x66) *
+           (-x337 + x371) +
+         (38000000.0 * sc[1] * x43 - x43 * x454) *
+           (x194 - x201 + (-x66) * (-x337 + x371));
+  J[15] = -refCinv * sc[9] * x1228 -
+          360000.0 * sc[0] * sc[1] * exp(-0.6 * logT) -
+          2200000000.0 * sc[10] * sc[1] * x872 - sc[10] * x1246 -
           30000000.0 * sc[10] * x294 -
           240000000.0 * sc[1] * sc[5] * exp(-1.25 * logT) -
-          73400000.0 * sc[1] * x210 - 38000000.0 * sc[1] * x23 -
-          4000000.0 * sc[1] * x862 * (sc[3] + sc[9] + x10) +
-          80000000.0 * sc[2] * x124 - 500000.0 * sc[2] * x15 * x862 +
-          30000000.0 * sc[2] * x210 - 80000000.0 * sc[2] * x389 - sc[5] * x857 -
-          x1069 * x15 * x55 - x1070 * x124 + x1070 * x389 + x1084 - x1246 +
-          x1273 + x1290 + x1293 + x1296 + x1299 + x1310 + x1318 + x1323 +
-          x1345 - 1350000000000.0 * x15 * x412 * x777 - x210 * x420 -
-          x210 * x424 - x215 * x426 + 38000000.0 * x244 + 73400000.0 * x312 +
-          x404 * x426 + 73400000.0 * x776 - 80000000.0 * x777 * x95 - x866 +
-          38000000.0 * x900 +
-          (-70000000.0 * sc[0] * x65 + 73400000.0 * sc[1] * x120 -
-           30000000.0 * sc[2] * x120 - 28000000.0 * sc[3] * x65 -
-           30000000.0 * sc[4] * x65 - x120 * x243 + x120 * x420 + x120 * x424 -
-           x120 * x434 - x120 * x436 - x426 * x65) *
-            (x124 - x389) +
-          (38000000.0 * sc[1] * x42 - x42 * x471) *
-            (-x215 + x404 + (-x65) * (x124 - x389));
-  J[29] = sc[0] * x176 + 70000000.0 * sc[0] * x219 - 70000000.0 * sc[0] * x283 -
-          500000.0 * sc[1] * x15 * x862 - 38000000.0 * sc[1] * x36 -
-          73400000.0 * sc[1] * x361 - 80000000.0 * sc[2] * x413 +
-          80000000.0 * sc[2] * x421 + 28000000.0 * sc[3] * x219 -
-          28000000.0 * sc[3] * x283 + sc[4] * x1353 + sc[5] * x1350 +
-          x1070 * x413 - x1070 * x421 + x1084 + x1318 + x1323 + x1345 + x1366 +
-          x1375 - x198 * x413 + x198 * x421 + x219 * x426 - x283 * x426 -
-          x361 * x420 - x361 * x424 + x361 * x434 + x361 * x436 +
-          80000000.0 * x55 +
-          (-70000000.0 * sc[0] * x65 + 73400000.0 * sc[1] * x120 -
-           30000000.0 * sc[2] * x120 - 28000000.0 * sc[3] * x65 -
-           30000000.0 * sc[4] * x65 - x120 * x243 + x120 * x420 + x120 * x424 -
-           x120 * x434 - x120 * x436 - x426 * x65) *
-            (-x413 + x421) +
-          (38000000.0 * sc[1] * x42 - x42 * x471) *
-            (x219 - x283 + (-x65) * (-x413 + x421));
-  J[43] = sc[0] * x165 + 70000000.0 * sc[0] * x288 - 70000000.0 * sc[0] * x335 -
-          73400000.0 * sc[1] * x275 - 38000000.0 * sc[1] * x381 +
-          30000000.0 * sc[2] * x275 - 80000000.0 * sc[2] * x427 +
-          80000000.0 * sc[2] * x432 + 28000000.0 * sc[3] * x288 -
-          28000000.0 * sc[3] * x335 + x1070 * x427 - x1070 * x432 + x1318 +
-          x1323 + x1345 + x1395 + x1402 - x198 * x427 + x198 * x432 -
-          x275 * x420 - x275 * x424 + x275 * x434 + x275 * x436 + x288 * x426 -
-          x335 * x426 + 28000000.0 * x51 +
-          (-70000000.0 * sc[0] * x65 + 73400000.0 * sc[1] * x120 -
-           30000000.0 * sc[2] * x120 - 28000000.0 * sc[3] * x65 -
-           30000000.0 * sc[4] * x65 - x120 * x243 + x120 * x420 + x120 * x424 -
-           x120 * x434 - x120 * x436 - x426 * x65) *
-            (-x427 + x432) +
-          (38000000.0 * sc[1] * x42 - x42 * x471) *
-            (x288 - x335 + (-x65) * (-x427 + x432));
-  J[57] = -70000000.0 * sc[0] * x130 + 70000000.0 * sc[0] * x337 -
-          73400000.0 * sc[1] * x368 - 38000000.0 * sc[1] * x387 +
-          80000000.0 * sc[2] * x113 + sc[2] * x1353 +
-          30000000.0 * sc[2] * x368 - 80000000.0 * sc[2] * x437 +
-          12000000.0 * sc[7] * x230 - 28000000.0 * sc[9] * x255 * x257 +
-          500000.0 * x1068 * x15 - x1070 * x113 + x1070 * x437 + x1084 +
-          x113 * x198 - x130 * x426 + x1318 + x1323 + x1345 + x1404 +
-          268000000.0 * x1406 + x1432 + x1434 - x198 * x437 + x337 * x426 -
-          x368 * x420 - x368 * x424 + x368 * x434 + x368 * x436 + x931 +
-          (-70000000.0 * sc[0] * x65 + 73400000.0 * sc[1] * x120 -
-           30000000.0 * sc[2] * x120 - 28000000.0 * sc[3] * x65 -
-           30000000.0 * sc[4] * x65 - x120 * x243 + x120 * x420 + x120 * x424 -
-           x120 * x434 - x120 * x436 - x426 * x65) *
-            (x113 - x437) +
-          (38000000.0 * sc[1] * x42 - x42 * x471) *
-            (-x130 + x337 + (-x65) * (x113 - x437));
-  J[71] = refC * sc[6] * x1464 -
+          73400000.0 * sc[1] * x212 - 38000000.0 * sc[1] * x233 -
+          4000000.0 * sc[1] * x863 * (sc[3] + sc[9] + x8) -
+          500000.0 * sc[2] * x13 * x863 + 80000000.0 * sc[2] * x144 +
+          30000000.0 * sc[2] * x212 - 80000000.0 * sc[2] * x386 - sc[5] * x870 -
+          3199999999999999.5 * x1055 * x13 * x164 * exp(x1044) - x1058 * x144 +
+          x1058 * x386 + x1081 - 1350000000000.0 * x1180 * x13 + x1255 + x1271 +
+          x1274 + x1277 + x1280 + x1291 + x1299 + x1303 + x1329 - x204 * x417 -
+          x212 * x413 - x212 * x419 + 38000000.0 * x241 + 73400000.0 * x311 +
+          x399 * x417 + 73400000.0 * x56 - 80000000.0 * x64 * x82 - x867 +
+          38000000.0 * x890 +
+          (-70000000.0 * sc[0] * x66 + 73400000.0 * sc[1] * x122 -
+           30000000.0 * sc[2] * x122 - 28000000.0 * sc[3] * x66 -
+           30000000.0 * sc[4] * x66 - x122 * x240 + x122 * x413 + x122 * x419 -
+           x122 * x428 - x122 * x430 - x417 * x66) *
+            (x144 - x386) +
+          (38000000.0 * sc[1] * x43 - x43 * x454) *
+            (-x204 + x399 + (-x66) * (x144 - x386));
+  J[29] = sc[0] * x177 + 70000000.0 * sc[0] * x216 - 70000000.0 * sc[0] * x278 -
+          500000.0 * sc[1] * x13 * x863 - 73400000.0 * sc[1] * x272 -
+          38000000.0 * sc[1] * x378 - 80000000.0 * sc[2] * x406 +
+          80000000.0 * sc[2] * x414 + 28000000.0 * sc[3] * x216 -
+          28000000.0 * sc[3] * x278 + sc[4] * x1336 + sc[5] * x1334 +
+          x1058 * x406 - x1058 * x414 + x1081 + x1299 + x1303 + x1329 + x1349 +
+          x1358 + 80000000.0 * x164 - x189 * x406 + x189 * x414 + x216 * x417 -
+          x272 * x413 - x272 * x419 + x272 * x428 + x272 * x430 - x278 * x417 +
+          (-70000000.0 * sc[0] * x66 + 73400000.0 * sc[1] * x122 -
+           30000000.0 * sc[2] * x122 - 28000000.0 * sc[3] * x66 -
+           30000000.0 * sc[4] * x66 - x122 * x240 + x122 * x413 + x122 * x419 -
+           x122 * x428 - x122 * x430 - x417 * x66) *
+            (-x406 + x414) +
+          (38000000.0 * sc[1] * x43 - x43 * x454) *
+            (x216 - x278 + (-x66) * (-x406 + x414));
+  J[43] = sc[0] * x158 + 70000000.0 * sc[0] * x287 - 70000000.0 * sc[0] * x319 -
+          73400000.0 * sc[1] * x358 - 38000000.0 * sc[1] * x384 +
+          30000000.0 * sc[2] * x358 - 80000000.0 * sc[2] * x420 +
+          80000000.0 * sc[2] * x425 + 28000000.0 * sc[3] * x287 -
+          28000000.0 * sc[3] * x319 + x1058 * x420 - x1058 * x425 + x1299 +
+          x1303 + x1329 + x1378 + x1385 - x189 * x420 + x189 * x425 +
+          x287 * x417 - x319 * x417 - x358 * x413 - x358 * x419 + x358 * x428 +
+          x358 * x430 + 28000000.0 * x52 +
+          (-70000000.0 * sc[0] * x66 + 73400000.0 * sc[1] * x122 -
+           30000000.0 * sc[2] * x122 - 28000000.0 * sc[3] * x66 -
+           30000000.0 * sc[4] * x66 - x122 * x240 + x122 * x413 + x122 * x419 -
+           x122 * x428 - x122 * x430 - x417 * x66) *
+            (-x420 + x425) +
+          (38000000.0 * sc[1] * x43 - x43 * x454) *
+            (x287 - x319 + (-x66) * (-x420 + x425));
+  J[57] = 70000000.0 * sc[0] * x336 - 70000000.0 * sc[0] * x338 -
+          73400000.0 * sc[1] * x367 - 38000000.0 * sc[1] * x385 +
+          sc[2] * x1336 + 30000000.0 * sc[2] * x367 -
+          80000000.0 * sc[2] * x431 + 80000000.0 * sc[2] * x78 +
+          12000000.0 * sc[7] * x237 + x1058 * x431 - x1058 * x78 + x1081 +
+          500000.0 * x1210 * x13 + x1299 + x1303 + x1329 + x1387 +
+          268000000.0 * x1389 + x1414 + x1416 - x189 * x431 + x189 * x78 -
+          28000000.0 * x260 * x261 + x336 * x417 - x338 * x417 - x367 * x413 -
+          x367 * x419 + x367 * x428 + x367 * x430 + x919 +
+          (-70000000.0 * sc[0] * x66 + 73400000.0 * sc[1] * x122 -
+           30000000.0 * sc[2] * x122 - 28000000.0 * sc[3] * x66 -
+           30000000.0 * sc[4] * x66 - x122 * x240 + x122 * x413 + x122 * x419 -
+           x122 * x428 - x122 * x430 - x417 * x66) *
+            (-x431 + x78) +
+          (38000000.0 * sc[1] * x43 - x43 * x454) *
+            (x336 - x338 + (-x66) * (-x431 + x78));
+  J[71] = refC * sc[6] * x1443 -
           120000000.0 * ((sc[1]) * (sc[1])) * exp(-1.25 * logT) -
-          73400000.0 * sc[1] * x369 - 38000000.0 * sc[1] * x388 -
-          8100000000000.0 * sc[1] * x412 * x777 - sc[1] * x857 + sc[2] * x1350 +
-          80000000.0 * sc[2] * x456 - 80000000.0 * sc[2] * x464 - x1070 * x456 +
-          x1070 * x464 - x1074 * x1287 + x1184 * x1447 -
-          1.0032110091743119e+19 * x1186 * x1188 +
-          1.0032110091743119e+19 * x1186 * x1208 + 2.4576e+21 * x1193 * x825 +
-          x1203 * (12.0 * x1061 + 1.68 * x1197) -
-          1.9199999999999996e+16 * x1206 -
-          x1224 * (12.0 * x1061 + 1.68 * x1197) + 3000000.0 * x1230 -
-          3000000.0 * x1233 - x1447 * x76 + x1471 + x1481 + x1485 + x18 +
-          8100000000000.0 * x281 * x396 + 6000000.0 * x3 * x51 +
-          1.9199999999999996e+16 * x326 + x341 * x426 - x343 * x426 -
-          x369 * x420 - x369 * x424 - 2.4576e+21 * x71 * x825 +
-          120000000.0 * x772 * exp(-1.25 * logT + x206) +
-          (-70000000.0 * sc[0] * x65 + 73400000.0 * sc[1] * x120 -
-           30000000.0 * sc[2] * x120 - 28000000.0 * sc[3] * x65 -
-           30000000.0 * sc[4] * x65 - x120 * x243 + x120 * x420 + x120 * x424 -
-           x120 * x434 - x120 * x436 - x426 * x65) *
-            (x456 - x464) +
-          (38000000.0 * sc[1] * x42 - x42 * x471) *
-            (x341 - x343 + (-x65) * (x456 - x464));
-  J[85] = 70000000.0 * sc[0] * x486 - 38000000.0 * sc[1] * x223 -
-          73400000.0 * sc[1] * x279 + 30000000.0 * sc[2] * x279 -
-          80000000.0 * sc[2] * x478 + 80000000.0 * sc[2] * x487 +
-          28000000.0 * sc[3] * x486 + x1070 * x478 - x1070 * x487 + x1150 +
-          x1507 + x1511 + x1516 + x1521 - x198 * x478 + x198 * x487 -
-          x279 * x420 - x279 * x424 + x279 * x434 + x279 * x436 + x426 * x486 +
-          (-70000000.0 * sc[0] * x65 + 73400000.0 * sc[1] * x120 -
-           30000000.0 * sc[2] * x120 - 28000000.0 * sc[3] * x65 -
-           30000000.0 * sc[4] * x65 - x120 * x243 + x120 * x420 + x120 * x424 -
-           x120 * x434 - x120 * x436 - x426 * x65) *
-            (-x478 + x487) +
-          (38000000.0 * sc[1] * x42 - x42 * x471) *
-            (x486 - x84 + (-x65) * (-x478 + x487));
-  J[99] = sc[0] * x781 - 73400000.0 * sc[1] * x377 - 38000000.0 * sc[1] * x390 +
-          80000000.0 * sc[2] * x316 + 30000000.0 * sc[2] * x377 -
-          80000000.0 * sc[2] * x490 + 28000000.0 * sc[3] * x495 +
-          12000000.0 * sc[4] * x230 - x1070 * x316 + x1070 * x490 + x1511 +
-          x1521 + x1537 + x1539 - x377 * x420 - x377 * x424 + x377 * x434 +
-          x377 * x436 + x407 + x426 * x495 +
-          (-70000000.0 * sc[0] * x65 + 73400000.0 * sc[1] * x120 -
-           30000000.0 * sc[2] * x120 - 28000000.0 * sc[3] * x65 -
-           30000000.0 * sc[4] * x65 - x120 * x243 + x120 * x420 + x120 * x424 -
-           x120 * x434 - x120 * x436 - x426 * x65) *
-            (x316 - x490) +
-          (38000000.0 * sc[1] * x42 - x42 * x471) *
-            (x495 - x84 + (-x65) * (x316 - x490));
-  J[113] = -4000000.0 * ((sc[1]) * (sc[1])) * x862 - 38000000.0 * sc[1] * x203 -
-           73400000.0 * sc[1] * x380 + 30000000.0 * sc[2] * x380 -
-           80000000.0 * sc[2] * x501 + 80000000.0 * sc[2] * x507 +
-           28000000.0 * sc[3] * x346 - 28000000.0 * sc[3] * x349 +
-           x1070 * x501 - x1070 * x507 + x1084 - 44000000000.0 * x1088 +
-           44000000000.0 * x1091 + x1240 + x1559 + x1560 + x346 * x426 -
-           x349 * x426 - x380 * x420 - x380 * x424 + x380 * x434 + x380 * x436 +
-           4000000.0 * x386 * x772 - x989 +
-           (-70000000.0 * sc[0] * x65 + 73400000.0 * sc[1] * x120 -
-            30000000.0 * sc[2] * x120 - 28000000.0 * sc[3] * x65 -
-            30000000.0 * sc[4] * x65 - x120 * x243 + x120 * x420 + x120 * x424 -
-            x120 * x434 - x120 * x436 - x426 * x65) *
-             (-x501 + x507) +
-           (38000000.0 * sc[1] * x42 - x42 * x471) *
-             (x346 - x349 + (-x65) * (-x501 + x507));
-  J[127] = 73400000.0 * sc[0] * x303 - 2000000.0 * ((sc[1]) * (sc[1])) * x862 +
-           sc[1] * x1069 * x127 * x15 * x55 - 38000000.0 * sc[1] * x205 -
-           73400000.0 * sc[1] * x73 + 80000000.0 * sc[2] * x122 -
-           80000000.0 * sc[2] * x157 + 28000000.0 * sc[3] * x353 -
-           28000000.0 * sc[3] * x354 - 28000000.0 * sc[4] * x255 * x257 -
-           sc[7] * x127 * x407 + x1065 - x1070 * x122 + x1070 * x157 -
-           2100000.0 * x1074 * x1076 + 2100000.0 * x1082 -
-           2025000000000.0 * x1181 + x1184 * x397 -
-           2.5080275229357798e+18 * x1186 * x1188 +
-           2.5080275229357798e+18 * x1186 * x1208 + 6.144e+20 * x1193 * x825 -
-           4799999999999999.0 * x1206 + 750000.0 * x1230 - 750000.0 * x1233 +
-           x1343 + x136 + x1562 + x25 + 2025000000000.0 * x281 * x396 +
-           4799999999999999.0 * x326 + x353 * x426 - x354 * x426 +
-           2000000.0 * x386 * x772 - x397 * x76 - x420 * x73 - x424 * x73 -
-           6.144e+20 * x71 * x825 +
-           (-70000000.0 * sc[0] * x65 + 73400000.0 * sc[1] * x120 -
-            30000000.0 * sc[2] * x120 - 28000000.0 * sc[3] * x65 -
-            30000000.0 * sc[4] * x65 - x120 * x243 + x120 * x420 + x120 * x424 -
-            x120 * x434 - x120 * x436 - x426 * x65) *
-             (x122 - x157) +
-           (38000000.0 * sc[1] * x42 - x42 * x471) *
-             (x353 - x354 + (-x65) * (x122 - x157));
-  J[141] = -1100000000.0 * ((sc[1]) * (sc[1])) * x878 - sc[1] * x1263 -
-           73400000.0 * sc[1] * x180 - 38000000.0 * sc[1] * x203 -
-           30000000.0 * sc[1] * x294 - 80000000.0 * sc[2] * x145 +
-           80000000.0 * sc[2] * x153 + 30000000.0 * sc[2] * x180 +
-           28000000.0 * sc[3] * x33 - 28000000.0 * sc[3] * x359 + x1070 * x145 -
-           x1070 * x153 - 4200000.0 * x1074 * x1076 + 4200000.0 * x1082 +
-           x1240 + x1343 - x180 * x420 - x180 * x424 + x180 * x434 +
-           x180 * x436 + x33 * x426 - x359 * x426 + x451 + x461 +
-           1100000000.0 * x772 * exp(-2.0 * logT + x206) +
-           (-70000000.0 * sc[0] * x65 + 73400000.0 * sc[1] * x120 -
-            30000000.0 * sc[2] * x120 - 28000000.0 * sc[3] * x65 -
-            30000000.0 * sc[4] * x65 - x120 * x243 + x120 * x420 + x120 * x424 -
-            x120 * x434 - x120 * x436 - x426 * x65) *
-             (-x145 + x153) +
-           (38000000.0 * sc[1] * x42 - x42 * x471) *
-             (x33 - x359 + (-x65) * (-x145 + x153));
-  J[155] = 70000000.0 * sc[0] * x191 + 20000000.0 * sc[0] * x234 -
-           73400000.0 * sc[1] * x347 - 38000000.0 * sc[1] * x362 -
-           80000000.0 * sc[2] * x158 + 80000000.0 * sc[2] * x187 +
-           30000000.0 * sc[2] * x347 + 28000000.0 * sc[3] * x191 +
-           x1070 * x158 - x1070 * x187 + x1511 + x1521 - x158 * x198 +
-           x187 * x198 + x191 * x426 + 1350000000000.0 * x200 * x396 -
-           x347 * x420 - x347 * x424 + x347 * x434 + x347 * x436 + x445 +
-           (-70000000.0 * sc[0] * x65 + 73400000.0 * sc[1] * x120 -
-            30000000.0 * sc[2] * x120 - 28000000.0 * sc[3] * x65 -
-            30000000.0 * sc[4] * x65 - x120 * x243 + x120 * x420 + x120 * x424 -
-            x120 * x434 - x120 * x436 - x426 * x65) *
-             (-x158 + x187) +
-           (38000000.0 * sc[1] * x42 - x42 * x471) *
-             (x191 - x84 + (-x65) * (-x158 + x187));
-  J[169] = 375000000.0 * refC * sc[6] * x1392 - 73400000.0 * sc[1] * x115 -
-           38000000.0 * sc[1] * x40 + 30000000.0 * sc[2] * x115 -
-           80000000.0 * sc[2] * x166 + 80000000.0 * sc[2] * x186 +
-           28000000.0 * sc[3] * x54 - 28000000.0 * sc[3] * x58 + x1070 * x166 -
-           x1070 * x186 - 375000000.0 * x1074 * x1281 - x115 * x420 -
-           x115 * x424 + x115 * x434 + x115 * x436 + x1345 + x426 * x54 -
-           x426 * x58 + x462 + x463 +
-           (-70000000.0 * sc[0] * x65 + 73400000.0 * sc[1] * x120 -
-            30000000.0 * sc[2] * x120 - 28000000.0 * sc[3] * x65 -
-            30000000.0 * sc[4] * x65 - x120 * x243 + x120 * x420 + x120 * x424 -
-            x120 * x434 - x120 * x436 - x426 * x65) *
-             (-x166 + x186) +
-           (38000000.0 * sc[1] * x42 - x42 * x471) *
-             (x54 - x58 + (-x65) * (-x166 + x186));
-  J[2] = -sc[2] * x176 - 60000000.0 * sc[2] * x181 - 15000000.0 * sc[2] * x197 +
-         15000000.0 * sc[2] * x201 - 10000000.0 * sc[2] * x311 +
-         80000000.0 * sc[2] * x336 - 80000000.0 * sc[2] * x371 +
-         15000000.0 * sc[9] * x272 + 1204.0 * x1098 + 576000.0 * x1100 -
-         576000.0 * x1102 - 1204.0 * x1152 + 1000000.0 * x1230 -
-         1000000.0 * x1233 + x181 * x424 + x181 * x476 +
-         (60000000.0 * sc[2] * x120 + 15000000.0 * sc[2] * x65 - x120 * x424 -
-          x120 * x476) *
-           (-x336 + x371) +
-         (10000000.0 * sc[2] * x42) * (x197 - x201 + (-x65) * (-x336 + x371));
-  J[16] = 30000000.0 * sc[10] * x294 + sc[11] * x1308 -
-          80000000.0 * sc[2] * x124 - 500000.0 * sc[2] * x15 * x862 -
-          60000000.0 * sc[2] * x210 + 15000000.0 * sc[2] * x215 -
-          10000000.0 * sc[2] * x23 + 80000000.0 * sc[2] * x389 -
-          15000000.0 * sc[2] * x404 + sc[3] * x1275 + sc[4] * x855 +
-          sc[6] * x1271 + x1157 + x210 * x424 + x210 * x476 +
-          80000000.0 * x777 * x95 +
-          (60000000.0 * sc[2] * x120 + 15000000.0 * sc[2] * x65 - x120 * x424 -
-           x120 * x476) *
-            (x124 - x389) +
-          (10000000.0 * sc[2] * x42) * (-x215 + x404 + (-x65) * (x124 - x389));
-  J[30] = -sc[0] * x176 - sc[10] * x1161 - sc[11] * x1236 -
-          500000.0 * sc[1] * x15 * x862 - 480000.0 * sc[2] * x1169 * x862 -
-          15000000.0 * sc[2] * x219 + 15000000.0 * sc[2] * x283 -
-          10000000.0 * sc[2] * x36 - 60000000.0 * sc[2] * x361 +
-          80000000.0 * sc[2] * x413 - 80000000.0 * sc[2] * x421 -
-          sc[4] * x1353 - 0.0357 * sc[5] * x1171 - sc[5] * x1350 -
-          20000000.0 * sc[6] - 84300000.0 * sc[7] - sc[8] * x19 -
-          sc[9] * x1140 * x1166 + x1157 + 10000000.0 * x244 +
-          60000000.0 * x312 + x361 * x424 + x361 * x476 - 15000000.0 * x51 -
-          80000000.0 * x55 + 60000000.0 * x776 + 10000000.0 * x900 +
-          (60000000.0 * sc[2] * x120 + 15000000.0 * sc[2] * x65 - x120 * x424 -
-           x120 * x476) *
-            (-x413 + x421) +
-          (10000000.0 * sc[2] * x42) * (x219 - x283 + (-x65) * (-x413 + x421));
-  J[44] = sc[1] * x1275 - 60000000.0 * sc[2] * x275 -
-          15000000.0 * sc[2] * x288 + 15000000.0 * sc[2] * x335 -
-          10000000.0 * sc[2] * x381 + 80000000.0 * sc[2] * x427 -
-          80000000.0 * sc[2] * x432 + 3612.0 * x1098 + 240000.0 * x1100 -
-          240000.0 * x1102 - 3612.0 * x1152 + 240000.0 * x1169 * x466 +
-          500000.0 * x1230 - 500000.0 * x1233 + x1322 + x1732 + x275 * x424 +
-          x275 * x476 +
-          (60000000.0 * sc[2] * x120 + 15000000.0 * sc[2] * x65 - x120 * x424 -
-           x120 * x476) *
-            (-x427 + x432) +
-          (10000000.0 * sc[2] * x42) * (x288 - x335 + (-x65) * (-x427 + x432));
-  J[58] = 10000000.0 * sc[11] * x237 + sc[1] * x855 -
-          80000000.0 * sc[2] * x113 + 15000000.0 * sc[2] * x130 -
-          sc[2] * x1353 - 15000000.0 * sc[2] * x337 -
+          sc[1] * sc[3] * x1268 - 8100000000000.0 * sc[1] * x1180 -
+          73400000.0 * sc[1] * x368 - 38000000.0 * sc[1] * x387 - sc[1] * x870 +
+          sc[2] * x1334 + 80000000.0 * sc[2] * x181 -
+          80000000.0 * sc[2] * x453 + x102 * x417 + 2.4576e+21 * x1047 * x1193 -
+          2.4576e+21 * x1047 * x405 + 1.9199999999999996e+16 * x1055 * x1162 -
+          1.9199999999999996e+16 * x1055 * x1166 - x1058 * x181 + x1058 * x453 +
+          x1188 * x1431 + 1.0032110091743119e+19 * x1195 * x1197 -
+          1.0032110091743119e+19 * x1195 * x90 + 3000000.0 * x1211 -
+          3000000.0 * x1214 + x1306 * (12.0 * x1048 + 1.68 * x1170) -
+          x1431 * x95 + x1450 + x1459 + x1463 -
+          x147 * (12.0 * x1048 + 1.68 * x1170) + 6000000.0 * x2 * x52 +
+          8100000000000.0 * x285 * x393 +
+          120000000.0 * x333 * exp(-1.25 * logT + x192) - x340 * x417 -
+          x368 * x413 - x368 * x419 + x452 +
+          (-70000000.0 * sc[0] * x66 + 73400000.0 * sc[1] * x122 -
+           30000000.0 * sc[2] * x122 - 28000000.0 * sc[3] * x66 -
+           30000000.0 * sc[4] * x66 - x122 * x240 + x122 * x413 + x122 * x419 -
+           x122 * x428 - x122 * x430 - x417 * x66) *
+            (x181 - x453) +
+          (38000000.0 * sc[1] * x43 - x43 * x454) *
+            (x102 - x340 + (-x66) * (x181 - x453));
+  J[85] = 70000000.0 * sc[0] * x473 - 38000000.0 * sc[1] * x226 -
+          73400000.0 * sc[1] * x282 + 30000000.0 * sc[2] * x282 -
+          80000000.0 * sc[2] * x465 + 80000000.0 * sc[2] * x474 +
+          28000000.0 * sc[3] * x473 + x1058 * x465 - x1058 * x474 + x1478 +
+          x1484 + x1488 + x1493 + x1498 - x189 * x465 + x189 * x474 -
+          x282 * x413 - x282 * x419 + x282 * x428 + x282 * x430 + x417 * x473 +
+          (-70000000.0 * sc[0] * x66 + 73400000.0 * sc[1] * x122 -
+           30000000.0 * sc[2] * x122 - 28000000.0 * sc[3] * x66 -
+           30000000.0 * sc[4] * x66 - x122 * x240 + x122 * x413 + x122 * x419 -
+           x122 * x428 - x122 * x430 - x417 * x66) *
+            (-x465 + x474) +
+          (38000000.0 * sc[1] * x43 - x43 * x454) *
+            (-x166 + x473 + (-x66) * (-x465 + x474));
+  J[99] = sc[0] * x167 - 73400000.0 * sc[1] * x369 - 38000000.0 * sc[1] * x392 +
+          80000000.0 * sc[2] * x330 + 30000000.0 * sc[2] * x369 -
+          80000000.0 * sc[2] * x477 + 28000000.0 * sc[3] * x482 +
+          12000000.0 * sc[4] * x237 +
+          3199999999999999.5 * x1055 * x203 * exp(x1044 + x316) - x1058 * x330 +
+          x1058 * x477 + x1488 + x1498 + x1515 + x1517 - x369 * x413 -
+          x369 * x419 + x369 * x428 + x369 * x430 + x417 * x482 +
+          (-70000000.0 * sc[0] * x66 + 73400000.0 * sc[1] * x122 -
+           30000000.0 * sc[2] * x122 - 28000000.0 * sc[3] * x66 -
+           30000000.0 * sc[4] * x66 - x122 * x240 + x122 * x413 + x122 * x419 -
+           x122 * x428 - x122 * x430 - x417 * x66) *
+            (x330 - x477) +
+          (38000000.0 * sc[1] * x43 - x43 * x454) *
+            (-x166 + x482 + (-x66) * (x330 - x477));
+  J[113] = -4000000.0 * ((sc[1]) * (sc[1])) * x863 - 38000000.0 * sc[1] * x206 -
+           73400000.0 * sc[1] * x374 + 30000000.0 * sc[2] * x374 -
+           80000000.0 * sc[2] * x488 + 80000000.0 * sc[2] * x494 -
+           28000000.0 * sc[3] * x155 + 28000000.0 * sc[3] * x348 +
+           x1058 * x488 - x1058 * x494 + x1081 + 44000000000.0 * x1085 -
+           44000000000.0 * x1087 + x1221 + x1537 + x1539 - x155 * x417 +
+           4000000.0 * x273 * x333 + x348 * x417 - x374 * x413 - x374 * x419 +
+           x374 * x428 + x374 * x430 - x982 +
+           (-70000000.0 * sc[0] * x66 + 73400000.0 * sc[1] * x122 -
+            30000000.0 * sc[2] * x122 - 28000000.0 * sc[3] * x66 -
+            30000000.0 * sc[4] * x66 - x122 * x240 + x122 * x413 + x122 * x419 -
+            x122 * x428 - x122 * x430 - x417 * x66) *
+             (-x488 + x494) +
+           (38000000.0 * sc[1] * x43 - x43 * x454) *
+             (-x155 + x348 + (-x66) * (-x488 + x494));
+  J[127] =
+    -refCinv * sc[1] * x1228 + 73400000.0 * sc[0] * x306 -
+    2000000.0 * ((sc[1]) * (sc[1])) * x863 - 2025000000000.0 * sc[1] * x1180 -
+    38000000.0 * sc[1] * x208 - 73400000.0 * sc[1] * x92 +
+    80000000.0 * sc[2] * x133 - 80000000.0 * sc[2] * x136 +
+    28000000.0 * sc[3] * x350 - 28000000.0 * sc[3] * x353 +
+    6.144e+20 * x1047 * x1193 - 6.144e+20 * x1047 * x405 +
+    4799999999999999.0 * x1055 * x1162 - 4799999999999999.0 * x1055 * x1166 -
+    x1058 * x133 + x1058 * x136 + 2100000.0 * x1075 - 2100000.0 * x1079 +
+    x1188 * x124 + 2.5080275229357798e+18 * x1195 * x1197 -
+    2.5080275229357798e+18 * x1195 * x90 + x12 + 750000.0 * x1211 -
+    750000.0 * x1214 - x124 * x95 + x1306 * (3.0 * x1048 + 0.42 * x1170) +
+    x1327 - x147 * (3.0 * x1048 + 0.42 * x1170) + x1541 + x232 +
+    2000000.0 * x273 * x333 + 2025000000000.0 * x285 * x393 + x350 * x417 -
+    x353 * x417 + x396 - x413 * x92 - x419 * x92 +
+    (-70000000.0 * sc[0] * x66 + 73400000.0 * sc[1] * x122 -
+     30000000.0 * sc[2] * x122 - 28000000.0 * sc[3] * x66 -
+     30000000.0 * sc[4] * x66 - x122 * x240 + x122 * x413 + x122 * x419 -
+     x122 * x428 - x122 * x430 - x417 * x66) *
+      (x133 - x136) +
+    (38000000.0 * sc[1] * x43 - x43 * x454) *
+      (x350 - x353 + (-x66) * (x133 - x136));
+  J[141] = -1100000000.0 * ((sc[1]) * (sc[1])) * x872 - sc[1] * x1246 -
+           73400000.0 * sc[1] * x137 - 38000000.0 * sc[1] * x206 -
+           30000000.0 * sc[1] * x294 + 30000000.0 * sc[2] * x137 +
+           80000000.0 * sc[2] * x150 - 80000000.0 * sc[2] * x170 +
+           28000000.0 * sc[3] * x32 - 28000000.0 * sc[3] * x54 - x1058 * x150 +
+           x1058 * x170 + 4200000.0 * x1075 - 4200000.0 * x1079 + x1221 +
+           x1327 - x137 * x413 - x137 * x419 + x137 * x428 + x137 * x430 +
+           x32 * x417 + 1100000000.0 * x333 * exp(-2.0 * logT + x192) + x402 -
+           x417 * x54 + x424 +
+           (-70000000.0 * sc[0] * x66 + 73400000.0 * sc[1] * x122 -
+            30000000.0 * sc[2] * x122 - 28000000.0 * sc[3] * x66 -
+            30000000.0 * sc[4] * x66 - x122 * x240 + x122 * x413 + x122 * x419 -
+            x122 * x428 - x122 * x430 - x417 * x66) *
+             (x150 - x170) +
+           (38000000.0 * sc[1] * x43 - x43 * x454) *
+             (x32 - x54 + (-x66) * (x150 - x170));
+  J[155] = 70000000.0 * sc[0] * x196 + 20000000.0 * sc[0] * x229 -
+           73400000.0 * sc[1] * x342 - 38000000.0 * sc[1] * x362 -
+           80000000.0 * sc[2] * x174 + 80000000.0 * sc[2] * x187 +
+           30000000.0 * sc[2] * x342 + 28000000.0 * sc[3] * x196 +
+           x1058 * x174 - x1058 * x187 + x1099 + x1488 + x1498 - x174 * x189 +
+           x187 * x189 + x196 * x417 + 1350000000000.0 * x203 * x393 -
+           x342 * x413 - x342 * x419 + x342 * x428 + x342 * x430 +
+           (-70000000.0 * sc[0] * x66 + 73400000.0 * sc[1] * x122 -
+            30000000.0 * sc[2] * x122 - 28000000.0 * sc[3] * x66 -
+            30000000.0 * sc[4] * x66 - x122 * x240 + x122 * x413 + x122 * x419 -
+            x122 * x428 - x122 * x430 - x417 * x66) *
+             (-x174 + x187) +
+           (38000000.0 * sc[1] * x43 - x43 * x454) *
+             (-x166 + x196 + (-x66) * (-x174 + x187));
+  J[169] = 375000000.0 * refC * sc[6] * x1369 -
+           375000000.0 * sc[1] * sc[3] * x1264 - 73400000.0 * sc[1] * x117 -
+           38000000.0 * sc[1] * x41 + 30000000.0 * sc[2] * x117 -
+           80000000.0 * sc[2] * x168 + 80000000.0 * sc[2] * x186 +
+           28000000.0 * sc[3] * x55 - 28000000.0 * sc[3] * x59 + x1058 * x168 -
+           x1058 * x186 + x1140 - x117 * x413 - x117 * x419 + x117 * x428 +
+           x117 * x430 + x1329 + x16 + x417 * x55 - x417 * x59 +
+           (-70000000.0 * sc[0] * x66 + 73400000.0 * sc[1] * x122 -
+            30000000.0 * sc[2] * x122 - 28000000.0 * sc[3] * x66 -
+            30000000.0 * sc[4] * x66 - x122 * x240 + x122 * x413 + x122 * x419 -
+            x122 * x428 - x122 * x430 - x417 * x66) *
+             (-x168 + x186) +
+           (38000000.0 * sc[1] * x43 - x43 * x454) *
+             (x55 - x59 + (-x66) * (-x168 + x186));
+  J[2] = -60000000.0 * sc[2] * x138 - sc[2] * x177 - 15000000.0 * sc[2] * x194 +
+         15000000.0 * sc[2] * x201 - 10000000.0 * sc[2] * x310 +
+         80000000.0 * sc[2] * x337 - 80000000.0 * sc[2] * x371 +
+         15000000.0 * sc[9] * x247 + 576000.0 * x1147 + 1000000.0 * x1211 -
+         1000000.0 * x1214 + x138 * x419 + x138 * x460 - 576000.0 * x23 -
+         1204.0 * x444 + 1204.0 * x450 +
+         (60000000.0 * sc[2] * x122 + 15000000.0 * sc[2] * x66 - x122 * x419 -
+          x122 * x460) *
+           (-x337 + x371) +
+         (10000000.0 * sc[2] * x43) * (x194 - x201 + (-x66) * (-x337 + x371));
+  J[16] = 30000000.0 * sc[10] * x294 + sc[11] * x1287 -
+          500000.0 * sc[2] * x13 * x863 - 80000000.0 * sc[2] * x144 +
+          15000000.0 * sc[2] * x204 - 60000000.0 * sc[2] * x212 -
+          10000000.0 * sc[2] * x233 + 80000000.0 * sc[2] * x386 -
+          15000000.0 * sc[2] * x399 + sc[3] * x1260 + sc[4] * x848 +
+          sc[6] * x1253 + x1184 + x212 * x419 + x212 * x460 +
+          80000000.0 * x64 * x82 +
+          (60000000.0 * sc[2] * x122 + 15000000.0 * sc[2] * x66 - x122 * x419 -
+           x122 * x460) *
+            (x144 - x386) +
+          (10000000.0 * sc[2] * x43) * (-x204 + x399 + (-x66) * (x144 - x386));
+  J[30] = -sc[0] * x177 - sc[10] * x1217 - sc[11] * x1704 -
+          500000.0 * sc[1] * x13 * x863 - 480000.0 * sc[2] * x1696 * x863 -
+          15000000.0 * sc[2] * x216 - 60000000.0 * sc[2] * x272 +
+          15000000.0 * sc[2] * x278 - 10000000.0 * sc[2] * x378 +
+          80000000.0 * sc[2] * x406 - 80000000.0 * sc[2] * x414 -
+          sc[4] * x1336 - sc[5] * x1334 - 0.0357 * sc[5] * x1700 -
+          20000000.0 * sc[6] - 84300000.0 * sc[7] - sc[8] * x1685 -
+          sc[9] * x1688 * x17 + x1184 - 80000000.0 * x164 + 10000000.0 * x241 +
+          x272 * x419 + x272 * x460 + 60000000.0 * x311 - 15000000.0 * x52 +
+          60000000.0 * x56 + 10000000.0 * x890 +
+          (60000000.0 * sc[2] * x122 + 15000000.0 * sc[2] * x66 - x122 * x419 -
+           x122 * x460) *
+            (-x406 + x414) +
+          (10000000.0 * sc[2] * x43) * (x216 - x278 + (-x66) * (-x406 + x414));
+  J[44] = sc[1] * x1260 - 15000000.0 * sc[2] * x287 +
+          15000000.0 * sc[2] * x319 - 60000000.0 * sc[2] * x358 -
+          10000000.0 * sc[2] * x384 + 80000000.0 * sc[2] * x420 -
+          80000000.0 * sc[2] * x425 + 240000.0 * x1146 * x1696 +
+          240000.0 * x1147 + 500000.0 * x1211 - 500000.0 * x1214 + x1708 +
+          x1711 - 240000.0 * x23 + x358 * x419 + x358 * x460 - 3612.0 * x444 +
+          3612.0 * x450 +
+          (60000000.0 * sc[2] * x122 + 15000000.0 * sc[2] * x66 - x122 * x419 -
+           x122 * x460) *
+            (-x420 + x425) +
+          (10000000.0 * sc[2] * x43) * (x287 - x319 + (-x66) * (-x420 + x425));
+  J[58] = 10000000.0 * sc[11] * x219 + sc[1] * x848 - sc[2] * x1336 -
+          15000000.0 * sc[2] * x336 + 15000000.0 * sc[2] * x338 -
+          60000000.0 * sc[2] * x367 - 10000000.0 * sc[2] * x385 +
+          80000000.0 * sc[2] * x431 - 80000000.0 * sc[2] * x78 + sc[7] * x111 +
+          30000000.0 * sc[9] * x303 + x1184 + 500000.0 * x1210 * x13 + x1718 +
+          0.0714 * x1725 + x367 * x419 + x367 * x460 + x458 * x64 +
+          (60000000.0 * sc[2] * x122 + 15000000.0 * sc[2] * x66 - x122 * x419 -
+           x122 * x460) *
+            (-x431 + x78) +
+          (10000000.0 * sc[2] * x43) * (x336 - x338 + (-x66) * (-x431 + x78));
+  J[72] = -15000000.0 * sc[2] * x102 - sc[2] * x1334 - 0.0357 * sc[2] * x1700 -
+          80000000.0 * sc[2] * x181 + 15000000.0 * sc[2] * x340 -
           60000000.0 * sc[2] * x368 - 10000000.0 * sc[2] * x387 +
-          80000000.0 * sc[2] * x437 + sc[7] * x1741 +
-          30000000.0 * sc[9] * x290 + 500000.0 * x1068 * x15 + x1157 + x1739 +
-          0.0714 * x1748 + x368 * x424 + x368 * x476 + x473 * x777 +
-          (60000000.0 * sc[2] * x120 + 15000000.0 * sc[2] * x65 - x120 * x424 -
-           x120 * x476) *
-            (x113 - x437) +
-          (10000000.0 * sc[2] * x42) * (-x130 + x337 + (-x65) * (x113 - x437));
-  J[72] = -0.0357 * sc[2] * x1171 - sc[2] * x1350 - 15000000.0 * sc[2] * x341 +
-          15000000.0 * sc[2] * x343 - 60000000.0 * sc[2] * x369 -
-          10000000.0 * sc[2] * x388 - 80000000.0 * sc[2] * x456 +
-          80000000.0 * sc[2] * x464 + 3612.0 * x1098 + 3696000.0 * x1100 -
-          3696000.0 * x1102 - 3612.0 * x1152 + 3000000.0 * x1230 -
-          3000000.0 * x1233 + x369 * x424 + x369 * x476 +
-          (60000000.0 * sc[2] * x120 + 15000000.0 * sc[2] * x65 - x120 * x424 -
-           x120 * x476) *
-            (x456 - x464) +
-          (10000000.0 * sc[2] * x42) * (x341 - x343 + (-x65) * (x456 - x464));
-  J[86] = sc[1] * x1271 - 10000000.0 * sc[2] * x223 -
-          60000000.0 * sc[2] * x279 + 80000000.0 * sc[2] * x478 -
-          15000000.0 * sc[2] * x486 - 80000000.0 * sc[2] * x487 +
-          15000000.0 * sc[2] * x84 - 20000000.0 * sc[2] + x1157 + x279 * x424 +
-          x279 * x476 +
-          (60000000.0 * sc[2] * x120 + 15000000.0 * sc[2] * x65 - x120 * x424 -
-           x120 * x476) *
-            (-x478 + x487) +
-          (10000000.0 * sc[2] * x42) * (x486 - x84 + (-x65) * (-x478 + x487));
-  J[100] = -80000000.0 * sc[2] * x316 - 60000000.0 * sc[2] * x377 -
-           10000000.0 * sc[2] * x390 + 80000000.0 * sc[2] * x490 -
-           15000000.0 * sc[2] * x495 + 15000000.0 * sc[2] * x84 -
-           84300000.0 * sc[2] + sc[4] * x1741 + x1157 + x377 * x424 +
-           x377 * x476 +
-           (60000000.0 * sc[2] * x120 + 15000000.0 * sc[2] * x65 - x120 * x424 -
-            x120 * x476) *
-             (x316 - x490) +
-           (10000000.0 * sc[2] * x42) * (x495 - x84 + (-x65) * (x316 - x490));
-  J[114] = -sc[2] * x19 - 10000000.0 * sc[2] * x203 -
-           15000000.0 * sc[2] * x346 + 15000000.0 * sc[2] * x349 -
-           60000000.0 * sc[2] * x380 + 80000000.0 * sc[2] * x501 -
-           80000000.0 * sc[2] * x507 + 1204.0 * x1098 + 480000.0 * x1100 -
-           480000.0 * x1102 - 1204.0 * x1152 + 1000000.0 * x1230 -
-           1000000.0 * x1233 + x380 * x424 + x380 * x476 +
-           (60000000.0 * sc[2] * x120 + 15000000.0 * sc[2] * x65 - x120 * x424 -
-            x120 * x476) *
-             (-x501 + x507) +
-           (10000000.0 * sc[2] * x42) * (x346 - x349 + (-x65) * (-x501 + x507));
-  J[128] = 15000000.0 * sc[0] * x272 - sc[2] * x1140 * x1166 -
-           80000000.0 * sc[2] * x122 + 80000000.0 * sc[2] * x157 -
-           10000000.0 * sc[2] * x205 - 15000000.0 * sc[2] * x353 +
-           15000000.0 * sc[2] * x354 - 60000000.0 * sc[2] * x73 +
-           30000000.0 * sc[4] * x290 + 903.0 * x1098 + 420000.0 * x1100 -
-           420000.0 * x1102 - 903.0 * x1152 + 750000.0 * x1230 -
-           750000.0 * x1233 + x1770 + x424 * x73 + x476 * x73 +
-           (60000000.0 * sc[2] * x120 + 15000000.0 * sc[2] * x65 - x120 * x424 -
-            x120 * x476) *
-             (x122 - x157) +
-           (10000000.0 * sc[2] * x42) * (x353 - x354 + (-x65) * (x122 - x157));
-  J[142] = 30000000.0 * sc[1] * x294 - sc[2] * x1161 +
-           80000000.0 * sc[2] * x145 - 80000000.0 * sc[2] * x153 -
-           60000000.0 * sc[2] * x180 - 10000000.0 * sc[2] * x203 -
-           15000000.0 * sc[2] * x33 + 15000000.0 * sc[2] * x359 +
-           2107.0 * x1098 + 864000.0 * x1100 - 864000.0 * x1102 +
-           x1122 * x1166 - 2107.0 * x1152 + 1000000.0 * x1230 -
-           1000000.0 * x1233 + x180 * x424 + x180 * x476 +
-           (60000000.0 * sc[2] * x120 + 15000000.0 * sc[2] * x65 - x120 * x424 -
-            x120 * x476) *
-             (-x145 + x153) +
-           (10000000.0 * sc[2] * x42) * (x33 - x359 + (-x65) * (-x145 + x153));
-  J[156] = sc[1] * x1308 - sc[2] * x1236 + 80000000.0 * sc[2] * x158 -
-           80000000.0 * sc[2] * x187 - 15000000.0 * sc[2] * x191 -
-           60000000.0 * sc[2] * x347 - 10000000.0 * sc[2] * x362 +
-           15000000.0 * sc[2] * x84 + 10000000.0 * sc[4] * x237 + x1157 +
-           x347 * x424 + x347 * x476 +
-           (60000000.0 * sc[2] * x120 + 15000000.0 * sc[2] * x65 - x120 * x424 -
-            x120 * x476) *
-             (-x158 + x187) +
-           (10000000.0 * sc[2] * x42) * (x191 - x84 + (-x65) * (-x158 + x187));
-  J[170] = -60000000.0 * sc[2] * x115 + 80000000.0 * sc[2] * x166 -
-           80000000.0 * sc[2] * x186 - 10000000.0 * sc[2] * x40 -
-           15000000.0 * sc[2] * x54 + 15000000.0 * sc[2] * x58 + x115 * x424 +
-           x115 * x476 + x1157 +
-           (60000000.0 * sc[2] * x120 + 15000000.0 * sc[2] * x65 - x120 * x424 -
-            x120 * x476) *
-             (-x166 + x186) +
-           (10000000.0 * sc[2] * x42) * (x54 - x58 + (-x65) * (-x166 + x186));
-  J[3] = -sc[3] * x165 - 40000000.0 * sc[3] * x197 + 40000000.0 * sc[3] * x201 +
-         x1084 - 288000.0 * x1100 + 288000.0 * x1102 - x150 * x181 +
-         x1794 * x336 - x1794 * x371 + x181 * x485 + x181 * x505 - x311 * x87 +
-         (40000000.0 * sc[3] * x65 + x120 * x150 - x120 * x485 - x120 * x505) *
-           (-x336 + x371) +
-         (x42 * x87) * (x197 - x201 + (-x65) * (-x336 + x371));
-  J[17] = 40000000.0 * sc[3] * x215 - 40000000.0 * sc[3] * x404 + sc[6] * x332 +
-          x1084 - x124 * x1794 + x1246 + x1290 - x150 * x210 + x1794 * x389 +
-          x1810 + x210 * x485 + x210 * x505 - x23 * x87 +
-          (40000000.0 * sc[3] * x65 + x120 * x150 - x120 * x485 - x120 * x505) *
-            (x124 - x389) +
-          (x42 * x87) * (-x215 + x404 + (-x65) * (x124 - x389));
-  J[31] = sc[10] * x1161 + 240000.0 * sc[2] * x1169 * x862 -
-          40000000.0 * sc[3] * x219 + 40000000.0 * sc[3] * x283 +
-          sc[4] * x1353 + 20000000.0 * sc[6] + x1084 - x150 * x361 +
-          x1794 * x413 - x1794 * x421 + x1810 - x36 * x87 + x361 * x485 +
-          x361 * x505 +
-          (40000000.0 * sc[3] * x65 + x120 * x150 - x120 * x485 - x120 * x505) *
-            (-x413 + x421) +
-          (x42 * x87) * (x219 - x283 + (-x65) * (-x413 + x421));
-  J[45] = -sc[0] * x165 - sc[11] * x1844 - 40000000.0 * sc[3] * x288 +
-          40000000.0 * sc[3] * x335 - sc[5] * x1824 - sc[7] * x1838 -
-          sc[8] * x66 - 18000000.0 * x1155 * exp(-452.89758014888923 * invT) -
-          120000.0 * x1169 * x466 - x1322 + x1395 - x150 * x275 - x1732 +
-          x1794 * x427 - x1794 * x432 + x1810 + x275 * x485 + x275 * x505 -
-          x381 * x87 - 40000000.0 * x51 -
-          13200000.0 * x55 * exp(-754.82930024814868 * invT) -
-          7600000.0 * x777 * exp(-201.28781339950632 * invT) +
-          (40000000.0 * sc[3] * x65 + x120 * x150 - x120 * x485 - x120 * x505) *
-            (-x427 + x432) +
-          (x42 * x87) * (x288 - x335 + (-x65) * (-x427 + x432));
-  J[59] = sc[11] * x1855 + sc[2] * x1353 + 40000000.0 * sc[3] * x130 -
-          40000000.0 * sc[3] * x337 + 28000000.0 * sc[9] * x255 * x257 + x1084 -
-          x113 * x1794 - x150 * x368 - x1739 + x1794 * x437 + x1810 + x1853 +
-          x329 * x777 + x368 * x485 + x368 * x505 - x387 * x87 +
-          (40000000.0 * sc[3] * x65 + x120 * x150 - x120 * x485 - x120 * x505) *
-            (x113 - x437) +
-          (x42 * x87) * (-x130 + x337 + (-x65) * (x113 - x437));
-  J[73] = refC * sc[6] * x1464 - sc[3] * x1824 - 40000000.0 * sc[3] * x341 +
-          40000000.0 * sc[3] * x343 + 12000000.0 * sc[9] * x252 -
-          x1074 * x1287 - 1848000.0 * x1100 + 1848000.0 * x1102 - x150 * x369 -
-          x1794 * x456 + x1794 * x464 + x369 * x485 + x369 * x505 - x388 * x87 +
-          (40000000.0 * sc[3] * x65 + x120 * x150 - x120 * x485 - x120 * x505) *
-            (x456 - x464) +
-          (x42 * x87) * (x341 - x343 + (-x65) * (x456 - x464));
-  J[87] = sc[11] * x1882 + sc[1] * x332 + 20000000.0 * sc[2] -
-          40000000.0 * sc[3] * x486 + 40000000.0 * sc[3] * x84 +
-          1000000.0 * sc[7] + sc[9] * x277 + x1084 - x150 * x279 + x1507 +
-          x1794 * x478 - x1794 * x487 + x1810 + x1874 - x223 * x87 +
-          x279 * x485 + x279 * x505 + x53 * x777 +
-          (40000000.0 * sc[3] * x65 + x120 * x150 - x120 * x485 - x120 * x505) *
-            (-x478 + x487) +
-          (x42 * x87) * (x486 - x84 + (-x65) * (-x478 + x487));
+          80000000.0 * sc[2] * x453 + 3696000.0 * x1147 + 3000000.0 * x1211 -
+          3000000.0 * x1214 - 3696000.0 * x23 + x368 * x419 + x368 * x460 -
+          3612.0 * x444 + 3612.0 * x450 +
+          (60000000.0 * sc[2] * x122 + 15000000.0 * sc[2] * x66 - x122 * x419 -
+           x122 * x460) *
+            (x181 - x453) +
+          (10000000.0 * sc[2] * x43) * (x102 - x340 + (-x66) * (x181 - x453));
+  J[86] = sc[1] * x1253 + 15000000.0 * sc[2] * x166 -
+          10000000.0 * sc[2] * x226 - 60000000.0 * sc[2] * x282 +
+          80000000.0 * sc[2] * x465 - 15000000.0 * sc[2] * x473 -
+          80000000.0 * sc[2] * x474 - 20000000.0 * sc[2] + x1184 + x282 * x419 +
+          x282 * x460 +
+          (60000000.0 * sc[2] * x122 + 15000000.0 * sc[2] * x66 - x122 * x419 -
+           x122 * x460) *
+            (-x465 + x474) +
+          (10000000.0 * sc[2] * x43) * (-x166 + x473 + (-x66) * (-x465 + x474));
+  J[100] = 15000000.0 * sc[2] * x166 - 80000000.0 * sc[2] * x330 -
+           60000000.0 * sc[2] * x369 - 10000000.0 * sc[2] * x392 +
+           80000000.0 * sc[2] * x477 - 15000000.0 * sc[2] * x482 -
+           84300000.0 * sc[2] + sc[4] * x111 + x1184 + x369 * x419 +
+           x369 * x460 +
+           (60000000.0 * sc[2] * x122 + 15000000.0 * sc[2] * x66 - x122 * x419 -
+            x122 * x460) *
+             (x330 - x477) +
+           (10000000.0 * sc[2] * x43) * (-x166 + x482 + (-x66) * (x330 - x477));
+  J[114] =
+    15000000.0 * sc[2] * x155 - sc[2] * x1685 - 10000000.0 * sc[2] * x206 -
+    15000000.0 * sc[2] * x348 - 60000000.0 * sc[2] * x374 +
+    80000000.0 * sc[2] * x488 - 80000000.0 * sc[2] * x494 + 480000.0 * x1147 +
+    1000000.0 * x1211 - 1000000.0 * x1214 - 480000.0 * x23 + x374 * x419 +
+    x374 * x460 - 1204.0 * x444 + 1204.0 * x450 +
+    (60000000.0 * sc[2] * x122 + 15000000.0 * sc[2] * x66 - x122 * x419 -
+     x122 * x460) *
+      (-x488 + x494) +
+    (10000000.0 * sc[2] * x43) * (-x155 + x348 + (-x66) * (-x488 + x494));
+  J[128] = 15000000.0 * sc[0] * x247 - 80000000.0 * sc[2] * x133 +
+           80000000.0 * sc[2] * x136 - sc[2] * x1688 * x17 -
+           10000000.0 * sc[2] * x208 - 15000000.0 * sc[2] * x350 +
+           15000000.0 * sc[2] * x353 - 60000000.0 * sc[2] * x92 +
+           30000000.0 * sc[4] * x303 + 420000.0 * x1147 + 750000.0 * x1211 -
+           750000.0 * x1214 + x1750 - 420000.0 * x23 + x419 * x92 -
+           903.0 * x444 + 903.0 * x450 + x460 * x92 +
+           (60000000.0 * sc[2] * x122 + 15000000.0 * sc[2] * x66 - x122 * x419 -
+            x122 * x460) *
+             (x133 - x136) +
+           (10000000.0 * sc[2] * x43) * (x350 - x353 + (-x66) * (x133 - x136));
+  J[142] = refC * x1688 * x436 + 30000000.0 * sc[1] * x294 - sc[2] * x1217 -
+           60000000.0 * sc[2] * x137 - 80000000.0 * sc[2] * x150 +
+           80000000.0 * sc[2] * x170 - 10000000.0 * sc[2] * x206 -
+           15000000.0 * sc[2] * x32 + 15000000.0 * sc[2] * x54 +
+           864000.0 * x1147 + 1000000.0 * x1211 - 1000000.0 * x1214 +
+           x137 * x419 + x137 * x460 - 864000.0 * x23 - 2107.0 * x444 +
+           2107.0 * x450 +
+           (60000000.0 * sc[2] * x122 + 15000000.0 * sc[2] * x66 - x122 * x419 -
+            x122 * x460) *
+             (x150 - x170) +
+           (10000000.0 * sc[2] * x43) * (x32 - x54 + (-x66) * (x150 - x170));
+  J[156] =
+    sc[1] * x1287 + 15000000.0 * sc[2] * x166 - sc[2] * x1704 +
+    80000000.0 * sc[2] * x174 - 80000000.0 * sc[2] * x187 -
+    15000000.0 * sc[2] * x196 - 60000000.0 * sc[2] * x342 -
+    10000000.0 * sc[2] * x362 + 10000000.0 * sc[4] * x219 + x1184 +
+    x342 * x419 + x342 * x460 +
+    (60000000.0 * sc[2] * x122 + 15000000.0 * sc[2] * x66 - x122 * x419 -
+     x122 * x460) *
+      (-x174 + x187) +
+    (10000000.0 * sc[2] * x43) * (-x166 + x196 + (-x66) * (-x174 + x187));
+  J[170] = -60000000.0 * sc[2] * x117 + 80000000.0 * sc[2] * x168 -
+           80000000.0 * sc[2] * x186 - 10000000.0 * sc[2] * x41 -
+           15000000.0 * sc[2] * x55 + 15000000.0 * sc[2] * x59 + x117 * x419 +
+           x117 * x460 + x1184 +
+           (60000000.0 * sc[2] * x122 + 15000000.0 * sc[2] * x66 - x122 * x419 -
+            x122 * x460) *
+             (-x168 + x186) +
+           (10000000.0 * sc[2] * x43) * (x55 - x59 + (-x66) * (-x168 + x186));
+  J[3] = -sc[3] * x158 - 40000000.0 * sc[3] * x194 + 40000000.0 * sc[3] * x201 -
+         x106 * x310 + x1081 - 288000.0 * x1147 - x138 * x463 + x138 * x472 +
+         x138 * x492 + x1774 * x337 - x1774 * x371 + 288000.0 * x23 +
+         (40000000.0 * sc[3] * x66 + x122 * x463 - x122 * x472 - x122 * x492) *
+           (-x337 + x371) +
+         (x106 * x43) * (x194 - x201 + (-x66) * (-x337 + x371));
+  J[17] = refCinv * sc[9] * x1228 + 40000000.0 * sc[3] * x204 -
+          40000000.0 * sc[3] * x399 + sc[6] * x846 - x106 * x233 + x1081 +
+          x1271 - x144 * x1774 + x1774 * x386 + x1790 - x212 * x463 +
+          x212 * x472 + x212 * x492 +
+          (40000000.0 * sc[3] * x66 + x122 * x463 - x122 * x472 - x122 * x492) *
+            (x144 - x386) +
+          (x106 * x43) * (-x204 + x399 + (-x66) * (x144 - x386));
+  J[31] = sc[10] * x1217 + 240000.0 * sc[2] * x1696 * x863 -
+          40000000.0 * sc[3] * x216 + 40000000.0 * sc[3] * x278 +
+          sc[4] * x1336 + 20000000.0 * sc[6] - x106 * x378 + x1081 +
+          x1774 * x406 - x1774 * x414 + x1790 - x272 * x463 + x272 * x472 +
+          x272 * x492 +
+          (40000000.0 * sc[3] * x66 + x122 * x463 - x122 * x472 - x122 * x492) *
+            (-x406 + x414) +
+          (x106 * x43) * (x216 - x278 + (-x66) * (-x406 + x414));
+  J[45] = -sc[0] * x158 - sc[11] * x1825 - 40000000.0 * sc[3] * x287 +
+          40000000.0 * sc[3] * x319 - sc[5] * x1804 - sc[7] * x1818 -
+          sc[8] * x1800 - x106 * x384 -
+          18000000.0 * x1142 * exp(-452.89758014888923 * invT) -
+          120000.0 * x1146 * x1696 + x1378 -
+          13200000.0 * x164 * exp(-754.82930024814868 * invT) - x1708 - x1711 +
+          x1774 * x420 - x1774 * x425 + x1790 - x358 * x463 + x358 * x472 +
+          x358 * x492 - 40000000.0 * x52 -
+          7600000.0 * x64 * exp(-201.28781339950632 * invT) +
+          (40000000.0 * sc[3] * x66 + x122 * x463 - x122 * x472 - x122 * x492) *
+            (-x420 + x425) +
+          (x106 * x43) * (x287 - x319 + (-x66) * (-x420 + x425));
+  J[59] = sc[11] * x1835 + sc[2] * x1336 - 40000000.0 * sc[3] * x336 +
+          40000000.0 * sc[3] * x338 - x106 * x385 + x1081 - x1718 +
+          x1774 * x431 - x1774 * x78 + x1790 + x1829 +
+          28000000.0 * x260 * x261 - x367 * x463 + x367 * x472 + x367 * x492 +
+          x486 * x64 +
+          (40000000.0 * sc[3] * x66 + x122 * x463 - x122 * x472 - x122 * x492) *
+            (-x431 + x78) +
+          (x106 * x43) * (x336 - x338 + (-x66) * (-x431 + x78));
+  J[73] = refC * sc[6] * x1443 - sc[1] * sc[3] * x1268 -
+          40000000.0 * sc[3] * x102 - sc[3] * x1804 +
+          40000000.0 * sc[3] * x340 + 12000000.0 * sc[9] * x244 - x106 * x387 -
+          1848000.0 * x1147 - x1774 * x181 + x1774 * x453 + 1848000.0 * x23 -
+          x368 * x463 + x368 * x472 + x368 * x492 +
+          (40000000.0 * sc[3] * x66 + x122 * x463 - x122 * x472 - x122 * x492) *
+            (x181 - x453) +
+          (x106 * x43) * (x102 - x340 + (-x66) * (x181 - x453));
+  J[87] = sc[11] * x87 + sc[1] * x846 + 20000000.0 * sc[2] +
+          40000000.0 * sc[3] * x166 - 40000000.0 * sc[3] * x473 +
+          1000000.0 * sc[7] + sc[9] * x280 - x106 * x226 + x1081 + x1484 +
+          x1774 * x465 - x1774 * x474 + x1790 + x1855 - x282 * x463 +
+          x282 * x472 + x282 * x492 + x464 * x64 +
+          (40000000.0 * sc[3] * x66 + x122 * x463 - x122 * x472 - x122 * x492) *
+            (-x465 + x474) +
+          (x106 * x43) * (-x166 + x473 + (-x66) * (-x465 + x474));
   J[101] =
-    -sc[3] * x1838 - 40000000.0 * sc[3] * x495 + 40000000.0 * sc[3] * x84 +
-    1000000.0 * sc[6] + x1084 - x150 * x377 - x1794 * x316 + x1794 * x490 +
-    x1810 + x377 * x485 + x377 * x505 - x390 * x87 +
-    (40000000.0 * sc[3] * x65 + x120 * x150 - x120 * x485 - x120 * x505) *
-      (x316 - x490) +
-    (x42 * x87) * (x495 - x84 + (-x65) * (x316 - x490));
+    40000000.0 * sc[3] * x166 - sc[3] * x1818 - 40000000.0 * sc[3] * x482 +
+    1000000.0 * sc[6] - x106 * x392 + x1081 - x1774 * x330 + x1774 * x477 +
+    x1790 - x369 * x463 + x369 * x472 + x369 * x492 +
+    (40000000.0 * sc[3] * x66 + x122 * x463 - x122 * x472 - x122 * x492) *
+      (x330 - x477) +
+    (x106 * x43) * (-x166 + x482 + (-x66) * (x330 - x477));
   J[115] =
-    -40000000.0 * sc[3] * x346 + 40000000.0 * sc[3] * x349 - sc[3] * x66 +
-    x1084 - 240000.0 * x1100 + 240000.0 * x1102 - x150 * x380 + x1794 * x501 -
-    x1794 * x507 - x203 * x87 + x380 * x485 + x380 * x505 +
-    (40000000.0 * sc[3] * x65 + x120 * x150 - x120 * x485 - x120 * x505) *
-      (-x501 + x507) +
-    (x42 * x87) * (x346 - x349 + (-x65) * (-x501 + x507));
+    40000000.0 * sc[3] * x155 - sc[3] * x1800 - 40000000.0 * sc[3] * x348 -
+    x106 * x206 + x1081 - 240000.0 * x1147 + x1774 * x488 - x1774 * x494 +
+    240000.0 * x23 - x374 * x463 + x374 * x472 + x374 * x492 +
+    (40000000.0 * sc[3] * x66 + x122 * x463 - x122 * x472 - x122 * x492) *
+      (-x488 + x494) +
+    (x106 * x43) * (-x155 + x348 + (-x66) * (-x488 + x494));
   J[129] =
-    -40000000.0 * sc[3] * x353 + 40000000.0 * sc[3] * x354 +
-    28000000.0 * sc[4] * x255 * x257 + 12000000.0 * sc[5] * x252 +
-    sc[6] * x277 - 2100000.0 * x1074 * x1076 + 2100000.0 * x1082 -
-    210000.0 * x1100 + 210000.0 * x1102 - x122 * x1794 - x150 * x73 +
-    x157 * x1794 - x1770 - x205 * x87 + x485 * x73 + x505 * x73 +
-    (40000000.0 * sc[3] * x65 + x120 * x150 - x120 * x485 - x120 * x505) *
-      (x122 - x157) +
-    (x42 * x87) * (x353 - x354 + (-x65) * (x122 - x157));
+    refCinv * sc[1] * x1228 - 40000000.0 * sc[3] * x350 +
+    40000000.0 * sc[3] * x353 + 12000000.0 * sc[5] * x244 + sc[6] * x280 -
+    x106 * x208 + 2100000.0 * x1075 - 2100000.0 * x1079 - 210000.0 * x1147 -
+    x133 * x1774 + x136 * x1774 - x1750 + 210000.0 * x23 - x463 * x92 +
+    x472 * x92 + x492 * x92 +
+    (40000000.0 * sc[3] * x66 + x122 * x463 - x122 * x472 - x122 * x492) *
+      (x133 - x136) +
+    (x106 * x43) * (x350 - x353 + (-x66) * (x133 - x136));
   J[143] =
-    sc[2] * x1161 - 40000000.0 * sc[3] * x33 + 40000000.0 * sc[3] * x359 -
-    4200000.0 * x1074 * x1076 + 4200000.0 * x1082 - 432000.0 * x1100 +
-    432000.0 * x1102 + x145 * x1794 - x150 * x180 - x153 * x1794 + x180 * x485 +
-    x180 * x505 - x203 * x87 +
-    (40000000.0 * sc[3] * x65 + x120 * x150 - x120 * x485 - x120 * x505) *
-      (-x145 + x153) +
-    (x42 * x87) * (x33 - x359 + (-x65) * (-x145 + x153));
+    sc[2] * x1217 - 40000000.0 * sc[3] * x32 + 40000000.0 * sc[3] * x54 -
+    x106 * x206 + 4200000.0 * x1075 - 4200000.0 * x1079 - 432000.0 * x1147 -
+    x137 * x463 + x137 * x472 + x137 * x492 - x150 * x1774 + x170 * x1774 +
+    432000.0 * x23 +
+    (40000000.0 * sc[3] * x66 + x122 * x463 - x122 * x472 - x122 * x492) *
+      (x150 - x170) +
+    (x106 * x43) * (x32 - x54 + (-x66) * (x150 - x170));
   J[157] =
-    -sc[3] * x1844 - 40000000.0 * sc[3] * x191 + 40000000.0 * sc[3] * x84 +
-    sc[4] * x1855 + sc[6] * x1882 + x1084 - x150 * x347 + x158 * x1794 -
-    x1794 * x187 + x1810 + x347 * x485 + x347 * x505 - x362 * x87 +
-    (40000000.0 * sc[3] * x65 + x120 * x150 - x120 * x485 - x120 * x505) *
-      (-x158 + x187) +
-    (x42 * x87) * (x191 - x84 + (-x65) * (-x158 + x187));
+    40000000.0 * sc[3] * x166 - sc[3] * x1825 - 40000000.0 * sc[3] * x196 +
+    sc[4] * x1835 + sc[6] * x87 - x106 * x362 + x1081 + x174 * x1774 -
+    x1774 * x187 + x1790 - x342 * x463 + x342 * x472 + x342 * x492 +
+    (40000000.0 * sc[3] * x66 + x122 * x463 - x122 * x472 - x122 * x492) *
+      (-x174 + x187) +
+    (x106 * x43) * (-x166 + x196 + (-x66) * (-x174 + x187));
   J[171] =
-    375000000.0 * refC * sc[6] * x1392 - 40000000.0 * sc[3] * x54 +
-    40000000.0 * sc[3] * x58 - 375000000.0 * x1074 * x1281 - x115 * x150 +
-    x115 * x485 + x115 * x505 + x166 * x1794 - x1794 * x186 + x1810 -
-    x40 * x87 +
-    (40000000.0 * sc[3] * x65 + x120 * x150 - x120 * x485 - x120 * x505) *
-      (-x166 + x186) +
-    (x42 * x87) * (x54 - x58 + (-x65) * (-x166 + x186));
-  J[4] = 30000000.0 * sc[2] * x181 + 10000000.0 * sc[2] * x311 -
-         50000000.0 * sc[4] * x181 - 30000000.0 * sc[4] * x197 +
-         30000000.0 * sc[4] * x201 - 5000000.0 * sc[4] * x311 +
-         20000000.0 * sc[4] * x336 - 20000000.0 * sc[4] * x371 -
-         20000000.0 * sc[6] * x336 + 20000000.0 * sc[6] * x371 + x1093 -
-         1000000.0 * x1230 + 1000000.0 * x1233 - x1794 * x336 + x1794 * x371 -
-         x181 * x476 - x181 * x505 + x181 * x79 + x1963 - x28 +
-         (-30000000.0 * sc[2] * x120 - 28000000.0 * sc[3] * x65 +
-          50000000.0 * sc[4] * x120 + 30000000.0 * sc[4] * x65 + x120 * x476 +
-          x120 * x505 - x120 * x79 - x38 * x65) *
-           (-x336 + x371) +
-         (-12000000.0 * sc[1] * x42 - 10000000.0 * sc[2] * x42 +
-          5000000.0 * sc[4] * x42) *
-           (x197 - x201 + (-x65) * (-x336 + x371));
-  J[18] = sc[10] * x1263 + 30000000.0 * sc[11] * x265 +
-          20000000.0 * sc[11] * x323 + 500000.0 * sc[2] * x15 * x862 +
-          30000000.0 * sc[2] * x210 + 10000000.0 * sc[2] * x23 + sc[3] * x1275 -
-          20000000.0 * sc[4] * x124 - 50000000.0 * sc[4] * x210 +
-          30000000.0 * sc[4] * x215 - 5000000.0 * sc[4] * x23 +
-          20000000.0 * sc[4] * x389 - 30000000.0 * sc[4] * x404 + sc[5] * x857 +
-          20000000.0 * sc[6] * x124 - 20000000.0 * sc[6] * x389 +
-          268000000.0 * sc[6] * exp(-319.5444037717163 * invT) + x124 * x1794 -
-          x1246 + x1299 - x1794 * x389 + x1967 + x1973 - x210 * x476 -
-          x210 * x505 + x210 * x79 +
-          (-30000000.0 * sc[2] * x120 - 28000000.0 * sc[3] * x65 +
-           50000000.0 * sc[4] * x120 + 30000000.0 * sc[4] * x65 + x120 * x476 +
-           x120 * x505 - x120 * x79 - x38 * x65) *
-            (x124 - x389) +
-          (-12000000.0 * sc[1] * x42 - 10000000.0 * sc[2] * x42 +
-           5000000.0 * sc[4] * x42) *
-            (-x215 + x404 + (-x65) * (x124 - x389));
-  J[32] = sc[0] * x176 + sc[11] * x1236 + 500000.0 * sc[1] * x15 * x862 +
-          28000000.0 * sc[3] * x219 - 28000000.0 * sc[3] * x283 -
-          sc[4] * x1353 - 30000000.0 * sc[4] * x219 +
-          30000000.0 * sc[4] * x283 - 5000000.0 * sc[4] * x36 -
-          50000000.0 * sc[4] * x361 + 20000000.0 * sc[4] * x413 -
-          20000000.0 * sc[4] * x421 + 0.0714 * sc[5] * x1171 +
-          20000000.0 * sc[6] + x1366 - x1794 * x413 + x1794 * x421 + x1967 +
-          x1985 + x1989 - x361 * x476 - x361 * x505 +
-          (-30000000.0 * sc[2] * x120 - 28000000.0 * sc[3] * x65 +
-           50000000.0 * sc[4] * x120 + 30000000.0 * sc[4] * x65 + x120 * x476 +
-           x120 * x505 - x120 * x79 - x38 * x65) *
-            (-x413 + x421) +
-          (-12000000.0 * sc[1] * x42 - 10000000.0 * sc[2] * x42 +
-           5000000.0 * sc[4] * x42) *
-            (x219 - x283 + (-x65) * (-x413 + x421));
-  J[46] = sc[1] * x1275 + 30000000.0 * sc[2] * x275 +
-          28000000.0 * sc[3] * x288 - 28000000.0 * sc[3] * x335 -
-          50000000.0 * sc[4] * x275 - 30000000.0 * sc[4] * x288 +
-          30000000.0 * sc[4] * x335 - 5000000.0 * sc[4] * x381 +
-          20000000.0 * sc[4] * x427 - 20000000.0 * sc[4] * x432 +
-          sc[5] * x1824 - x1732 - x1794 * x427 + x1794 * x432 + x1967 + x1996 +
-          x2000 - x275 * x476 - x275 * x505 + 28000000.0 * x51 +
-          13200000.0 * x55 * exp(-754.82930024814868 * invT) +
-          (-30000000.0 * sc[2] * x120 - 28000000.0 * sc[3] * x65 +
-           50000000.0 * sc[4] * x120 + 30000000.0 * sc[4] * x65 + x120 * x476 +
-           x120 * x505 - x120 * x79 - x38 * x65) *
-            (-x427 + x432) +
-          (-12000000.0 * sc[1] * x42 - 10000000.0 * sc[2] * x42 +
-           5000000.0 * sc[4] * x42) *
-            (x288 - x335 + (-x65) * (-x427 + x432));
-  J[60] = -sc[10] * x2014 - sc[2] * x1353 + 30000000.0 * sc[2] * x368 -
-          20000000.0 * sc[4] * x113 + 30000000.0 * sc[4] * x130 -
-          30000000.0 * sc[4] * x337 - 50000000.0 * sc[4] * x368 -
-          5000000.0 * sc[4] * x387 + 20000000.0 * sc[4] * x437 -
-          28000000.0 * sc[9] * x255 * x257 - 30000000.0 * sc[9] * x290 -
-          500000.0 * x1068 * x15 + x113 * x1794 - x1404 - 536000000.0 * x1406 +
-          x1434 - x1739 - 0.1428 * x1748 - x1794 * x437 - x1853 + x1967 -
-          x2004 + x2025 + x2032 + 5000000.0 * x244 + 50000000.0 * x312 -
-          x329 * x777 - x368 * x476 - x368 * x505 - x473 * x777 -
-          30000000.0 * x51 - 20000000.0 * x55 + 50000000.0 * x776 +
-          5000000.0 * x900 - x931 +
-          (-30000000.0 * sc[2] * x120 - 28000000.0 * sc[3] * x65 +
-           50000000.0 * sc[4] * x120 + 30000000.0 * sc[4] * x65 + x120 * x476 +
-           x120 * x505 - x120 * x79 - x38 * x65) *
-            (x113 - x437) +
-          (-12000000.0 * sc[1] * x42 - 10000000.0 * sc[2] * x42 +
-           5000000.0 * sc[4] * x42) *
-            (-x130 + x337 + (-x65) * (x113 - x437));
-  J[74] = 5000000.0 * sc[11] * x225 + sc[1] * x857 + 0.0714 * sc[2] * x1171 +
-          30000000.0 * sc[2] * x369 + sc[3] * x1824 -
-          30000000.0 * sc[4] * x341 + 30000000.0 * sc[4] * x343 -
-          50000000.0 * sc[4] * x369 - 5000000.0 * sc[4] * x388 -
-          20000000.0 * sc[4] * x456 + 20000000.0 * sc[4] * x464 + sc[7] * x45 +
-          50000000.0 * sc[9] * x298 - 3000000.0 * x1230 + 3000000.0 * x1233 +
-          x1485 + x1794 * x456 - x1794 * x464 + x2046 + x2051 - x369 * x476 -
-          x369 * x505 +
-          (-30000000.0 * sc[2] * x120 - 28000000.0 * sc[3] * x65 +
-           50000000.0 * sc[4] * x120 + 30000000.0 * sc[4] * x65 + x120 * x476 +
-           x120 * x505 - x120 * x79 - x38 * x65) *
-            (x456 - x464) +
-          (-12000000.0 * sc[1] * x42 - 10000000.0 * sc[2] * x42 +
-           5000000.0 * sc[4] * x42) *
-            (x341 - x343 + (-x65) * (x456 - x464));
+    375000000.0 * refC * sc[6] * x1369 - 375000000.0 * sc[1] * sc[3] * x1264 -
+    40000000.0 * sc[3] * x55 + 40000000.0 * sc[3] * x59 - x106 * x41 -
+    x117 * x463 + x117 * x472 + x117 * x492 + x168 * x1774 - x1774 * x186 +
+    x1790 +
+    (40000000.0 * sc[3] * x66 + x122 * x463 - x122 * x472 - x122 * x492) *
+      (-x168 + x186) +
+    (x106 * x43) * (x55 - x59 + (-x66) * (-x168 + x186));
+  J[4] = 30000000.0 * sc[2] * x138 + 10000000.0 * sc[2] * x310 -
+         50000000.0 * sc[4] * x138 - 30000000.0 * sc[4] * x194 +
+         30000000.0 * sc[4] * x201 - 5000000.0 * sc[4] * x310 +
+         20000000.0 * sc[4] * x337 - 20000000.0 * sc[4] * x371 -
+         20000000.0 * sc[6] * x337 + 20000000.0 * sc[6] * x371 + x1089 -
+         1000000.0 * x1211 + 1000000.0 * x1214 + x126 * x138 - x138 * x460 -
+         x138 * x492 - x1774 * x337 + x1774 * x371 - x182 + x1944 +
+         (-30000000.0 * sc[2] * x122 - 28000000.0 * sc[3] * x66 +
+          50000000.0 * sc[4] * x122 + 30000000.0 * sc[4] * x66 - x122 * x126 +
+          x122 * x460 + x122 * x492 - x38 * x66) *
+           (-x337 + x371) +
+         (-12000000.0 * sc[1] * x43 - 10000000.0 * sc[2] * x43 +
+          5000000.0 * sc[4] * x43) *
+           (x194 - x201 + (-x66) * (-x337 + x371));
+  J[18] =
+    -refCinv * sc[9] * x1228 + sc[10] * x1246 + 30000000.0 * sc[11] * x255 +
+    20000000.0 * sc[11] * x313 + 500000.0 * sc[2] * x13 * x863 +
+    30000000.0 * sc[2] * x212 + 10000000.0 * sc[2] * x233 + sc[3] * x1260 -
+    20000000.0 * sc[4] * x144 + 30000000.0 * sc[4] * x204 -
+    50000000.0 * sc[4] * x212 - 5000000.0 * sc[4] * x233 +
+    20000000.0 * sc[4] * x386 - 30000000.0 * sc[4] * x399 + sc[5] * x870 +
+    20000000.0 * sc[6] * x144 - 20000000.0 * sc[6] * x386 +
+    268000000.0 * sc[6] * exp(-319.5444037717163 * invT) + x126 * x212 + x1280 +
+    x144 * x1774 - x1774 * x386 + x1948 + x1954 - x212 * x460 - x212 * x492 +
+    (-30000000.0 * sc[2] * x122 - 28000000.0 * sc[3] * x66 +
+     50000000.0 * sc[4] * x122 + 30000000.0 * sc[4] * x66 - x122 * x126 +
+     x122 * x460 + x122 * x492 - x38 * x66) *
+      (x144 - x386) +
+    (-12000000.0 * sc[1] * x43 - 10000000.0 * sc[2] * x43 +
+     5000000.0 * sc[4] * x43) *
+      (-x204 + x399 + (-x66) * (x144 - x386));
+  J[32] = sc[0] * x177 + sc[11] * x1704 + 500000.0 * sc[1] * x13 * x863 +
+          28000000.0 * sc[3] * x216 - 28000000.0 * sc[3] * x278 -
+          sc[4] * x1336 - 30000000.0 * sc[4] * x216 -
+          50000000.0 * sc[4] * x272 + 30000000.0 * sc[4] * x278 -
+          5000000.0 * sc[4] * x378 + 20000000.0 * sc[4] * x406 -
+          20000000.0 * sc[4] * x414 + 0.0714 * sc[5] * x1700 +
+          20000000.0 * sc[6] + x1349 - x1774 * x406 + x1774 * x414 + x1948 +
+          x1966 + x1970 - x272 * x460 - x272 * x492 +
+          (-30000000.0 * sc[2] * x122 - 28000000.0 * sc[3] * x66 +
+           50000000.0 * sc[4] * x122 + 30000000.0 * sc[4] * x66 - x122 * x126 +
+           x122 * x460 + x122 * x492 - x38 * x66) *
+            (-x406 + x414) +
+          (-12000000.0 * sc[1] * x43 - 10000000.0 * sc[2] * x43 +
+           5000000.0 * sc[4] * x43) *
+            (x216 - x278 + (-x66) * (-x406 + x414));
+  J[46] = sc[1] * x1260 + 30000000.0 * sc[2] * x358 +
+          28000000.0 * sc[3] * x287 - 28000000.0 * sc[3] * x319 -
+          30000000.0 * sc[4] * x287 + 30000000.0 * sc[4] * x319 -
+          50000000.0 * sc[4] * x358 - 5000000.0 * sc[4] * x384 +
+          20000000.0 * sc[4] * x420 - 20000000.0 * sc[4] * x425 +
+          sc[5] * x1804 + 13200000.0 * x164 * exp(-754.82930024814868 * invT) -
+          x1711 - x1774 * x420 + x1774 * x425 + x1948 + x1977 + x1981 -
+          x358 * x460 - x358 * x492 + 28000000.0 * x52 +
+          (-30000000.0 * sc[2] * x122 - 28000000.0 * sc[3] * x66 +
+           50000000.0 * sc[4] * x122 + 30000000.0 * sc[4] * x66 - x122 * x126 +
+           x122 * x460 + x122 * x492 - x38 * x66) *
+            (-x420 + x425) +
+          (-12000000.0 * sc[1] * x43 - 10000000.0 * sc[2] * x43 +
+           5000000.0 * sc[4] * x43) *
+            (x287 - x319 + (-x66) * (-x420 + x425));
+  J[60] = -sc[10] * x1995 - sc[2] * x1336 + 30000000.0 * sc[2] * x367 -
+          30000000.0 * sc[4] * x336 + 30000000.0 * sc[4] * x338 -
+          50000000.0 * sc[4] * x367 - 5000000.0 * sc[4] * x385 +
+          20000000.0 * sc[4] * x431 - 20000000.0 * sc[4] * x78 -
+          30000000.0 * sc[9] * x303 - 500000.0 * x1210 * x13 - x1387 -
+          536000000.0 * x1389 + x1416 - 20000000.0 * x164 - x1718 -
+          0.1428 * x1725 - x1774 * x431 + x1774 * x78 - x1829 + x1948 - x1985 +
+          x2006 + x2013 + 5000000.0 * x241 - 28000000.0 * x260 * x261 +
+          50000000.0 * x311 - x367 * x460 - x367 * x492 - x458 * x64 -
+          x486 * x64 - 30000000.0 * x52 + 50000000.0 * x56 + 5000000.0 * x890 -
+          x919 +
+          (-30000000.0 * sc[2] * x122 - 28000000.0 * sc[3] * x66 +
+           50000000.0 * sc[4] * x122 + 30000000.0 * sc[4] * x66 - x122 * x126 +
+           x122 * x460 + x122 * x492 - x38 * x66) *
+            (-x431 + x78) +
+          (-12000000.0 * sc[1] * x43 - 10000000.0 * sc[2] * x43 +
+           5000000.0 * sc[4] * x43) *
+            (x336 - x338 + (-x66) * (-x431 + x78));
+  J[74] = 5000000.0 * sc[11] * x222 + sc[1] * x870 + 0.0714 * sc[2] * x1700 +
+          30000000.0 * sc[2] * x368 + sc[3] * x1804 -
+          30000000.0 * sc[4] * x102 - 20000000.0 * sc[4] * x181 +
+          30000000.0 * sc[4] * x340 - 50000000.0 * sc[4] * x368 -
+          5000000.0 * sc[4] * x387 + 20000000.0 * sc[4] * x453 + sc[7] * x45 +
+          50000000.0 * sc[9] * x300 - 3000000.0 * x1211 + 3000000.0 * x1214 +
+          x1463 + x1774 * x181 - x1774 * x453 + x2027 + x2032 - x368 * x460 -
+          x368 * x492 +
+          (-30000000.0 * sc[2] * x122 - 28000000.0 * sc[3] * x66 +
+           50000000.0 * sc[4] * x122 + 30000000.0 * sc[4] * x66 - x122 * x126 +
+           x122 * x460 + x122 * x492 - x38 * x66) *
+            (x181 - x453) +
+          (-12000000.0 * sc[1] * x43 - 10000000.0 * sc[2] * x43 +
+           5000000.0 * sc[4] * x43) *
+            (x102 - x340 + (-x66) * (x181 - x453));
   J[88] = 268000000.0 * sc[1] * exp(-319.5444037717163 * invT) +
-          30000000.0 * sc[2] * x279 + 20000000.0 * sc[2] +
-          28000000.0 * sc[3] * x486 - 5000000.0 * sc[4] * x223 -
-          50000000.0 * sc[4] * x279 + 20000000.0 * sc[4] * x478 -
-          30000000.0 * sc[4] * x486 - 20000000.0 * sc[4] * x487 +
-          30000000.0 * sc[4] * x84 + sc[9] * x2055 + x1511 - x1794 * x478 +
-          x1794 * x487 - x1874 + x1967 + x2063 + x2068 - x279 * x476 -
-          x279 * x505 +
-          (-30000000.0 * sc[2] * x120 - 28000000.0 * sc[3] * x65 +
-           50000000.0 * sc[4] * x120 + 30000000.0 * sc[4] * x65 + x120 * x476 +
-           x120 * x505 - x120 * x79 - x38 * x65) *
-            (-x478 + x487) +
-          (-12000000.0 * sc[1] * x42 - 10000000.0 * sc[2] * x42 +
-           5000000.0 * sc[4] * x42) *
-            (x486 - x84 + (-x65) * (-x478 + x487));
-  J[102] = 30000000.0 * sc[2] * x377 + 28000000.0 * sc[3] * x495 -
-           20000000.0 * sc[4] * x316 - 50000000.0 * sc[4] * x377 -
-           5000000.0 * sc[4] * x390 + 20000000.0 * sc[4] * x490 -
-           30000000.0 * sc[4] * x495 + 30000000.0 * sc[4] * x84 + sc[5] * x45 +
-           x1511 + x1794 * x316 - x1794 * x490 + x1967 + x2076 + x2082 -
-           x377 * x476 - x377 * x505 - x38 * x84 +
-           (-30000000.0 * sc[2] * x120 - 28000000.0 * sc[3] * x65 +
-            50000000.0 * sc[4] * x120 + 30000000.0 * sc[4] * x65 + x120 * x476 +
-            x120 * x505 - x120 * x79 - x38 * x65) *
-             (x316 - x490) +
-           (-12000000.0 * sc[1] * x42 - 10000000.0 * sc[2] * x42 +
-            5000000.0 * sc[4] * x42) *
-             (x495 - x84 + (-x65) * (x316 - x490));
-  J[116] = 12000000.0 * sc[1] * x203 + 10000000.0 * sc[2] * x203 +
-           30000000.0 * sc[2] * x380 + 28000000.0 * sc[3] * x346 -
-           28000000.0 * sc[3] * x349 - 5000000.0 * sc[4] * x203 -
-           30000000.0 * sc[4] * x346 + 30000000.0 * sc[4] * x349 -
-           50000000.0 * sc[4] * x380 + 20000000.0 * sc[4] * x501 -
-           20000000.0 * sc[4] * x507 - 20000000.0 * sc[6] * x501 +
-           20000000.0 * sc[6] * x507 - 44000000000.0 * x1088 +
-           44000000000.0 * x1091 - 1000000.0 * x1230 + 1000000.0 * x1233 -
-           x1794 * x501 + x1794 * x507 - x2083 + x2097 - x380 * x476 -
-           x380 * x505 + x380 * x79 +
-           (-30000000.0 * sc[2] * x120 - 28000000.0 * sc[3] * x65 +
-            50000000.0 * sc[4] * x120 + 30000000.0 * sc[4] * x65 + x120 * x476 +
-            x120 * x505 - x120 * x79 - x38 * x65) *
-             (-x501 + x507) +
-           (-12000000.0 * sc[1] * x42 - 10000000.0 * sc[2] * x42 +
-            5000000.0 * sc[4] * x42) *
-             (x346 - x349 + (-x65) * (-x501 + x507));
-  J[130] = 10000000.0 * sc[2] * x205 + 30000000.0 * sc[2] * x73 +
-           28000000.0 * sc[3] * x353 - 28000000.0 * sc[3] * x354 -
-           20000000.0 * sc[4] * x122 + 20000000.0 * sc[4] * x157 -
-           5000000.0 * sc[4] * x205 - 28000000.0 * sc[4] * x255 * x257 -
-           30000000.0 * sc[4] * x290 - 30000000.0 * sc[4] * x353 +
-           30000000.0 * sc[4] * x354 - 50000000.0 * sc[4] * x73 +
-           50000000.0 * sc[5] * x298 + 20000000.0 * sc[6] * x122 -
-           20000000.0 * sc[6] * x157 + sc[6] * x2055 + x122 * x1794 -
-           750000.0 * x1230 + 750000.0 * x1233 + x1343 - x1562 - x157 * x1794 +
-           x2107 - x476 * x73 - x505 * x73 + x73 * x79 +
-           (-30000000.0 * sc[2] * x120 - 28000000.0 * sc[3] * x65 +
-            50000000.0 * sc[4] * x120 + 30000000.0 * sc[4] * x65 + x120 * x476 +
-            x120 * x505 - x120 * x79 - x38 * x65) *
-             (x122 - x157) +
-           (-12000000.0 * sc[1] * x42 - 10000000.0 * sc[2] * x42 +
-            5000000.0 * sc[4] * x42) *
-             (x353 - x354 + (-x65) * (x122 - x157));
-  J[144] = sc[1] * x1263 + 12000000.0 * sc[1] * x203 +
-           30000000.0 * sc[2] * x180 + 10000000.0 * sc[2] * x203 +
-           28000000.0 * sc[3] * x33 - 28000000.0 * sc[3] * x359 +
-           20000000.0 * sc[4] * x145 - 20000000.0 * sc[4] * x153 -
-           50000000.0 * sc[4] * x180 - sc[4] * x2014 -
-           5000000.0 * sc[4] * x203 - 30000000.0 * sc[4] * x33 +
-           30000000.0 * sc[4] * x359 - 20000000.0 * sc[6] * x145 +
-           20000000.0 * sc[6] * x153 - 1000000.0 * x1230 + 1000000.0 * x1233 +
-           x1343 - x145 * x1794 - x145 * x1958 + x153 * x1794 + x153 * x1958 -
-           x180 * x476 - x180 * x505 + x180 * x79 + x33 * x38 - x359 * x38 +
-           (-30000000.0 * sc[2] * x120 - 28000000.0 * sc[3] * x65 +
-            50000000.0 * sc[4] * x120 + 30000000.0 * sc[4] * x65 + x120 * x476 +
-            x120 * x505 - x120 * x79 - x38 * x65) *
-             (-x145 + x153) +
-           (-12000000.0 * sc[1] * x42 - 10000000.0 * sc[2] * x42 +
-            5000000.0 * sc[4] * x42) *
-             (x33 - x359 + (-x65) * (-x145 + x153));
-  J[158] = 30000000.0 * sc[1] * x265 + 20000000.0 * sc[1] * x323 +
-           12000000.0 * sc[1] * x362 + sc[2] * x1236 +
-           30000000.0 * sc[2] * x347 + 28000000.0 * sc[3] * x191 +
-           20000000.0 * sc[4] * x158 - 20000000.0 * sc[4] * x187 -
-           30000000.0 * sc[4] * x191 - 50000000.0 * sc[4] * x347 -
-           5000000.0 * sc[4] * x362 + 30000000.0 * sc[4] * x84 +
-           5000000.0 * sc[5] * x225 + x1511 - x158 * x1794 - x158 * x1958 +
-           x1794 * x187 + x187 * x1958 + x191 * x38 + x1967 + x2137 -
-           x347 * x476 - x347 * x505 - x38 * x84 +
-           (-30000000.0 * sc[2] * x120 - 28000000.0 * sc[3] * x65 +
-            50000000.0 * sc[4] * x120 + 30000000.0 * sc[4] * x65 + x120 * x476 +
-            x120 * x505 - x120 * x79 - x38 * x65) *
-             (-x158 + x187) +
-           (-12000000.0 * sc[1] * x42 - 10000000.0 * sc[2] * x42 +
-            5000000.0 * sc[4] * x42) *
-             (x191 - x84 + (-x65) * (-x158 + x187));
-  J[172] = 30000000.0 * sc[2] * x115 + 10000000.0 * sc[2] * x40 +
-           28000000.0 * sc[3] * x54 - 28000000.0 * sc[3] * x58 -
-           50000000.0 * sc[4] * x115 + 20000000.0 * sc[4] * x166 -
-           20000000.0 * sc[4] * x186 - 5000000.0 * sc[4] * x40 -
-           30000000.0 * sc[4] * x54 + 30000000.0 * sc[4] * x58 -
-           20000000.0 * sc[6] * x166 + 20000000.0 * sc[6] * x186 - x115 * x476 -
-           x115 * x505 + x115 * x79 - x166 * x1794 + x1794 * x186 + x1967 +
-           x2148 +
-           (-30000000.0 * sc[2] * x120 - 28000000.0 * sc[3] * x65 +
-            50000000.0 * sc[4] * x120 + 30000000.0 * sc[4] * x65 + x120 * x476 +
-            x120 * x505 - x120 * x79 - x38 * x65) *
-             (-x166 + x186) +
-           (-12000000.0 * sc[1] * x42 - 10000000.0 * sc[2] * x42 +
-            5000000.0 * sc[4] * x42) *
-             (x54 - x58 + (-x65) * (-x166 + x186));
-  J[5] = 6000000.0 * sc[1] * x311 + 12000000.0 * sc[3] * x197 -
-         12000000.0 * sc[3] * x201 + 50000000.0 * sc[4] * x181 +
-         5000000.0 * sc[4] * x311 + 16060000000.0 * x1088 -
-         16060000000.0 * x1091 - x181 * x79 + x1958 * x336 - x1958 * x371 -
-         x197 * x38 - x197 * x426 + x201 * x38 + x201 * x426 + x28 +
-         (-12000000.0 * sc[3] * x65 - 50000000.0 * sc[4] * x120 + x120 * x79 +
-          x38 * x65 + x426 * x65) *
-           (-x336 + x371) +
-         (-6000000.0 * sc[1] * x42 - 5000000.0 * sc[4] * x42) *
-           (x197 - x201 + (-x65) * (-x336 + x371));
-  J[19] = 6000000.0 * sc[1] * x23 - 12000000.0 * sc[3] * x215 +
-          12000000.0 * sc[3] * x404 + sc[4] * x1297 * x878 +
-          50000000.0 * sc[4] * x210 + 5000000.0 * sc[4] * x23 - sc[5] * x857 +
-          sc[6] * x1271 - x124 * x1958 + x1958 * x389 - x210 * x79 + x2149 +
-          x215 * x38 + x215 * x426 - 6000000.0 * x244 - x38 * x404 -
-          x404 * x426 - 6000000.0 * x900 +
-          (-12000000.0 * sc[3] * x65 - 50000000.0 * sc[4] * x120 + x120 * x79 +
-           x38 * x65 + x426 * x65) *
-            (x124 - x389) +
-          (-6000000.0 * sc[1] * x42 - 5000000.0 * sc[4] * x42) *
-            (-x215 + x404 + (-x65) * (x124 - x389));
-  J[33] = 6000000.0 * sc[1] * x36 + 12000000.0 * sc[3] * x219 -
-          12000000.0 * sc[3] * x283 + 5000000.0 * sc[4] * x36 +
-          50000000.0 * sc[4] * x361 - 0.0357 * sc[5] * x1171 - sc[5] * x1350 +
-          x1958 * x413 - x1958 * x421 + x2149 - x219 * x38 - x219 * x426 +
-          x283 * x38 + x283 * x426 - x361 * x79 +
-          (-12000000.0 * sc[3] * x65 - 50000000.0 * sc[4] * x120 + x120 * x79 +
-           x38 * x65 + x426 * x65) *
-            (-x413 + x421) +
-          (-6000000.0 * sc[1] * x42 - 5000000.0 * sc[4] * x42) *
-            (x219 - x283 + (-x65) * (-x413 + x421));
-  J[47] = 6000000.0 * sc[1] * x381 + 12000000.0 * sc[3] * x288 -
-          12000000.0 * sc[3] * x335 + 50000000.0 * sc[4] * x275 +
-          5000000.0 * sc[4] * x381 - sc[5] * x1824 + x1958 * x427 -
-          x1958 * x432 + x2149 - x275 * x79 - x288 * x38 - x288 * x426 +
-          x335 * x38 + x335 * x426 + 12000000.0 * x51 +
-          (-12000000.0 * sc[3] * x65 - 50000000.0 * sc[4] * x120 + x120 * x79 +
-           x38 * x65 + x426 * x65) *
-            (-x427 + x432) +
-          (-6000000.0 * sc[1] * x42 - 5000000.0 * sc[4] * x42) *
-            (x288 - x335 + (-x65) * (-x427 + x432));
-  J[61] = sc[11] * x2028 + sc[1] * x1297 * x878 + 6000000.0 * sc[1] * x387 -
-          12000000.0 * sc[3] * x130 + 12000000.0 * sc[3] * x337 +
-          50000000.0 * sc[4] * x368 + 5000000.0 * sc[4] * x387 + sc[7] * x2020 +
-          25010000.0 * sc[7] - x113 * x1958 + x130 * x38 + x130 * x426 +
-          0.0714 * x1748 + x1853 + x1958 * x437 + x2004 + x2149 -
-          5000000.0 * x244 - 50000000.0 * x312 - x337 * x38 - x337 * x426 -
-          x368 * x79 - 50000000.0 * x776 - 5000000.0 * x900 + x931 +
-          (-12000000.0 * sc[3] * x65 - 50000000.0 * sc[4] * x120 + x120 * x79 +
-           x38 * x65 + x426 * x65) *
-            (x113 - x437) +
-          (-6000000.0 * sc[1] * x42 - 5000000.0 * sc[4] * x42) *
-            (-x130 + x337 + (-x65) * (x113 - x437));
-  J[75] = -refC * x1090 * x1297 - 5000000.0 * sc[11] * x225 +
-          6000000.0 * sc[1] * x388 - sc[1] * x857 - 0.0357 * sc[2] * x1171 -
-          sc[2] * x1350 - sc[3] * x1824 + 12000000.0 * sc[3] * x341 -
-          12000000.0 * sc[3] * x343 + 50000000.0 * sc[4] * x369 +
-          5000000.0 * sc[4] * x388 - sc[7] * x45 - 12000000.0 * sc[9] * x252 -
-          50000000.0 * sc[9] * x298 + 80300000000.0 * x1088 -
-          80300000000.0 * x1091 - x169 * x777 - x1957 * x55 - x1958 * x456 +
-          x1958 * x464 - 6000000.0 * x3 * x51 - x341 * x38 - x341 * x426 +
-          x343 * x38 + x343 * x426 - x369 * x79 - 25010000.0 * x47 * x51 +
-          (-12000000.0 * sc[3] * x65 - 50000000.0 * sc[4] * x120 + x120 * x79 +
-           x38 * x65 + x426 * x65) *
-            (x456 - x464) +
-          (-6000000.0 * sc[1] * x42 - 5000000.0 * sc[4] * x42) *
-            (x341 - x343 + (-x65) * (x456 - x464));
-  J[89] = sc[1] * x1271 + 6000000.0 * sc[1] * x223 + 12000000.0 * sc[3] * x486 +
-          5000000.0 * sc[4] * x223 + 50000000.0 * sc[4] * x279 + x1874 +
-          x1958 * x478 - x1958 * x487 + x2155 - x279 * x79 - x38 * x486 -
-          x426 * x486 +
-          (-12000000.0 * sc[3] * x65 - 50000000.0 * sc[4] * x120 + x120 * x79 +
-           x38 * x65 + x426 * x65) *
-            (-x478 + x487) +
-          (-6000000.0 * sc[1] * x42 - 5000000.0 * sc[4] * x42) *
-            (x486 - x84 + (-x65) * (-x478 + x487));
-  J[103] = 6000000.0 * sc[1] * x390 + 12000000.0 * sc[3] * x495 +
-           sc[4] * x2020 + 50000000.0 * sc[4] * x377 +
-           5000000.0 * sc[4] * x390 + 25010000.0 * sc[4] - sc[5] * x45 -
-           x1958 * x316 + x1958 * x490 + x2155 - x377 * x79 - x38 * x495 -
-           x426 * x495 +
-           (-12000000.0 * sc[3] * x65 - 50000000.0 * sc[4] * x120 + x120 * x79 +
-            x38 * x65 + x426 * x65) *
-             (x316 - x490) +
-           (-6000000.0 * sc[1] * x42 - 5000000.0 * sc[4] * x42) *
-             (x495 - x84 + (-x65) * (x316 - x490));
-  J[117] = 6000000.0 * sc[1] * x203 + 12000000.0 * sc[3] * x346 -
-           12000000.0 * sc[3] * x349 + 5000000.0 * sc[4] * x203 +
-           50000000.0 * sc[4] * x380 + 44000000000.0 * x1088 -
-           44000000000.0 * x1091 + x1958 * x501 - x1958 * x507 + x2083 -
-           x346 * x38 - x346 * x426 + x349 * x38 + x349 * x426 - x380 * x79 +
-           (-12000000.0 * sc[3] * x65 - 50000000.0 * sc[4] * x120 + x120 * x79 +
-            x38 * x65 + x426 * x65) *
-             (-x501 + x507) +
-           (-6000000.0 * sc[1] * x42 - 5000000.0 * sc[4] * x42) *
-             (x346 - x349 + (-x65) * (-x501 + x507));
-  J[131] = 6000000.0 * sc[1] * x205 + 12000000.0 * sc[3] * x353 -
-           12000000.0 * sc[3] * x354 + 5000000.0 * sc[4] * x205 +
-           50000000.0 * sc[4] * x73 - 12000000.0 * sc[5] * x252 -
-           50000000.0 * sc[5] * x298 - x122 * x1958 + x157 * x1958 + x2149 -
-           x353 * x38 - x353 * x426 + x354 * x38 + x354 * x426 - x73 * x79 +
-           (-12000000.0 * sc[3] * x65 - 50000000.0 * sc[4] * x120 + x120 * x79 +
-            x38 * x65 + x426 * x65) *
-             (x122 - x157) +
-           (-6000000.0 * sc[1] * x42 - 5000000.0 * sc[4] * x42) *
-             (x353 - x354 + (-x65) * (x122 - x157));
-  J[145] = 6000000.0 * sc[1] * x203 + 12000000.0 * sc[3] * x33 -
-           12000000.0 * sc[3] * x359 + 50000000.0 * sc[4] * x180 +
-           5000000.0 * sc[4] * x203 + x145 * x1958 - x153 * x1958 - x180 * x79 +
-           x2149 - x33 * x38 - x33 * x426 + x359 * x38 + x359 * x426 +
-           (-12000000.0 * sc[3] * x65 - 50000000.0 * sc[4] * x120 + x120 * x79 +
-            x38 * x65 + x426 * x65) *
-             (-x145 + x153) +
-           (-6000000.0 * sc[1] * x42 - 5000000.0 * sc[4] * x42) *
-             (x33 - x359 + (-x65) * (-x145 + x153));
-  J[159] = 6000000.0 * sc[1] * x362 + 12000000.0 * sc[3] * x191 +
-           sc[4] * x2028 + 50000000.0 * sc[4] * x347 +
-           5000000.0 * sc[4] * x362 - 5000000.0 * sc[5] * x225 + x158 * x1958 -
-           x187 * x1958 - x191 * x38 - x191 * x426 + x2155 - x347 * x79 +
-           (-12000000.0 * sc[3] * x65 - 50000000.0 * sc[4] * x120 + x120 * x79 +
-            x38 * x65 + x426 * x65) *
-             (-x158 + x187) +
-           (-6000000.0 * sc[1] * x42 - 5000000.0 * sc[4] * x42) *
-             (x191 - x84 + (-x65) * (-x158 + x187));
-  J[173] = 6000000.0 * sc[1] * x40 + 12000000.0 * sc[3] * x54 -
-           12000000.0 * sc[3] * x58 + 50000000.0 * sc[4] * x115 +
-           5000000.0 * sc[4] * x40 - x115 * x79 + x166 * x1958 - x186 * x1958 +
-           x2149 - x38 * x54 + x38 * x58 - x426 * x54 + x426 * x58 +
-           (-12000000.0 * sc[3] * x65 - 50000000.0 * sc[4] * x120 + x120 * x79 +
-            x38 * x65 + x426 * x65) *
-             (-x166 + x186) +
-           (-6000000.0 * sc[1] * x42 - 5000000.0 * sc[4] * x42) *
-             (x54 - x58 + (-x65) * (-x166 + x186));
-  J[6] = sc[3] * x165 + 20000000.0 * sc[6] * x336 - 20000000.0 * sc[6] * x371 +
-         x150 * x181 - x181 * x485 + x2160 + x311 * x87 +
-         (-x120 * x150 + x120 * x485) * (-x336 + x371) +
-         (-x42 * x87) * (x197 - x201 + (-x65) * (-x336 + x371));
-  J[20] = 375000000.0 * sc[12] * sc[3] * x1281 +
-          300000000.0 * ((sc[3]) * (sc[3])) * x1281 + sc[3] * sc[5] * x1287 +
-          2800000.0 * sc[3] * x1076 * x1277 - 20000000.0 * sc[6] * x124 +
-          20000000.0 * sc[6] * x389 + x1273 + x150 * x210 - x210 * x485 +
-          x2160 + x23 * x87 + (-x120 * x150 + x120 * x485) * (x124 - x389) +
-          (-x42 * x87) * (-x215 + x404 + (-x65) * (x124 - x389));
-  J[34] = sc[5] * x1350 + 20000000.0 * sc[6] * x413 -
-          20000000.0 * sc[6] * x421 - 20000000.0 * sc[6] + x150 * x361 + x2160 +
-          x36 * x87 - x361 * x485 +
-          (-x120 * x150 + x120 * x485) * (-x413 + x421) +
-          (-x42 * x87) * (x219 - x283 + (-x65) * (-x413 + x421));
-  J[48] = -300000000.0 * refC * sc[6] * x1392 + sc[0] * x165 + sc[11] * x1844 +
-          375000000.0 * sc[12] * sc[1] * x1281 + sc[1] * sc[5] * x1287 +
-          2800000.0 * sc[1] * x1076 * x1277 + sc[5] * x1824 +
-          20000000.0 * sc[6] * x427 - 20000000.0 * sc[6] * x432 + sc[8] * x66 +
-          600000000.0 * x1074 * x1281 +
-          18000000.0 * x1155 * exp(-452.89758014888923 * invT) + x150 * x275 +
-          x1732 - x275 * x485 + x381 * x87 +
-          7600000.0 * x777 * exp(-201.28781339950632 * invT) +
-          (-x120 * x150 + x120 * x485) * (-x427 + x432) +
-          (-x42 * x87) * (x288 - x335 + (-x65) * (-x427 + x432));
-  J[62] = sc[10] * x2014 + 20000000.0 * sc[11] * x319 -
-          20000000.0 * sc[6] * x113 + 20000000.0 * sc[6] * x437 +
-          268000000.0 * x1406 + x150 * x368 + x1739 - x1853 + x2160 -
-          x368 * x485 + x387 * x87 +
-          (-x120 * x150 + x120 * x485) * (x113 - x437) +
-          (-x42 * x87) * (-x130 + x337 + (-x65) * (x113 - x437));
-  J[76] = -refC * sc[6] * x1464 + sc[2] * x1350 + sc[3] * x1824 -
-          20000000.0 * sc[6] * x456 + 20000000.0 * sc[6] * x464 +
-          x1074 * x1287 + x150 * x369 - x369 * x485 + x388 * x87 +
-          (-x120 * x150 + x120 * x485) * (x456 - x464) +
-          (-x42 * x87) * (x341 - x343 + (-x65) * (x456 - x464));
-  J[90] = -375000000.0 * refC * sc[12] * x1392 -
-          300000000.0 * refC * sc[3] * x1392 - refC * sc[5] * x1464 -
-          2800000.0 * refC * x1277 * exp(-g_RT[1] - 0.86 * logT - x103) -
-          sc[11] * x1882 - 20000000.0 * sc[2] + 20000000.0 * sc[6] * x478 -
-          20000000.0 * sc[6] * x487 - 1000000.0 * sc[7] - sc[9] * x2055 -
-          sc[9] * x277 + x1150 + x150 * x279 - x1874 + x2160 + x223 * x87 -
-          x279 * x485 - x53 * x777 - 20000000.0 * x55 +
-          (-x120 * x150 + x120 * x485) * (-x478 + x487) +
-          (-x42 * x87) * (x486 - x84 + (-x65) * (-x478 + x487));
-  J[104] = -20000000.0 * sc[6] * x316 + 20000000.0 * sc[6] * x490 -
-           1000000.0 * sc[6] + x150 * x377 + x2160 - x377 * x485 + x390 * x87 +
-           (-x120 * x150 + x120 * x485) * (x316 - x490) +
-           (-x42 * x87) * (x495 - x84 + (-x65) * (x316 - x490));
-  J[118] = sc[3] * x66 + 20000000.0 * sc[6] * x501 - 20000000.0 * sc[6] * x507 +
-           x150 * x380 + x203 * x87 + x2160 - x380 * x485 +
-           (-x120 * x150 + x120 * x485) * (-x501 + x507) +
-           (-x42 * x87) * (x346 - x349 + (-x65) * (-x501 + x507));
-  J[132] = -20000000.0 * sc[6] * x122 + 20000000.0 * sc[6] * x157 -
-           sc[6] * x2055 - sc[6] * x277 + 2100000.0 * x1074 * x1076 -
-           2100000.0 * x1082 + x150 * x73 + x205 * x87 - x485 * x73 +
-           (-x120 * x150 + x120 * x485) * (x122 - x157) +
-           (-x42 * x87) * (x353 - x354 + (-x65) * (x122 - x157));
-  J[146] = sc[4] * x2014 + 20000000.0 * sc[6] * x145 -
-           20000000.0 * sc[6] * x153 + 4200000.0 * x1074 * x1076 -
-           4200000.0 * x1082 + x150 * x180 - x180 * x485 + x203 * x87 +
-           (-x120 * x150 + x120 * x485) * (-x145 + x153) +
-           (-x42 * x87) * (x33 - x359 + (-x65) * (-x145 + x153));
-  J[160] = sc[3] * x1844 + 20000000.0 * sc[4] * x319 +
-           20000000.0 * sc[6] * x158 - 20000000.0 * sc[6] * x187 -
-           sc[6] * x1882 + x150 * x347 + x2160 - x347 * x485 + x362 * x87 +
-           (-x120 * x150 + x120 * x485) * (-x158 + x187) +
-           (-x42 * x87) * (x191 - x84 + (-x65) * (-x158 + x187));
-  J[174] = -375000000.0 * refC * sc[6] * x1392 + 20000000.0 * sc[6] * x166 -
-           20000000.0 * sc[6] * x186 + 375000000.0 * x1074 * x1281 +
-           x115 * x150 - x115 * x485 + x40 * x87 +
-           (-x120 * x150 + x120 * x485) * (-x166 + x186) +
-           (-x42 * x87) * (x54 - x58 + (-x65) * (-x166 + x186));
-  J[7] = -26480000.0 * sc[7] * x181 - sc[7] * x781 - x1070 * x336 +
-         x1070 * x371 + x1141 + x135 * x181 + x173 * x197 - x173 * x201 +
-         x1963 - x2176 * x336 + x2176 * x371 + x2177 +
-         (-70000000.0 * sc[0] * x65 + 26480000.0 * sc[7] * x120 - x120 * x135 -
-          x173 * x65 - x38 * x65) *
-           (-x336 + x371) +
-         (-12000000.0 * sc[1] * x42) * (x197 - x201 + (-x65) * (-x336 + x371));
-  J[21] = sc[11] * x1308 - 26480000.0 * sc[7] * x210 + x1069 * x15 * x55 +
-          x1070 * x124 - x1070 * x389 + x124 * x2176 + x1296 + x1318 +
-          x135 * x210 - x173 * x215 + x173 * x404 + x1973 - x2176 * x389 +
-          x2180 + x866 +
-          (-70000000.0 * sc[0] * x65 + 26480000.0 * sc[7] * x120 - x120 * x135 -
-           x173 * x65 - x38 * x65) *
-            (x124 - x389) +
-          (-12000000.0 * sc[1] * x42) * (-x215 + x404 + (-x65) * (x124 - x389));
-  J[35] = 70000000.0 * sc[0] * x219 - 70000000.0 * sc[0] * x283 -
-          26480000.0 * sc[7] * x361 - 84300000.0 * sc[7] - x1070 * x413 +
-          x1070 * x421 + x1318 + x135 * x361 + x173 * x219 - x173 * x283 -
-          x198 * x413 + x198 * x421 + x1985 - x2176 * x413 + x2176 * x421 +
-          x2180 +
-          (-70000000.0 * sc[0] * x65 + 26480000.0 * sc[7] * x120 - x120 * x135 -
-           x173 * x65 - x38 * x65) *
-            (-x413 + x421) +
-          (-12000000.0 * sc[1] * x42) * (x219 - x283 + (-x65) * (-x413 + x421));
-  J[49] = 70000000.0 * sc[0] * x288 - 70000000.0 * sc[0] * x335 -
-          sc[7] * x1838 - 26480000.0 * sc[7] * x275 + sc[8] * x66 -
-          x1070 * x427 + x1070 * x432 + x1318 + x135 * x275 + x173 * x288 -
-          x173 * x335 - x198 * x427 + x198 * x432 + x1996 - x2176 * x427 +
-          x2176 * x432 + x2180 +
-          (-70000000.0 * sc[0] * x65 + 26480000.0 * sc[7] * x120 - x120 * x135 -
-           x173 * x65 - x38 * x65) *
-            (-x427 + x432) +
-          (-12000000.0 * sc[1] * x42) * (x288 - x335 + (-x65) * (-x427 + x432));
-  J[63] = -70000000.0 * sc[0] * x130 + 70000000.0 * sc[0] * x337 +
-          sc[11] * x1855 - 26480000.0 * sc[7] * x368 + x1070 * x113 -
-          x1070 * x437 + x113 * x198 + x113 * x2176 - x130 * x173 + x1318 +
-          x135 * x368 + x173 * x337 - x198 * x437 + x2004 + x2025 -
-          x2176 * x437 + x2180 +
-          (-70000000.0 * sc[0] * x65 + 26480000.0 * sc[7] * x120 - x120 * x135 -
-           x173 * x65 - x38 * x65) *
-            (x113 - x437) +
-          (-12000000.0 * sc[1] * x42) * (-x130 + x337 + (-x65) * (x113 - x437));
-  J[77] =
-    -26480000.0 * sc[7] * x369 - sc[7] * x45 + x1070 * x456 - x1070 * x464 -
-    2.4576e+21 * x1193 * x825 - x1203 * (12.0 * x1061 + 1.68 * x1197) +
-    1.9199999999999996e+16 * x1206 + x1224 * (12.0 * x1061 + 1.68 * x1197) +
-    x135 * x369 + x1481 + x173 * x341 - x173 * x343 + x2046 + x2176 * x456 -
-    x2176 * x464 - 1.9199999999999996e+16 * x326 + 2.4576e+21 * x71 * x825 +
-    (-70000000.0 * sc[0] * x65 + 26480000.0 * sc[7] * x120 - x120 * x135 -
-     x173 * x65 - x38 * x65) *
-      (x456 - x464) +
-    (-12000000.0 * sc[1] * x42) * (x341 - x343 + (-x65) * (x456 - x464));
-  J[91] = 70000000.0 * sc[0] * x486 - 26480000.0 * sc[7] * x279 -
-          1000000.0 * sc[7] - x1070 * x478 + x1070 * x487 + x135 * x279 +
-          x173 * x486 - x198 * x478 + x198 * x487 + x2063 - x2176 * x478 +
-          x2176 * x487 + x2192 +
-          (-70000000.0 * sc[0] * x65 + 26480000.0 * sc[7] * x120 - x120 * x135 -
-           x173 * x65 - x38 * x65) *
-            (-x478 + x487) +
-          (-12000000.0 * sc[1] * x42) * (x486 - x84 + (-x65) * (-x478 + x487));
+          30000000.0 * sc[2] * x282 + 20000000.0 * sc[2] +
+          28000000.0 * sc[3] * x473 + 30000000.0 * sc[4] * x166 -
+          5000000.0 * sc[4] * x226 - 50000000.0 * sc[4] * x282 +
+          20000000.0 * sc[4] * x465 - 30000000.0 * sc[4] * x473 -
+          20000000.0 * sc[4] * x474 + sc[9] * x2036 + x1488 - x1774 * x465 +
+          x1774 * x474 - x1855 + x1948 + x2044 + x2049 - x282 * x460 -
+          x282 * x492 +
+          (-30000000.0 * sc[2] * x122 - 28000000.0 * sc[3] * x66 +
+           50000000.0 * sc[4] * x122 + 30000000.0 * sc[4] * x66 - x122 * x126 +
+           x122 * x460 + x122 * x492 - x38 * x66) *
+            (-x465 + x474) +
+          (-12000000.0 * sc[1] * x43 - 10000000.0 * sc[2] * x43 +
+           5000000.0 * sc[4] * x43) *
+            (-x166 + x473 + (-x66) * (-x465 + x474));
+  J[102] = 30000000.0 * sc[2] * x369 + 28000000.0 * sc[3] * x482 +
+           30000000.0 * sc[4] * x166 - 20000000.0 * sc[4] * x330 -
+           50000000.0 * sc[4] * x369 - 5000000.0 * sc[4] * x392 +
+           20000000.0 * sc[4] * x477 - 30000000.0 * sc[4] * x482 + sc[5] * x45 +
+           x1488 - x166 * x38 + x1774 * x330 - x1774 * x477 + x1948 + x2057 +
+           x2063 - x369 * x460 - x369 * x492 +
+           (-30000000.0 * sc[2] * x122 - 28000000.0 * sc[3] * x66 +
+            50000000.0 * sc[4] * x122 + 30000000.0 * sc[4] * x66 - x122 * x126 +
+            x122 * x460 + x122 * x492 - x38 * x66) *
+             (x330 - x477) +
+           (-12000000.0 * sc[1] * x43 - 10000000.0 * sc[2] * x43 +
+            5000000.0 * sc[4] * x43) *
+             (-x166 + x482 + (-x66) * (x330 - x477));
+  J[116] = 12000000.0 * sc[1] * x206 + 10000000.0 * sc[2] * x206 +
+           30000000.0 * sc[2] * x374 - 28000000.0 * sc[3] * x155 +
+           28000000.0 * sc[3] * x348 + 30000000.0 * sc[4] * x155 -
+           5000000.0 * sc[4] * x206 - 30000000.0 * sc[4] * x348 -
+           50000000.0 * sc[4] * x374 + 20000000.0 * sc[4] * x488 -
+           20000000.0 * sc[4] * x494 - 20000000.0 * sc[6] * x488 +
+           20000000.0 * sc[6] * x494 + 44000000000.0 * x1085 -
+           44000000000.0 * x1087 - 1000000.0 * x1211 + 1000000.0 * x1214 +
+           x126 * x374 - x1774 * x488 + x1774 * x494 - x2064 + x2078 -
+           x374 * x460 - x374 * x492 +
+           (-30000000.0 * sc[2] * x122 - 28000000.0 * sc[3] * x66 +
+            50000000.0 * sc[4] * x122 + 30000000.0 * sc[4] * x66 - x122 * x126 +
+            x122 * x460 + x122 * x492 - x38 * x66) *
+             (-x488 + x494) +
+           (-12000000.0 * sc[1] * x43 - 10000000.0 * sc[2] * x43 +
+            5000000.0 * sc[4] * x43) *
+             (-x155 + x348 + (-x66) * (-x488 + x494));
+  J[130] = -refCinv * sc[1] * x1228 + 10000000.0 * sc[2] * x208 +
+           30000000.0 * sc[2] * x92 + 28000000.0 * sc[3] * x350 -
+           28000000.0 * sc[3] * x353 - 20000000.0 * sc[4] * x133 +
+           20000000.0 * sc[4] * x136 - 5000000.0 * sc[4] * x208 -
+           30000000.0 * sc[4] * x303 - 30000000.0 * sc[4] * x350 +
+           30000000.0 * sc[4] * x353 - 50000000.0 * sc[4] * x92 +
+           sc[5] * x130 * x92 + 50000000.0 * sc[5] * x300 +
+           20000000.0 * sc[6] * x133 - 20000000.0 * sc[6] * x136 +
+           sc[6] * x2036 - 750000.0 * x1211 + 750000.0 * x1214 + x1327 +
+           x133 * x1774 - x136 * x1774 - x1541 + x2088 - x460 * x92 -
+           x492 * x92 +
+           (-30000000.0 * sc[2] * x122 - 28000000.0 * sc[3] * x66 +
+            50000000.0 * sc[4] * x122 + 30000000.0 * sc[4] * x66 - x122 * x126 +
+            x122 * x460 + x122 * x492 - x38 * x66) *
+             (x133 - x136) +
+           (-12000000.0 * sc[1] * x43 - 10000000.0 * sc[2] * x43 +
+            5000000.0 * sc[4] * x43) *
+             (x350 - x353 + (-x66) * (x133 - x136));
+  J[144] = sc[1] * x1246 + 12000000.0 * sc[1] * x206 +
+           30000000.0 * sc[2] * x137 + 10000000.0 * sc[2] * x206 +
+           28000000.0 * sc[3] * x32 - 28000000.0 * sc[3] * x54 -
+           50000000.0 * sc[4] * x137 - 20000000.0 * sc[4] * x150 +
+           20000000.0 * sc[4] * x170 - sc[4] * x1995 -
+           5000000.0 * sc[4] * x206 - 30000000.0 * sc[4] * x32 +
+           30000000.0 * sc[4] * x54 + 20000000.0 * sc[6] * x150 -
+           20000000.0 * sc[6] * x170 - 1000000.0 * x1211 + 1000000.0 * x1214 +
+           x126 * x137 + x1327 - x137 * x460 - x137 * x492 + x150 * x1774 +
+           x150 * x1940 - x170 * x1774 - x170 * x1940 + x32 * x38 - x38 * x54 +
+           (-30000000.0 * sc[2] * x122 - 28000000.0 * sc[3] * x66 +
+            50000000.0 * sc[4] * x122 + 30000000.0 * sc[4] * x66 - x122 * x126 +
+            x122 * x460 + x122 * x492 - x38 * x66) *
+             (x150 - x170) +
+           (-12000000.0 * sc[1] * x43 - 10000000.0 * sc[2] * x43 +
+            5000000.0 * sc[4] * x43) *
+             (x32 - x54 + (-x66) * (x150 - x170));
+  J[158] = 30000000.0 * sc[1] * x255 + 20000000.0 * sc[1] * x313 +
+           12000000.0 * sc[1] * x362 + sc[2] * x1704 +
+           30000000.0 * sc[2] * x342 + 28000000.0 * sc[3] * x196 +
+           30000000.0 * sc[4] * x166 + 20000000.0 * sc[4] * x174 -
+           20000000.0 * sc[4] * x187 - 30000000.0 * sc[4] * x196 -
+           50000000.0 * sc[4] * x342 - 5000000.0 * sc[4] * x362 +
+           5000000.0 * sc[5] * x222 + x1488 - x166 * x38 - x174 * x1774 -
+           x174 * x1940 + x1774 * x187 + x187 * x1940 + x1948 + x196 * x38 +
+           x2118 - x342 * x460 - x342 * x492 +
+           (-30000000.0 * sc[2] * x122 - 28000000.0 * sc[3] * x66 +
+            50000000.0 * sc[4] * x122 + 30000000.0 * sc[4] * x66 - x122 * x126 +
+            x122 * x460 + x122 * x492 - x38 * x66) *
+             (-x174 + x187) +
+           (-12000000.0 * sc[1] * x43 - 10000000.0 * sc[2] * x43 +
+            5000000.0 * sc[4] * x43) *
+             (-x166 + x196 + (-x66) * (-x174 + x187));
+  J[172] = 30000000.0 * sc[2] * x117 + 10000000.0 * sc[2] * x41 +
+           28000000.0 * sc[3] * x55 - 28000000.0 * sc[3] * x59 -
+           50000000.0 * sc[4] * x117 + 20000000.0 * sc[4] * x168 -
+           20000000.0 * sc[4] * x186 - 5000000.0 * sc[4] * x41 -
+           30000000.0 * sc[4] * x55 + 30000000.0 * sc[4] * x59 -
+           20000000.0 * sc[6] * x168 + 20000000.0 * sc[6] * x186 + x117 * x126 -
+           x117 * x460 - x117 * x492 - x168 * x1774 + x1774 * x186 + x1948 +
+           x2129 +
+           (-30000000.0 * sc[2] * x122 - 28000000.0 * sc[3] * x66 +
+            50000000.0 * sc[4] * x122 + 30000000.0 * sc[4] * x66 - x122 * x126 +
+            x122 * x460 + x122 * x492 - x38 * x66) *
+             (-x168 + x186) +
+           (-12000000.0 * sc[1] * x43 - 10000000.0 * sc[2] * x43 +
+            5000000.0 * sc[4] * x43) *
+             (x55 - x59 + (-x66) * (-x168 + x186));
+  J[5] = 6000000.0 * sc[1] * x310 + 12000000.0 * sc[3] * x194 -
+         12000000.0 * sc[3] * x201 + 50000000.0 * sc[4] * x138 +
+         5000000.0 * sc[4] * x310 - 16060000000.0 * x1085 +
+         16060000000.0 * x1087 - x126 * x138 + x182 - x194 * x38 - x194 * x417 +
+         x1940 * x337 - x1940 * x371 + x201 * x38 + x201 * x417 +
+         (-12000000.0 * sc[3] * x66 - 50000000.0 * sc[4] * x122 + x122 * x126 +
+          x38 * x66 + x417 * x66) *
+           (-x337 + x371) +
+         (-6000000.0 * sc[1] * x43 - 5000000.0 * sc[4] * x43) *
+           (x194 - x201 + (-x66) * (-x337 + x371));
+  J[19] = 6000000.0 * sc[1] * x233 - 12000000.0 * sc[3] * x204 +
+          12000000.0 * sc[3] * x399 + sc[4] * x1278 * x872 +
+          50000000.0 * sc[4] * x212 + 5000000.0 * sc[4] * x233 - sc[5] * x870 +
+          sc[6] * x1253 - x126 * x212 - x144 * x1940 + x1940 * x386 +
+          x204 * x38 + x204 * x417 + x2130 - 6000000.0 * x241 - x38 * x399 -
+          x399 * x417 - 6000000.0 * x890 +
+          (-12000000.0 * sc[3] * x66 - 50000000.0 * sc[4] * x122 + x122 * x126 +
+           x38 * x66 + x417 * x66) *
+            (x144 - x386) +
+          (-6000000.0 * sc[1] * x43 - 5000000.0 * sc[4] * x43) *
+            (-x204 + x399 + (-x66) * (x144 - x386));
+  J[33] = 6000000.0 * sc[1] * x378 + 12000000.0 * sc[3] * x216 -
+          12000000.0 * sc[3] * x278 + 50000000.0 * sc[4] * x272 +
+          5000000.0 * sc[4] * x378 - sc[5] * x1334 - 0.0357 * sc[5] * x1700 -
+          x126 * x272 + x1940 * x406 - x1940 * x414 + x2130 - x216 * x38 -
+          x216 * x417 + x278 * x38 + x278 * x417 +
+          (-12000000.0 * sc[3] * x66 - 50000000.0 * sc[4] * x122 + x122 * x126 +
+           x38 * x66 + x417 * x66) *
+            (-x406 + x414) +
+          (-6000000.0 * sc[1] * x43 - 5000000.0 * sc[4] * x43) *
+            (x216 - x278 + (-x66) * (-x406 + x414));
+  J[47] = 6000000.0 * sc[1] * x384 + 12000000.0 * sc[3] * x287 -
+          12000000.0 * sc[3] * x319 + 50000000.0 * sc[4] * x358 +
+          5000000.0 * sc[4] * x384 - sc[5] * x1804 - x126 * x358 +
+          x1940 * x420 - x1940 * x425 + x2130 - x287 * x38 - x287 * x417 +
+          x319 * x38 + x319 * x417 + 12000000.0 * x52 +
+          (-12000000.0 * sc[3] * x66 - 50000000.0 * sc[4] * x122 + x122 * x126 +
+           x38 * x66 + x417 * x66) *
+            (-x420 + x425) +
+          (-6000000.0 * sc[1] * x43 - 5000000.0 * sc[4] * x43) *
+            (x287 - x319 + (-x66) * (-x420 + x425));
+  J[61] = sc[11] * x2009 + sc[1] * x1278 * x872 + 6000000.0 * sc[1] * x385 +
+          12000000.0 * sc[3] * x336 - 12000000.0 * sc[3] * x338 +
+          50000000.0 * sc[4] * x367 + 5000000.0 * sc[4] * x385 + sc[7] * x2000 +
+          25010000.0 * sc[7] - x126 * x367 + 0.0714 * x1725 + x1829 +
+          x1940 * x431 - x1940 * x78 + x1985 + x2130 - 5000000.0 * x241 -
+          50000000.0 * x311 - x336 * x38 - x336 * x417 + x338 * x38 +
+          x338 * x417 - 50000000.0 * x56 - 5000000.0 * x890 + x919 +
+          (-12000000.0 * sc[3] * x66 - 50000000.0 * sc[4] * x122 + x122 * x126 +
+           x38 * x66 + x417 * x66) *
+            (-x431 + x78) +
+          (-6000000.0 * sc[1] * x43 - 5000000.0 * sc[4] * x43) *
+            (x336 - x338 + (-x66) * (-x431 + x78));
+  J[75] = -refC * x1084 * x1278 - 5000000.0 * sc[11] * x222 +
+          6000000.0 * sc[1] * x387 - sc[1] * x870 - sc[2] * x1334 -
+          0.0357 * sc[2] * x1700 + 12000000.0 * sc[3] * x102 - sc[3] * x1804 -
+          12000000.0 * sc[3] * x340 + 50000000.0 * sc[4] * x368 +
+          5000000.0 * sc[4] * x387 - sc[7] * x45 - 12000000.0 * sc[9] * x244 -
+          50000000.0 * sc[9] * x300 - x102 * x38 - x102 * x417 -
+          80300000000.0 * x1085 + 80300000000.0 * x1087 - x126 * x368 -
+          x130 * x64 - x164 * x1939 - x181 * x1940 + x1940 * x453 -
+          6000000.0 * x2 * x52 + x340 * x38 + x340 * x417 -
+          25010000.0 * x47 * x52 +
+          (-12000000.0 * sc[3] * x66 - 50000000.0 * sc[4] * x122 + x122 * x126 +
+           x38 * x66 + x417 * x66) *
+            (x181 - x453) +
+          (-6000000.0 * sc[1] * x43 - 5000000.0 * sc[4] * x43) *
+            (x102 - x340 + (-x66) * (x181 - x453));
+  J[89] = sc[1] * x1253 + 6000000.0 * sc[1] * x226 + 12000000.0 * sc[3] * x473 +
+          5000000.0 * sc[4] * x226 + 50000000.0 * sc[4] * x282 - x126 * x282 +
+          x1855 + x1940 * x465 - x1940 * x474 + x2136 - x38 * x473 -
+          x417 * x473 +
+          (-12000000.0 * sc[3] * x66 - 50000000.0 * sc[4] * x122 + x122 * x126 +
+           x38 * x66 + x417 * x66) *
+            (-x465 + x474) +
+          (-6000000.0 * sc[1] * x43 - 5000000.0 * sc[4] * x43) *
+            (-x166 + x473 + (-x66) * (-x465 + x474));
+  J[103] = 6000000.0 * sc[1] * x392 + 12000000.0 * sc[3] * x482 +
+           sc[4] * x2000 + 50000000.0 * sc[4] * x369 +
+           5000000.0 * sc[4] * x392 + 25010000.0 * sc[4] - sc[5] * x45 -
+           x126 * x369 - x1940 * x330 + x1940 * x477 + x2136 - x38 * x482 -
+           x417 * x482 +
+           (-12000000.0 * sc[3] * x66 - 50000000.0 * sc[4] * x122 +
+            x122 * x126 + x38 * x66 + x417 * x66) *
+             (x330 - x477) +
+           (-6000000.0 * sc[1] * x43 - 5000000.0 * sc[4] * x43) *
+             (-x166 + x482 + (-x66) * (x330 - x477));
+  J[117] = 6000000.0 * sc[1] * x206 - 12000000.0 * sc[3] * x155 +
+           12000000.0 * sc[3] * x348 + 5000000.0 * sc[4] * x206 +
+           50000000.0 * sc[4] * x374 - 44000000000.0 * x1085 +
+           44000000000.0 * x1087 - x126 * x374 + x155 * x38 + x155 * x417 +
+           x1940 * x488 - x1940 * x494 + x2064 - x348 * x38 - x348 * x417 +
+           (-12000000.0 * sc[3] * x66 - 50000000.0 * sc[4] * x122 +
+            x122 * x126 + x38 * x66 + x417 * x66) *
+             (-x488 + x494) +
+           (-6000000.0 * sc[1] * x43 - 5000000.0 * sc[4] * x43) *
+             (-x155 + x348 + (-x66) * (-x488 + x494));
+  J[131] = 6000000.0 * sc[1] * x208 + 12000000.0 * sc[3] * x350 -
+           12000000.0 * sc[3] * x353 + 5000000.0 * sc[4] * x208 +
+           50000000.0 * sc[4] * x92 - sc[5] * x130 * x92 -
+           12000000.0 * sc[5] * x244 - 50000000.0 * sc[5] * x300 -
+           x133 * x1940 + x136 * x1940 + x2130 - x350 * x38 - x350 * x417 +
+           x353 * x38 + x353 * x417 +
+           (-12000000.0 * sc[3] * x66 - 50000000.0 * sc[4] * x122 +
+            x122 * x126 + x38 * x66 + x417 * x66) *
+             (x133 - x136) +
+           (-6000000.0 * sc[1] * x43 - 5000000.0 * sc[4] * x43) *
+             (x350 - x353 + (-x66) * (x133 - x136));
+  J[145] = 6000000.0 * sc[1] * x206 + 12000000.0 * sc[3] * x32 -
+           12000000.0 * sc[3] * x54 + 50000000.0 * sc[4] * x137 +
+           5000000.0 * sc[4] * x206 - x126 * x137 - x150 * x1940 +
+           x170 * x1940 + x2130 - x32 * x38 - x32 * x417 + x38 * x54 +
+           x417 * x54 +
+           (-12000000.0 * sc[3] * x66 - 50000000.0 * sc[4] * x122 +
+            x122 * x126 + x38 * x66 + x417 * x66) *
+             (x150 - x170) +
+           (-6000000.0 * sc[1] * x43 - 5000000.0 * sc[4] * x43) *
+             (x32 - x54 + (-x66) * (x150 - x170));
+  J[159] = 6000000.0 * sc[1] * x362 + 12000000.0 * sc[3] * x196 +
+           sc[4] * x2009 + 50000000.0 * sc[4] * x342 +
+           5000000.0 * sc[4] * x362 - 5000000.0 * sc[5] * x222 - x126 * x342 +
+           x174 * x1940 - x187 * x1940 - x196 * x38 - x196 * x417 + x2136 +
+           (-12000000.0 * sc[3] * x66 - 50000000.0 * sc[4] * x122 +
+            x122 * x126 + x38 * x66 + x417 * x66) *
+             (-x174 + x187) +
+           (-6000000.0 * sc[1] * x43 - 5000000.0 * sc[4] * x43) *
+             (-x166 + x196 + (-x66) * (-x174 + x187));
+  J[173] = 6000000.0 * sc[1] * x41 + 12000000.0 * sc[3] * x55 -
+           12000000.0 * sc[3] * x59 + 50000000.0 * sc[4] * x117 +
+           5000000.0 * sc[4] * x41 - x117 * x126 + x168 * x1940 - x186 * x1940 +
+           x2130 - x38 * x55 + x38 * x59 - x417 * x55 + x417 * x59 +
+           (-12000000.0 * sc[3] * x66 - 50000000.0 * sc[4] * x122 +
+            x122 * x126 + x38 * x66 + x417 * x66) *
+             (-x168 + x186) +
+           (-6000000.0 * sc[1] * x43 - 5000000.0 * sc[4] * x43) *
+             (x55 - x59 + (-x66) * (-x168 + x186));
+  J[6] = sc[3] * x158 + 20000000.0 * sc[6] * x337 - 20000000.0 * sc[6] * x371 +
+         x106 * x310 + x138 * x463 - x138 * x472 + x2141 +
+         (-x122 * x463 + x122 * x472) * (-x337 + x371) +
+         (-x106 * x43) * (x194 - x201 + (-x66) * (-x337 + x371));
+  J[20] = 375000000.0 * sc[12] * sc[3] * x1264 +
+          300000000.0 * ((sc[3]) * (sc[3])) * x1264 + sc[3] * sc[5] * x1268 +
+          sc[3] * x1256 * exp(-0.86 * logT) - 20000000.0 * sc[6] * x144 +
+          20000000.0 * sc[6] * x386 + x106 * x233 + x1255 + x212 * x463 -
+          x212 * x472 + x2141 + (-x122 * x463 + x122 * x472) * (x144 - x386) +
+          (-x106 * x43) * (-x204 + x399 + (-x66) * (x144 - x386));
+  J[34] = sc[5] * x1334 + 20000000.0 * sc[6] * x406 -
+          20000000.0 * sc[6] * x414 - 20000000.0 * sc[6] + x106 * x378 + x2141 +
+          x272 * x463 - x272 * x472 +
+          (-x122 * x463 + x122 * x472) * (-x406 + x414) +
+          (-x106 * x43) * (x216 - x278 + (-x66) * (-x406 + x414));
+  J[48] =
+    -300000000.0 * refC * sc[6] * x1369 + sc[0] * x158 + sc[11] * x1825 +
+    375000000.0 * sc[12] * sc[1] * x1264 + 600000000.0 * sc[1] * sc[3] * x1264 +
+    sc[1] * sc[5] * x1268 + sc[1] * x1256 * exp(-0.86 * logT) + sc[5] * x1804 +
+    20000000.0 * sc[6] * x420 - 20000000.0 * sc[6] * x425 + sc[8] * x1800 +
+    x106 * x384 + 18000000.0 * x1142 * exp(-452.89758014888923 * invT) + x1711 +
+    x358 * x463 - x358 * x472 +
+    7600000.0 * x64 * exp(-201.28781339950632 * invT) +
+    (-x122 * x463 + x122 * x472) * (-x420 + x425) +
+    (-x106 * x43) * (x287 - x319 + (-x66) * (-x420 + x425));
+  J[62] = sc[10] * x1995 + 20000000.0 * sc[11] * x324 +
+          20000000.0 * sc[6] * x431 - 20000000.0 * sc[6] * x78 + x106 * x385 +
+          268000000.0 * x1389 + x1718 - x1829 + x2141 + x367 * x463 -
+          x367 * x472 + (-x122 * x463 + x122 * x472) * (-x431 + x78) +
+          (-x106 * x43) * (x336 - x338 + (-x66) * (-x431 + x78));
+  J[76] = -refC * sc[6] * x1443 + sc[1] * sc[3] * x1268 + sc[2] * x1334 +
+          sc[3] * x1804 - 20000000.0 * sc[6] * x181 +
+          20000000.0 * sc[6] * x453 + x106 * x387 + x368 * x463 - x368 * x472 +
+          (-x122 * x463 + x122 * x472) * (x181 - x453) +
+          (-x106 * x43) * (x102 - x340 + (-x66) * (x181 - x453));
+  J[90] = -375000000.0 * refC * sc[12] * x1369 -
+          300000000.0 * refC * sc[3] * x1369 - refC * sc[5] * x1443 -
+          refC * x1256 * exp(-0.86 * logT + x1071) - sc[11] * x87 -
+          20000000.0 * sc[2] + 20000000.0 * sc[6] * x465 -
+          20000000.0 * sc[6] * x474 - 1000000.0 * sc[7] - sc[9] * x2036 -
+          sc[9] * x280 + x106 * x226 + x1478 - 20000000.0 * x164 - x1855 +
+          x2141 + x282 * x463 - x282 * x472 - x464 * x64 +
+          (-x122 * x463 + x122 * x472) * (-x465 + x474) +
+          (-x106 * x43) * (-x166 + x473 + (-x66) * (-x465 + x474));
+  J[104] = -20000000.0 * sc[6] * x330 + 20000000.0 * sc[6] * x477 -
+           1000000.0 * sc[6] + x106 * x392 + x2141 + x369 * x463 - x369 * x472 +
+           (-x122 * x463 + x122 * x472) * (x330 - x477) +
+           (-x106 * x43) * (-x166 + x482 + (-x66) * (x330 - x477));
+  J[118] = sc[3] * x1800 + 20000000.0 * sc[6] * x488 -
+           20000000.0 * sc[6] * x494 + x106 * x206 + x2141 + x374 * x463 -
+           x374 * x472 + (-x122 * x463 + x122 * x472) * (-x488 + x494) +
+           (-x106 * x43) * (-x155 + x348 + (-x66) * (-x488 + x494));
+  J[132] = -20000000.0 * sc[6] * x133 + 20000000.0 * sc[6] * x136 -
+           sc[6] * x2036 - sc[6] * x280 + x106 * x208 - 2100000.0 * x1075 +
+           2100000.0 * x1079 + x463 * x92 - x472 * x92 +
+           (-x122 * x463 + x122 * x472) * (x133 - x136) +
+           (-x106 * x43) * (x350 - x353 + (-x66) * (x133 - x136));
+  J[146] = sc[4] * x1995 - 20000000.0 * sc[6] * x150 +
+           20000000.0 * sc[6] * x170 + x106 * x206 - 4200000.0 * x1075 +
+           4200000.0 * x1079 + x137 * x463 - x137 * x472 +
+           (-x122 * x463 + x122 * x472) * (x150 - x170) +
+           (-x106 * x43) * (x32 - x54 + (-x66) * (x150 - x170));
+  J[160] = sc[3] * x1825 + 20000000.0 * sc[4] * x324 +
+           20000000.0 * sc[6] * x174 - 20000000.0 * sc[6] * x187 - sc[6] * x87 +
+           x106 * x362 + x2141 + x342 * x463 - x342 * x472 +
+           (-x122 * x463 + x122 * x472) * (-x174 + x187) +
+           (-x106 * x43) * (-x166 + x196 + (-x66) * (-x174 + x187));
+  J[174] = -375000000.0 * refC * sc[6] * x1369 +
+           375000000.0 * sc[1] * sc[3] * x1264 + 20000000.0 * sc[6] * x168 -
+           20000000.0 * sc[6] * x186 + x106 * x41 + x117 * x463 - x117 * x472 +
+           (-x122 * x463 + x122 * x472) * (-x168 + x186) +
+           (-x106 * x43) * (x55 - x59 + (-x66) * (-x168 + x186));
+  J[7] = -26480000.0 * sc[7] * x138 - sc[7] * x167 - x1058 * x337 +
+         x1058 * x371 + x1134 + x1173 + x138 * x36 + x194 * x97 + x1944 -
+         x201 * x97 - x2156 * x337 + x2156 * x371 +
+         (-70000000.0 * sc[0] * x66 + 26480000.0 * sc[7] * x122 - x122 * x36 -
+          x38 * x66 - x66 * x97) *
+           (-x337 + x371) +
+         (-12000000.0 * sc[1] * x43) * (x194 - x201 + (-x66) * (-x337 + x371));
+  J[21] = sc[11] * x1287 - 26480000.0 * sc[7] * x212 +
+          3199999999999999.5 * x1055 * x13 * x164 * exp(x1044) + x1058 * x144 -
+          x1058 * x386 + x1175 + x1277 + x1299 + x144 * x2156 + x1954 -
+          x204 * x97 + x212 * x36 - x2156 * x386 + x399 * x97 + x867 +
+          (-70000000.0 * sc[0] * x66 + 26480000.0 * sc[7] * x122 - x122 * x36 -
+           x38 * x66 - x66 * x97) *
+            (x144 - x386) +
+          (-12000000.0 * sc[1] * x43) * (-x204 + x399 + (-x66) * (x144 - x386));
+  J[35] = 70000000.0 * sc[0] * x216 - 70000000.0 * sc[0] * x278 -
+          26480000.0 * sc[7] * x272 - 84300000.0 * sc[7] - x1058 * x406 +
+          x1058 * x414 + x1175 + x1299 - x189 * x406 + x189 * x414 + x1966 -
+          x2156 * x406 + x2156 * x414 + x216 * x97 + x272 * x36 - x278 * x97 +
+          (-70000000.0 * sc[0] * x66 + 26480000.0 * sc[7] * x122 - x122 * x36 -
+           x38 * x66 - x66 * x97) *
+            (-x406 + x414) +
+          (-12000000.0 * sc[1] * x43) * (x216 - x278 + (-x66) * (-x406 + x414));
+  J[49] = 70000000.0 * sc[0] * x287 - 70000000.0 * sc[0] * x319 -
+          sc[7] * x1818 - 26480000.0 * sc[7] * x358 + sc[8] * x1800 -
+          x1058 * x420 + x1058 * x425 + x1175 + x1299 - x189 * x420 +
+          x189 * x425 + x1977 - x2156 * x420 + x2156 * x425 + x287 * x97 -
+          x319 * x97 + x358 * x36 +
+          (-70000000.0 * sc[0] * x66 + 26480000.0 * sc[7] * x122 - x122 * x36 -
+           x38 * x66 - x66 * x97) *
+            (-x420 + x425) +
+          (-12000000.0 * sc[1] * x43) * (x287 - x319 + (-x66) * (-x420 + x425));
+  J[63] = 70000000.0 * sc[0] * x336 - 70000000.0 * sc[0] * x338 +
+          sc[11] * x1835 - 26480000.0 * sc[7] * x367 - x1058 * x431 +
+          x1058 * x78 + x1175 + x1299 - x189 * x431 + x189 * x78 + x1985 +
+          x2006 - x2156 * x431 + x2156 * x78 + x336 * x97 - x338 * x97 +
+          x36 * x367 +
+          (-70000000.0 * sc[0] * x66 + 26480000.0 * sc[7] * x122 - x122 * x36 -
+           x38 * x66 - x66 * x97) *
+            (-x431 + x78) +
+          (-12000000.0 * sc[1] * x43) * (x336 - x338 + (-x66) * (-x431 + x78));
+  J[77] = -26480000.0 * sc[7] * x368 - sc[7] * x45 + x102 * x97 -
+          2.4576e+21 * x1047 * x1193 + 2.4576e+21 * x1047 * x405 -
+          1.9199999999999996e+16 * x1055 * x1162 +
+          1.9199999999999996e+16 * x1055 * x1166 + x1058 * x181 - x1058 * x453 -
+          x1306 * (12.0 * x1048 + 1.68 * x1170) + x1459 +
+          x147 * (12.0 * x1048 + 1.68 * x1170) + x181 * x2156 + x2027 -
+          x2156 * x453 - x340 * x97 + x36 * x368 +
+          (-70000000.0 * sc[0] * x66 + 26480000.0 * sc[7] * x122 - x122 * x36 -
+           x38 * x66 - x66 * x97) *
+            (x181 - x453) +
+          (-12000000.0 * sc[1] * x43) * (x102 - x340 + (-x66) * (x181 - x453));
+  J[91] =
+    70000000.0 * sc[0] * x473 - 26480000.0 * sc[7] * x282 - 1000000.0 * sc[7] -
+    x1058 * x465 + x1058 * x474 - x189 * x465 + x189 * x474 + x2044 -
+    x2156 * x465 + x2156 * x474 + x2173 + x282 * x36 + x473 * x97 +
+    (-70000000.0 * sc[0] * x66 + 26480000.0 * sc[7] * x122 - x122 * x36 -
+     x38 * x66 - x66 * x97) *
+      (-x465 + x474) +
+    (-12000000.0 * sc[1] * x43) * (-x166 + x473 + (-x66) * (-x465 + x474));
   J[105] =
-    -sc[0] * x781 - sc[11] * x2200 - 84300000.0 * sc[2] - sc[3] * x1838 -
-    sc[5] * x45 - 1000000.0 * sc[6] - 26480000.0 * sc[7] * x377 -
-    9.84 * sc[7] * exp(-g_RT_qss[0] + x2173 - x269) -
-    64000000.0 * sc[7] * exp(-g_RT_qss[1] + 286.83513409429651 * invT - x269) +
-    x1070 * x316 - x1070 * x490 + x135 * x377 + x1539 + x173 * x495 + x2082 +
-    x2176 * x316 - x2176 * x490 + x2192 + 26480000.0 * x312 - x38 * x84 - x407 +
-    26480000.0 * x776 +
-    (-70000000.0 * sc[0] * x65 + 26480000.0 * sc[7] * x120 - x120 * x135 -
-     x173 * x65 - x38 * x65) *
-      (x316 - x490) +
-    (-12000000.0 * sc[1] * x42) * (x495 - x84 + (-x65) * (x316 - x490));
+    -sc[0] * x167 - sc[11] * x2181 - 84300000.0 * sc[2] - sc[3] * x1818 -
+    sc[5] * x45 - 1000000.0 * sc[6] - 26480000.0 * sc[7] * x369 -
+    9.84 * sc[7] * exp(-g_RT_qss[0] + x2153 - x251) -
+    64000000.0 * sc[7] * exp(-g_RT_qss[1] + 286.83513409429651 * invT - x251) -
+    3199999999999999.5 * x1055 * x203 * exp(x1044 + x316) + x1058 * x330 -
+    x1058 * x477 + x1517 - x166 * x38 + x2063 + x2156 * x330 - x2156 * x477 +
+    x2173 + 26480000.0 * x311 + x36 * x369 + x482 * x97 + 26480000.0 * x56 +
+    (-70000000.0 * sc[0] * x66 + 26480000.0 * sc[7] * x122 - x122 * x36 -
+     x38 * x66 - x66 * x97) *
+      (x330 - x477) +
+    (-12000000.0 * sc[1] * x43) * (-x166 + x482 + (-x66) * (x330 - x477));
   J[119] =
-    12000000.0 * sc[1] * x203 + sc[3] * x66 - 26480000.0 * sc[7] * x380 +
-    26480000.0 * sc[9] * x307 - x1070 * x501 + x1070 * x507 + x135 * x380 +
-    x1560 + x173 * x346 - x173 * x349 + x2083 + x2097 - x2176 * x501 +
-    x2176 * x507 + x2177 + 32000000.0 * x51 * exp(286.83513409429651 * invT) +
-    4.92 * x55 * exp(x2173) + x68 * x777 + x989 +
-    (-70000000.0 * sc[0] * x65 + 26480000.0 * sc[7] * x120 - x120 * x135 -
-     x173 * x65 - x38 * x65) *
-      (-x501 + x507) +
-    (-12000000.0 * sc[1] * x42) * (x346 - x349 + (-x65) * (-x501 + x507));
-  J[133] = -sc[1] * x1069 * x127 * x15 * x55 + sc[7] * x127 * x407 -
-           26480000.0 * sc[7] * x73 + 26480000.0 * sc[8] * x307 + x1065 +
-           x1070 * x122 - x1070 * x157 - 6.144e+20 * x1193 * x825 +
-           4799999999999999.0 * x1206 + x122 * x2176 + x135 * x73 -
-           x157 * x2176 + x173 * x353 - x173 * x354 + x2107 -
-           4799999999999999.0 * x326 + 6.144e+20 * x71 * x825 +
-           (-70000000.0 * sc[0] * x65 + 26480000.0 * sc[7] * x120 -
-            x120 * x135 - x173 * x65 - x38 * x65) *
-             (x122 - x157) +
-           (-12000000.0 * sc[1] * x42) * (x353 - x354 + (-x65) * (x122 - x157));
-  J[147] = 12000000.0 * sc[1] * x203 - 26480000.0 * sc[7] * x180 -
-           x1070 * x145 + x1070 * x153 + x135 * x180 - x145 * x1958 -
-           x145 * x2176 + x153 * x1958 + x153 * x2176 + x173 * x33 -
-           x173 * x359 + x2177 + x33 * x38 - x359 * x38 + x451 +
-           (-70000000.0 * sc[0] * x65 + 26480000.0 * sc[7] * x120 -
-            x120 * x135 - x173 * x65 - x38 * x65) *
-             (-x145 + x153) +
-           (-12000000.0 * sc[1] * x42) * (x33 - x359 + (-x65) * (-x145 + x153));
-  J[161] = 70000000.0 * sc[0] * x191 + sc[1] * x1308 +
-           12000000.0 * sc[1] * x362 + sc[4] * x1855 - sc[7] * x2200 -
-           26480000.0 * sc[7] * x347 - x1070 * x158 + x1070 * x187 +
-           x135 * x347 - x158 * x1958 - x158 * x198 - x158 * x2176 +
-           x173 * x191 + x187 * x1958 + x187 * x198 + x187 * x2176 +
-           x191 * x38 + x2192 - x38 * x84 +
-           (-70000000.0 * sc[0] * x65 + 26480000.0 * sc[7] * x120 -
-            x120 * x135 - x173 * x65 - x38 * x65) *
-             (-x158 + x187) +
-           (-12000000.0 * sc[1] * x42) * (x191 - x84 + (-x65) * (-x158 + x187));
-  J[175] = -26480000.0 * sc[7] * x115 - x1070 * x166 + x1070 * x186 +
-           x115 * x135 - x166 * x2176 + x173 * x54 - x173 * x58 + x186 * x2176 +
-           x2148 + x2180 + x462 +
-           (-70000000.0 * sc[0] * x65 + 26480000.0 * sc[7] * x120 -
-            x120 * x135 - x173 * x65 - x38 * x65) *
-             (-x166 + x186) +
-           (-12000000.0 * sc[1] * x42) * (x54 - x58 + (-x65) * (-x166 + x186));
+    12000000.0 * sc[1] * x206 + sc[3] * x1800 - 26480000.0 * sc[7] * x374 +
+    26480000.0 * sc[9] * x297 - x1058 * x488 + x1058 * x494 + x1173 + x1539 -
+    x155 * x97 + 4.92 * x164 * exp(x2153) + x2064 + x2078 - x2156 * x488 +
+    x2156 * x494 + x348 * x97 + x36 * x374 +
+    32000000.0 * x52 * exp(286.83513409429651 * invT) + x64 * x69 + x982 +
+    (-70000000.0 * sc[0] * x66 + 26480000.0 * sc[7] * x122 - x122 * x36 -
+     x38 * x66 - x66 * x97) *
+      (-x488 + x494) +
+    (-12000000.0 * sc[1] * x43) * (-x155 + x348 + (-x66) * (-x488 + x494));
+  J[133] = -26480000.0 * sc[7] * x92 + 26480000.0 * sc[8] * x297 -
+           6.144e+20 * x1047 * x1193 + 6.144e+20 * x1047 * x405 -
+           4799999999999999.0 * x1055 * x1162 +
+           4799999999999999.0 * x1055 * x1166 + x1058 * x133 - x1058 * x136 -
+           x1306 * (3.0 * x1048 + 0.42 * x1170) + x133 * x2156 - x136 * x2156 +
+           x147 * (3.0 * x1048 + 0.42 * x1170) + x2088 + x350 * x97 -
+           x353 * x97 + x36 * x92 + x396 +
+           (-70000000.0 * sc[0] * x66 + 26480000.0 * sc[7] * x122 - x122 * x36 -
+            x38 * x66 - x66 * x97) *
+             (x133 - x136) +
+           (-12000000.0 * sc[1] * x43) * (x350 - x353 + (-x66) * (x133 - x136));
+  J[147] = 12000000.0 * sc[1] * x206 - 26480000.0 * sc[7] * x137 +
+           x1058 * x150 - x1058 * x170 + x1173 + x137 * x36 + x150 * x1940 +
+           x150 * x2156 - x170 * x1940 - x170 * x2156 + x32 * x38 + x32 * x97 -
+           x38 * x54 + x402 - x54 * x97 +
+           (-70000000.0 * sc[0] * x66 + 26480000.0 * sc[7] * x122 - x122 * x36 -
+            x38 * x66 - x66 * x97) *
+             (x150 - x170) +
+           (-12000000.0 * sc[1] * x43) * (x32 - x54 + (-x66) * (x150 - x170));
+  J[161] =
+    70000000.0 * sc[0] * x196 + sc[1] * x1287 + 12000000.0 * sc[1] * x362 +
+    sc[4] * x1835 - sc[7] * x2181 - 26480000.0 * sc[7] * x342 - x1058 * x174 +
+    x1058 * x187 - x166 * x38 - x174 * x189 - x174 * x1940 - x174 * x2156 +
+    x187 * x189 + x187 * x1940 + x187 * x2156 + x196 * x38 + x196 * x97 +
+    x2173 + x342 * x36 +
+    (-70000000.0 * sc[0] * x66 + 26480000.0 * sc[7] * x122 - x122 * x36 -
+     x38 * x66 - x66 * x97) *
+      (-x174 + x187) +
+    (-12000000.0 * sc[1] * x43) * (-x166 + x196 + (-x66) * (-x174 + x187));
+  J[175] = -26480000.0 * sc[7] * x117 - x1058 * x168 + x1058 * x186 + x1140 +
+           x117 * x36 + x1175 - x168 * x2156 + x186 * x2156 + x2129 +
+           x55 * x97 - x59 * x97 +
+           (-70000000.0 * sc[0] * x66 + 26480000.0 * sc[7] * x122 - x122 * x36 -
+            x38 * x66 - x66 * x97) *
+             (-x168 + x186) +
+           (-12000000.0 * sc[1] * x43) * (x55 - x59 + (-x66) * (-x168 + x186));
   J[8] =
-    26480000.0 * sc[7] * x181 + sc[7] * x781 + x1125 - x135 * x181 -
-    x139 * x197 + x139 * x201 + x2223 * x336 - x2223 * x371 +
-    (-26480000.0 * sc[7] * x120 + x120 * x135 + x139 * x65) * (-x336 + x371);
+    26480000.0 * sc[7] * x138 + sc[7] * x167 - x138 * x36 - x142 * x194 +
+    x142 * x201 + x2204 * x337 - x2204 * x371 + x2205 +
+    (-26480000.0 * sc[7] * x122 + x122 * x36 + x142 * x66) * (-x337 + x371);
   J[22] =
-    2.477e+21 * sc[7] * x1097 * x15 * exp(x1113) + 26480000.0 * sc[7] * x210 -
-    x124 * x2223 + x1314 - x135 * x210 + x139 * x215 - x139 * x404 +
-    x2223 * x389 - x866 +
-    (-26480000.0 * sc[7] * x120 + x120 * x135 + x139 * x65) * (x124 - x389);
+    sc[7] * x1275 + 26480000.0 * sc[7] * x212 + x142 * x204 - x142 * x399 -
+    x144 * x2204 - x212 * x36 + x2204 * x386 + x2206 - x867 +
+    (-26480000.0 * sc[7] * x122 + x122 * x36 + x142 * x66) * (x144 - x386);
   J[36] =
-    26480000.0 * sc[7] * x361 - sc[8] * x19 + x1314 - x135 * x361 -
-    x139 * x219 + x139 * x283 + x2223 * x413 - x2223 * x421 +
-    (-26480000.0 * sc[7] * x120 + x120 * x135 + x139 * x65) * (-x413 + x421);
+    26480000.0 * sc[7] * x272 - sc[8] * x1685 - x142 * x216 + x142 * x278 +
+    x2204 * x406 - x2204 * x414 + x2206 - x272 * x36 +
+    (-26480000.0 * sc[7] * x122 + x122 * x36 + x142 * x66) * (-x406 + x414);
   J[50] =
-    26480000.0 * sc[7] * x275 - sc[8] * x66 + x1314 - x135 * x275 -
-    x139 * x288 + x139 * x335 + x2223 * x427 - x2223 * x432 +
-    (-26480000.0 * sc[7] * x120 + x120 * x135 + x139 * x65) * (-x427 + x432);
+    26480000.0 * sc[7] * x358 - sc[8] * x1800 - x142 * x287 + x142 * x319 +
+    x2204 * x420 - x2204 * x425 + x2206 - x358 * x36 +
+    (-26480000.0 * sc[7] * x122 + x122 * x36 + x142 * x66) * (-x420 + x425);
   J[64] =
-    sc[7] * x1741 + 26480000.0 * sc[7] * x368 - x113 * x2223 + x130 * x139 +
-    x1314 - x135 * x368 - x139 * x337 - x2004 + x2223 * x437 +
-    (-26480000.0 * sc[7] * x120 + x120 * x135 + x139 * x65) * (x113 - x437);
+    sc[7] * x111 + 26480000.0 * sc[7] * x367 - x142 * x336 + x142 * x338 -
+    x1985 + x2204 * x431 - x2204 * x78 + x2206 - x36 * x367 +
+    (-26480000.0 * sc[7] * x122 + x122 * x36 + x142 * x66) * (-x431 + x78);
   J[78] =
-    26480000.0 * sc[7] * x369 + sc[7] * x45 + 1.4862e+22 * x1097 * x1131 -
-    1.4862e+22 * x1097 * x1135 + 2.8986751181102357e+33 * x1107 * x1111 -
-    2.8986751181102357e+33 * x1107 * x1127 + x1119 * x1477 - x1138 * x1477 -
-    x135 * x369 - x139 * x341 + x139 * x343 - x2223 * x456 + x2223 * x464 +
-    (-26480000.0 * sc[7] * x120 + x120 * x135 + x139 * x65) * (x456 - x464);
+    26480000.0 * sc[7] * x368 + sc[7] * x45 - x102 * x142 -
+    1.4862e+22 * x1093 * x1116 + 1.4862e+22 * x1093 * x1128 -
+    x1094 * (1.68 * x1095 + 12.0 * x1109) -
+    2.8986751181102357e+33 * x1102 * x1106 +
+    2.8986751181102357e+33 * x1102 * x1125 +
+    x1121 * (1.68 * x1095 + 12.0 * x1109) + x142 * x340 - x181 * x2204 +
+    x2204 * x453 - x36 * x368 +
+    (-26480000.0 * sc[7] * x122 + x122 * x36 + x142 * x66) * (x181 - x453);
   J[92] =
-    26480000.0 * sc[7] * x279 + 1000000.0 * sc[7] + x1314 - x135 * x279 -
-    x139 * x486 + x139 * x84 + x2223 * x478 - x2223 * x487 +
-    (-26480000.0 * sc[7] * x120 + x120 * x135 + x139 * x65) * (-x478 + x487);
+    26480000.0 * sc[7] * x282 + 1000000.0 * sc[7] + x142 * x166 - x142 * x473 +
+    x2204 * x465 - x2204 * x474 + x2206 - x282 * x36 +
+    (-26480000.0 * sc[7] * x122 + x122 * x36 + x142 * x66) * (-x465 + x474);
   J[106] =
-    sc[0] * x781 + sc[11] * x2200 +
-    2.477e+21 * sc[1] * x1097 * x15 * exp(x1113) + sc[4] * x1741 + sc[5] * x45 +
-    1000000.0 * sc[6] + 26480000.0 * sc[7] * x377 +
-    4.92 * sc[7] * exp(-g_RT_qss[0] + x2173 - x269) +
-    32000000.0 * sc[7] * exp(-g_RT_qss[1] + 286.83513409429651 * invT - x269) +
-    x1314 - x135 * x377 - x139 * x495 + x139 * x84 - x2223 * x316 +
-    x2223 * x490 - 26480000.0 * x312 - 26480000.0 * x776 +
-    (-26480000.0 * sc[7] * x120 + x120 * x135 + x139 * x65) * (x316 - x490);
+    sc[0] * x167 + sc[11] * x2181 + sc[1] * x1275 + sc[4] * x111 + sc[5] * x45 +
+    1000000.0 * sc[6] + 26480000.0 * sc[7] * x369 +
+    4.92 * sc[7] * exp(-g_RT_qss[0] + x2153 - x251) +
+    32000000.0 * sc[7] * exp(-g_RT_qss[1] + 286.83513409429651 * invT - x251) +
+    x142 * x166 - x142 * x482 - x2204 * x330 + x2204 * x477 + x2206 -
+    26480000.0 * x311 - x36 * x369 - 26480000.0 * x56 +
+    (-26480000.0 * sc[7] * x122 + x122 * x36 + x142 * x66) * (x330 - x477);
   J[120] =
-    -sc[2] * x19 - sc[3] * x66 + 26480000.0 * sc[7] * x380 -
-    26480000.0 * sc[9] * x307 - 2.477e+21 * x1097 * x1114 * x200 + x1125 -
-    x135 * x380 - x139 * x346 + x139 * x349 - x2083 + x2223 * x501 -
-    x2223 * x507 - 16000000.0 * x51 * exp(286.83513409429651 * invT) -
-    2.46 * x55 * exp(x2173) - x68 * x777 - x989 +
-    (-26480000.0 * sc[7] * x120 + x120 * x135 + x139 * x65) * (-x501 + x507);
+    -sc[2] * x1685 - sc[3] * x1800 + 26480000.0 * sc[7] * x374 -
+    26480000.0 * sc[9] * x297 -
+    2.477e+21 * x1093 * x203 * exp(-g_RT[1] + x1113 - x67) + x142 * x155 -
+    x142 * x348 - 2.46 * x164 * exp(x2153) - x2064 + x2204 * x488 -
+    x2204 * x494 + x2205 - x36 * x374 -
+    16000000.0 * x52 * exp(286.83513409429651 * invT) - x64 * x69 - x982 +
+    (-26480000.0 * sc[7] * x122 + x122 * x36 + x142 * x66) * (-x488 + x494);
   J[134] =
-    26480000.0 * sc[7] * x73 - 26480000.0 * sc[8] * x307 +
-    3.7155e+21 * x1097 * x1131 - 3.7155e+21 * x1097 * x1135 +
-    7.2466877952755894e+32 * x1107 * x1111 -
-    7.2466877952755894e+32 * x1107 * x1127 + x1119 * x401 - x1138 * x401 -
-    x122 * x2223 - x135 * x73 - x139 * x353 + x139 * x354 + x157 * x2223 +
-    (-26480000.0 * sc[7] * x120 + x120 * x135 + x139 * x65) * (x122 - x157);
+    26480000.0 * sc[7] * x92 - 26480000.0 * sc[8] * x297 -
+    3.7155e+21 * x1093 * x1116 + 3.7155e+21 * x1093 * x1128 -
+    x1094 * (0.42 * x1095 + 3.0 * x1109) -
+    7.2466877952755894e+32 * x1102 * x1106 +
+    7.2466877952755894e+32 * x1102 * x1125 +
+    x1121 * (0.42 * x1095 + 3.0 * x1109) - x133 * x2204 + x136 * x2204 -
+    x142 * x350 + x142 * x353 - x36 * x92 +
+    (-26480000.0 * sc[7] * x122 + x122 * x36 + x142 * x66) * (x133 - x136);
   J[148] =
-    26480000.0 * sc[7] * x180 + x1125 - x135 * x180 - x139 * x33 + x139 * x359 +
-    x145 * x2223 - x153 * x2223 +
-    (-26480000.0 * sc[7] * x120 + x120 * x135 + x139 * x65) * (-x145 + x153);
+    26480000.0 * sc[7] * x137 - x137 * x36 - x142 * x32 + x142 * x54 -
+    x150 * x2204 + x170 * x2204 + x2205 +
+    (-26480000.0 * sc[7] * x122 + x122 * x36 + x142 * x66) * (x150 - x170);
   J[162] =
-    sc[7] * x2200 + 26480000.0 * sc[7] * x347 + x1314 - x135 * x347 -
-    x139 * x191 + x139 * x84 + x158 * x2223 - x187 * x2223 +
-    (-26480000.0 * sc[7] * x120 + x120 * x135 + x139 * x65) * (-x158 + x187);
+    sc[7] * x2181 + 26480000.0 * sc[7] * x342 + x142 * x166 - x142 * x196 +
+    x174 * x2204 - x187 * x2204 + x2206 - x342 * x36 +
+    (-26480000.0 * sc[7] * x122 + x122 * x36 + x142 * x66) * (-x174 + x187);
   J[176] =
-    26480000.0 * sc[7] * x115 - x115 * x135 + x1314 - x139 * x54 + x139 * x58 +
-    x166 * x2223 - x186 * x2223 +
-    (-26480000.0 * sc[7] * x120 + x120 * x135 + x139 * x65) * (-x166 + x186);
-  J[9] = 14000000.0 * sc[10] * x197 - 14000000.0 * sc[10] * x201 +
-         30000000.0 * sc[2] * x181 + 40000000.0 * sc[3] * x197 -
-         40000000.0 * sc[3] * x201 + 50000000.0 * sc[4] * x181 +
-         2244000000000.0 * sc[5] * x181 * x431 + 26480000.0 * sc[7] * x181 +
-         1204.0 * x1098 - 1204.0 * x1152 + x1239 +
-         187000000000.0 * x14 * x181 * x431 + x150 * x181 + x162 + x840 +
-         (-14000000.0 * sc[10] * x65 - 73400000.0 * sc[1] * x120 -
-          30000000.0 * sc[2] * x120 - 15000000.0 * sc[2] * x65 -
-          40000000.0 * sc[3] * x65 - 50000000.0 * sc[4] * x120 -
-          26480000.0 * sc[7] * x120 - x120 * x150 - x120 * x434 - x120 * x436) *
-           (-x336 + x371);
+    26480000.0 * sc[7] * x117 - x117 * x36 - x142 * x55 + x142 * x59 +
+    x168 * x2204 - x186 * x2204 + x2206 +
+    (-26480000.0 * sc[7] * x122 + x122 * x36 + x142 * x66) * (-x168 + x186);
+  J[9] = 14000000.0 * sc[10] * x194 - 14000000.0 * sc[10] * x201 +
+         30000000.0 * sc[2] * x138 + 40000000.0 * sc[3] * x194 -
+         40000000.0 * sc[3] * x201 + 50000000.0 * sc[4] * x138 +
+         26480000.0 * sc[7] * x138 + x1220 + x138 * x428 + x138 * x430 +
+         x138 * x463 - 1204.0 * x444 + 1204.0 * x450 + x832 + x843 +
+         (-14000000.0 * sc[10] * x66 - 73400000.0 * sc[1] * x122 -
+          30000000.0 * sc[2] * x122 - 15000000.0 * sc[2] * x66 -
+          40000000.0 * sc[3] * x66 - 50000000.0 * sc[4] * x122 -
+          26480000.0 * sc[7] * x122 - x122 * x428 - x122 * x430 - x122 * x463) *
+           (-x337 + x371);
   J[23] =
-    sc[10] * x1263 - 14000000.0 * sc[10] * x215 + 14000000.0 * sc[10] * x404 +
-    30000000.0 * sc[2] * x210 - 40000000.0 * sc[3] * x215 +
-    40000000.0 * sc[3] * x404 + 50000000.0 * sc[4] * x210 +
-    26480000.0 * sc[7] * x210 - x1246 + x1293 + x150 * x210 + x2236 + x899 +
-    (-14000000.0 * sc[10] * x65 - 73400000.0 * sc[1] * x120 -
-     30000000.0 * sc[2] * x120 - 15000000.0 * sc[2] * x65 -
-     40000000.0 * sc[3] * x65 - 50000000.0 * sc[4] * x120 -
-     26480000.0 * sc[7] * x120 - x120 * x150 - x120 * x434 - x120 * x436) *
-      (x124 - x389);
+    -refCinv * sc[9] * x1228 + sc[10] * x1246 - 14000000.0 * sc[10] * x204 +
+    14000000.0 * sc[10] * x399 + 30000000.0 * sc[2] * x212 -
+    40000000.0 * sc[3] * x204 + 40000000.0 * sc[3] * x399 +
+    50000000.0 * sc[4] * x212 + 26480000.0 * sc[7] * x212 + x1274 +
+    x212 * x463 + x2217 + x889 +
+    (-14000000.0 * sc[10] * x66 - 73400000.0 * sc[1] * x122 -
+     30000000.0 * sc[2] * x122 - 15000000.0 * sc[2] * x66 -
+     40000000.0 * sc[3] * x66 - 50000000.0 * sc[4] * x122 -
+     26480000.0 * sc[7] * x122 - x122 * x428 - x122 * x430 - x122 * x463) *
+      (x144 - x386);
   J[37] =
-    sc[10] * x1161 + 14000000.0 * sc[10] * x219 - 14000000.0 * sc[10] * x283 +
-    73400000.0 * sc[1] * x361 + 15000000.0 * sc[2] * x219 -
-    15000000.0 * sc[2] * x283 + 40000000.0 * sc[3] * x219 -
-    40000000.0 * sc[3] * x283 + 50000000.0 * sc[4] * x361 +
-    26480000.0 * sc[7] * x361 - sc[9] * x1140 * x1166 + x1366 + x150 * x361 +
-    x2236 + x361 * x434 + x361 * x436 + 15000000.0 * x51 +
-    (-14000000.0 * sc[10] * x65 - 73400000.0 * sc[1] * x120 -
-     30000000.0 * sc[2] * x120 - 15000000.0 * sc[2] * x65 -
-     40000000.0 * sc[3] * x65 - 50000000.0 * sc[4] * x120 -
-     26480000.0 * sc[7] * x120 - x120 * x150 - x120 * x434 - x120 * x436) *
-      (-x413 + x421);
+    sc[10] * x1217 + 14000000.0 * sc[10] * x216 - 14000000.0 * sc[10] * x278 +
+    73400000.0 * sc[1] * x272 + 15000000.0 * sc[2] * x216 -
+    15000000.0 * sc[2] * x278 + 40000000.0 * sc[3] * x216 -
+    40000000.0 * sc[3] * x278 + 50000000.0 * sc[4] * x272 +
+    26480000.0 * sc[7] * x272 - sc[9] * x1688 * x17 + x1349 + x2217 +
+    x272 * x428 + x272 * x430 + x272 * x463 + 15000000.0 * x52 +
+    (-14000000.0 * sc[10] * x66 - 73400000.0 * sc[1] * x122 -
+     30000000.0 * sc[2] * x122 - 15000000.0 * sc[2] * x66 -
+     40000000.0 * sc[3] * x66 - 50000000.0 * sc[4] * x122 -
+     26480000.0 * sc[7] * x122 - x122 * x428 - x122 * x430 - x122 * x463) *
+      (-x406 + x414);
   J[51] =
-    14000000.0 * sc[10] * x288 - 14000000.0 * sc[10] * x335 +
-    73400000.0 * sc[1] * x275 + 30000000.0 * sc[2] * x275 +
-    15000000.0 * sc[2] * x288 - 15000000.0 * sc[2] * x335 +
-    40000000.0 * sc[3] * x288 - 40000000.0 * sc[3] * x335 +
-    50000000.0 * sc[4] * x275 + 26480000.0 * sc[7] * x275 + 3612.0 * x1098 -
-    3612.0 * x1152 - x1322 + x1340 + x150 * x275 + x275 * x434 + x275 * x436 +
-    40000000.0 * x51 + 7600000.0 * x777 * exp(-201.28781339950632 * invT) +
-    x892 +
-    (-14000000.0 * sc[10] * x65 - 73400000.0 * sc[1] * x120 -
-     30000000.0 * sc[2] * x120 - 15000000.0 * sc[2] * x65 -
-     40000000.0 * sc[3] * x65 - 50000000.0 * sc[4] * x120 -
-     26480000.0 * sc[7] * x120 - x120 * x150 - x120 * x434 - x120 * x436) *
-      (-x427 + x432);
+    14000000.0 * sc[10] * x287 - 14000000.0 * sc[10] * x319 +
+    73400000.0 * sc[1] * x358 + 15000000.0 * sc[2] * x287 -
+    15000000.0 * sc[2] * x319 + 30000000.0 * sc[2] * x358 +
+    40000000.0 * sc[3] * x287 - 40000000.0 * sc[3] * x319 +
+    50000000.0 * sc[4] * x358 + 26480000.0 * sc[7] * x358 + x1052 - x1708 +
+    x358 * x428 + x358 * x430 + x358 * x463 - 3612.0 * x444 + 3612.0 * x450 +
+    40000000.0 * x52 + 7600000.0 * x64 * exp(-201.28781339950632 * invT) +
+    x882 +
+    (-14000000.0 * sc[10] * x66 - 73400000.0 * sc[1] * x122 -
+     30000000.0 * sc[2] * x122 - 15000000.0 * sc[2] * x66 -
+     40000000.0 * sc[3] * x66 - 50000000.0 * sc[4] * x122 -
+     26480000.0 * sc[7] * x122 - x122 * x428 - x122 * x430 - x122 * x463) *
+      (-x420 + x425);
   J[65] =
-    -14000000.0 * sc[10] * x130 + sc[10] * x2014 + 14000000.0 * sc[10] * x337 +
-    73400000.0 * sc[1] * x368 - 15000000.0 * sc[2] * x130 +
-    15000000.0 * sc[2] * x337 + 30000000.0 * sc[2] * x368 -
-    40000000.0 * sc[3] * x130 + 40000000.0 * sc[3] * x337 +
-    50000000.0 * sc[4] * x368 + 26480000.0 * sc[7] * x368 -
-    28000000.0 * sc[9] * x255 * x257 - 30000000.0 * sc[9] * x290 - x1404 +
-    x150 * x368 + x2236 - 50000000.0 * x312 + x368 * x434 + x368 * x436 -
-    50000000.0 * x776 +
-    (-14000000.0 * sc[10] * x65 - 73400000.0 * sc[1] * x120 -
-     30000000.0 * sc[2] * x120 - 15000000.0 * sc[2] * x65 -
-     40000000.0 * sc[3] * x65 - 50000000.0 * sc[4] * x120 -
-     26480000.0 * sc[7] * x120 - x120 * x150 - x120 * x434 - x120 * x436) *
-      (x113 - x437);
+    sc[10] * x1995 + 14000000.0 * sc[10] * x336 - 14000000.0 * sc[10] * x338 +
+    73400000.0 * sc[1] * x367 + 15000000.0 * sc[2] * x336 -
+    15000000.0 * sc[2] * x338 + 30000000.0 * sc[2] * x367 +
+    40000000.0 * sc[3] * x336 - 40000000.0 * sc[3] * x338 +
+    50000000.0 * sc[4] * x367 + 26480000.0 * sc[7] * x367 -
+    30000000.0 * sc[9] * x303 - x1387 + x2217 - 28000000.0 * x260 * x261 -
+    50000000.0 * x311 + x367 * x428 + x367 * x430 + x367 * x463 -
+    50000000.0 * x56 +
+    (-14000000.0 * sc[10] * x66 - 73400000.0 * sc[1] * x122 -
+     30000000.0 * sc[2] * x122 - 15000000.0 * sc[2] * x66 -
+     40000000.0 * sc[3] * x66 - 50000000.0 * sc[4] * x122 -
+     26480000.0 * sc[7] * x122 - x122 * x428 - x122 * x430 - x122 * x463) *
+      (-x431 + x78);
   J[79] =
-    14000000.0 * sc[10] * x341 - 14000000.0 * sc[10] * x343 +
-    40000000.0 * sc[3] * x341 - 40000000.0 * sc[3] * x343 +
-    50000000.0 * sc[4] * x369 + 26480000.0 * sc[7] * x369 -
-    12000000.0 * sc[9] * x252 - 50000000.0 * sc[9] * x298 + 3612.0 * x1098 -
-    3612.0 * x1152 + x1471 + x150 * x369 + x959 +
-    (-14000000.0 * sc[10] * x65 - 73400000.0 * sc[1] * x120 -
-     30000000.0 * sc[2] * x120 - 15000000.0 * sc[2] * x65 -
-     40000000.0 * sc[3] * x65 - 50000000.0 * sc[4] * x120 -
-     26480000.0 * sc[7] * x120 - x120 * x150 - x120 * x434 - x120 * x436) *
-      (x456 - x464);
+    14000000.0 * sc[10] * x102 - 14000000.0 * sc[10] * x340 +
+    40000000.0 * sc[3] * x102 - 40000000.0 * sc[3] * x340 +
+    50000000.0 * sc[4] * x368 + 26480000.0 * sc[7] * x368 -
+    12000000.0 * sc[9] * x244 - 50000000.0 * sc[9] * x300 + x1450 +
+    x368 * x463 - 3612.0 * x444 + 3612.0 * x450 + x950 +
+    (-14000000.0 * sc[10] * x66 - 73400000.0 * sc[1] * x122 -
+     30000000.0 * sc[2] * x122 - 15000000.0 * sc[2] * x66 -
+     40000000.0 * sc[3] * x66 - 50000000.0 * sc[4] * x122 -
+     26480000.0 * sc[7] * x122 - x122 * x428 - x122 * x430 - x122 * x463) *
+      (x181 - x453);
   J[93] =
-    14000000.0 * sc[10] * x486 + 73400000.0 * sc[1] * x279 +
-    30000000.0 * sc[2] * x279 + 15000000.0 * sc[2] * x486 +
-    40000000.0 * sc[3] * x486 + 50000000.0 * sc[4] * x279 +
-    26480000.0 * sc[7] * x279 - sc[9] * x2055 - sc[9] * x277 + x150 * x279 +
-    x2253 + x2256 + x279 * x434 + x279 * x436 +
-    (-14000000.0 * sc[10] * x65 - 73400000.0 * sc[1] * x120 -
-     30000000.0 * sc[2] * x120 - 15000000.0 * sc[2] * x65 -
-     40000000.0 * sc[3] * x65 - 50000000.0 * sc[4] * x120 -
-     26480000.0 * sc[7] * x120 - x120 * x150 - x120 * x434 - x120 * x436) *
-      (-x478 + x487);
+    14000000.0 * sc[10] * x473 + 73400000.0 * sc[1] * x282 +
+    30000000.0 * sc[2] * x282 + 15000000.0 * sc[2] * x473 +
+    40000000.0 * sc[3] * x473 + 50000000.0 * sc[4] * x282 +
+    26480000.0 * sc[7] * x282 - sc[9] * x2036 - sc[9] * x280 + x2235 + x2236 +
+    x282 * x428 + x282 * x430 + x282 * x463 +
+    (-14000000.0 * sc[10] * x66 - 73400000.0 * sc[1] * x122 -
+     30000000.0 * sc[2] * x122 - 15000000.0 * sc[2] * x66 -
+     40000000.0 * sc[3] * x66 - 50000000.0 * sc[4] * x122 -
+     26480000.0 * sc[7] * x122 - x122 * x428 - x122 * x430 - x122 * x463) *
+      (-x465 + x474);
   J[107] =
-    14000000.0 * sc[10] * x495 + 73400000.0 * sc[1] * x377 +
-    30000000.0 * sc[2] * x377 + 15000000.0 * sc[2] * x495 +
-    40000000.0 * sc[3] * x495 + 50000000.0 * sc[4] * x377 +
-    26480000.0 * sc[7] * x377 + x150 * x377 + x2253 + x2256 -
-    26480000.0 * x312 + x377 * x434 + x377 * x436 - 26480000.0 * x776 +
-    (-14000000.0 * sc[10] * x65 - 73400000.0 * sc[1] * x120 -
-     30000000.0 * sc[2] * x120 - 15000000.0 * sc[2] * x65 -
-     40000000.0 * sc[3] * x65 - 50000000.0 * sc[4] * x120 -
-     26480000.0 * sc[7] * x120 - x120 * x150 - x120 * x434 - x120 * x436) *
-      (x316 - x490);
+    14000000.0 * sc[10] * x482 + 73400000.0 * sc[1] * x369 +
+    30000000.0 * sc[2] * x369 + 15000000.0 * sc[2] * x482 +
+    40000000.0 * sc[3] * x482 + 50000000.0 * sc[4] * x369 +
+    26480000.0 * sc[7] * x369 + x2235 + x2236 - 26480000.0 * x311 +
+    x369 * x428 + x369 * x430 + x369 * x463 - 26480000.0 * x56 +
+    (-14000000.0 * sc[10] * x66 - 73400000.0 * sc[1] * x122 -
+     30000000.0 * sc[2] * x122 - 15000000.0 * sc[2] * x66 -
+     40000000.0 * sc[3] * x66 - 50000000.0 * sc[4] * x122 -
+     26480000.0 * sc[7] * x122 - x122 * x428 - x122 * x430 - x122 * x463) *
+      (x330 - x477);
   J[121] =
-    14000000.0 * sc[10] * x346 - 14000000.0 * sc[10] * x349 +
-    73400000.0 * sc[1] * x380 + 15000000.0 * sc[2] * x346 -
-    15000000.0 * sc[2] * x349 + 30000000.0 * sc[2] * x380 +
-    40000000.0 * sc[3] * x346 - 40000000.0 * sc[3] * x349 +
-    50000000.0 * sc[4] * x380 + 26480000.0 * sc[7] * x380 -
-    26480000.0 * sc[9] * x307 + 1204.0 * x1098 - 1204.0 * x1152 + x1239 +
-    x150 * x380 + x380 * x434 + x380 * x436 + x840 +
-    (-14000000.0 * sc[10] * x65 - 73400000.0 * sc[1] * x120 -
-     30000000.0 * sc[2] * x120 - 15000000.0 * sc[2] * x65 -
-     40000000.0 * sc[3] * x65 - 50000000.0 * sc[4] * x120 -
-     26480000.0 * sc[7] * x120 - x120 * x150 - x120 * x434 - x120 * x436) *
-      (-x501 + x507);
+    -14000000.0 * sc[10] * x155 + 14000000.0 * sc[10] * x348 +
+    73400000.0 * sc[1] * x374 - 15000000.0 * sc[2] * x155 +
+    15000000.0 * sc[2] * x348 + 30000000.0 * sc[2] * x374 -
+    40000000.0 * sc[3] * x155 + 40000000.0 * sc[3] * x348 +
+    50000000.0 * sc[4] * x374 + 26480000.0 * sc[7] * x374 -
+    26480000.0 * sc[9] * x297 + x1220 + x374 * x428 + x374 * x430 +
+    x374 * x463 - 1204.0 * x444 + 1204.0 * x450 + x832 +
+    (-14000000.0 * sc[10] * x66 - 73400000.0 * sc[1] * x122 -
+     30000000.0 * sc[2] * x122 - 15000000.0 * sc[2] * x66 -
+     40000000.0 * sc[3] * x66 - 50000000.0 * sc[4] * x122 -
+     26480000.0 * sc[7] * x122 - x122 * x428 - x122 * x430 - x122 * x463) *
+      (-x488 + x494);
   J[135] =
-    14000000.0 * sc[10] * x353 - 14000000.0 * sc[10] * x354 -
-    14000000.0 * sc[11] * x260 - sc[2] * x1140 * x1166 +
-    40000000.0 * sc[3] * x353 - 40000000.0 * sc[3] * x354 -
-    28000000.0 * sc[4] * x255 * x257 - 30000000.0 * sc[4] * x290 +
-    50000000.0 * sc[4] * x73 - 12000000.0 * sc[5] * x252 -
-    50000000.0 * sc[5] * x298 - sc[6] * x2055 - sc[6] * x277 +
-    26480000.0 * sc[7] * x73 - 26480000.0 * sc[8] * x307 + 903.0 * x1098 -
-    903.0 * x1152 + x136 + x150 * x73 - x1562 - x1770 + x276 +
-    (-14000000.0 * sc[10] * x65 - 73400000.0 * sc[1] * x120 -
-     30000000.0 * sc[2] * x120 - 15000000.0 * sc[2] * x65 -
-     40000000.0 * sc[3] * x65 - 50000000.0 * sc[4] * x120 -
-     26480000.0 * sc[7] * x120 - x120 * x150 - x120 * x434 - x120 * x436) *
-      (x122 - x157);
+    -refCinv * sc[1] * x1228 + 14000000.0 * sc[10] * x350 -
+    14000000.0 * sc[10] * x353 - 14000000.0 * sc[11] * x264 -
+    sc[2] * x1688 * x17 + 40000000.0 * sc[3] * x350 -
+    40000000.0 * sc[3] * x353 - 30000000.0 * sc[4] * x303 +
+    50000000.0 * sc[4] * x92 - 12000000.0 * sc[5] * x244 -
+    50000000.0 * sc[5] * x300 - sc[6] * x2036 - sc[6] * x280 +
+    26480000.0 * sc[7] * x92 - 26480000.0 * sc[8] * x297 + x1012 + x12 - x1541 -
+    x1750 - 903.0 * x444 + 903.0 * x450 + x463 * x92 +
+    (-14000000.0 * sc[10] * x66 - 73400000.0 * sc[1] * x122 -
+     30000000.0 * sc[2] * x122 - 15000000.0 * sc[2] * x66 -
+     40000000.0 * sc[3] * x66 - 50000000.0 * sc[4] * x122 -
+     26480000.0 * sc[7] * x122 - x122 * x428 - x122 * x430 - x122 * x463) *
+      (x133 - x136);
   J[149] =
-    14000000.0 * sc[10] * x33 - 14000000.0 * sc[10] * x359 + sc[1] * x1263 +
-    73400000.0 * sc[1] * x180 + sc[2] * x1161 + 30000000.0 * sc[2] * x180 +
-    15000000.0 * sc[2] * x33 - 15000000.0 * sc[2] * x359 +
-    40000000.0 * sc[3] * x33 - 40000000.0 * sc[3] * x359 +
-    50000000.0 * sc[4] * x180 + sc[4] * x2014 + 26480000.0 * sc[7] * x180 +
-    2107.0 * x1098 + x1122 * x1166 - 2107.0 * x1152 + x1239 + x150 * x180 +
-    x180 * x434 + x180 * x436 + 14000000.0 * x51 + x840 +
-    (-14000000.0 * sc[10] * x65 - 73400000.0 * sc[1] * x120 -
-     30000000.0 * sc[2] * x120 - 15000000.0 * sc[2] * x65 -
-     40000000.0 * sc[3] * x65 - 50000000.0 * sc[4] * x120 -
-     26480000.0 * sc[7] * x120 - x120 * x150 - x120 * x434 - x120 * x436) *
-      (-x145 + x153);
+    refC * x1688 * x436 + 14000000.0 * sc[10] * x32 -
+    14000000.0 * sc[10] * x54 + sc[1] * x1246 + 73400000.0 * sc[1] * x137 +
+    sc[2] * x1217 + 30000000.0 * sc[2] * x137 + 15000000.0 * sc[2] * x32 -
+    15000000.0 * sc[2] * x54 + 40000000.0 * sc[3] * x32 -
+    40000000.0 * sc[3] * x54 + 50000000.0 * sc[4] * x137 + sc[4] * x1995 +
+    26480000.0 * sc[7] * x137 + x1220 + x137 * x428 + x137 * x430 +
+    x137 * x463 - 2107.0 * x444 + 2107.0 * x450 + 14000000.0 * x52 + x832 +
+    (-14000000.0 * sc[10] * x66 - 73400000.0 * sc[1] * x122 -
+     30000000.0 * sc[2] * x122 - 15000000.0 * sc[2] * x66 -
+     40000000.0 * sc[3] * x66 - 50000000.0 * sc[4] * x122 -
+     26480000.0 * sc[7] * x122 - x122 * x428 - x122 * x430 - x122 * x463) *
+      (x150 - x170);
   J[163] =
-    14000000.0 * sc[10] * x191 + 73400000.0 * sc[1] * x347 +
-    15000000.0 * sc[2] * x191 + 30000000.0 * sc[2] * x347 +
-    40000000.0 * sc[3] * x191 + 50000000.0 * sc[4] * x347 +
-    26480000.0 * sc[7] * x347 - 14000000.0 * sc[9] * x260 + x150 * x347 +
-    5070000000000000.0 * x200 * x370 + x2253 + x2256 + x347 * x434 +
-    x347 * x436 +
-    (-14000000.0 * sc[10] * x65 - 73400000.0 * sc[1] * x120 -
-     30000000.0 * sc[2] * x120 - 15000000.0 * sc[2] * x65 -
-     40000000.0 * sc[3] * x65 - 50000000.0 * sc[4] * x120 -
-     26480000.0 * sc[7] * x120 - x120 * x150 - x120 * x434 - x120 * x436) *
-      (-x158 + x187);
+    14000000.0 * sc[10] * x196 + 73400000.0 * sc[1] * x342 +
+    15000000.0 * sc[2] * x196 + 30000000.0 * sc[2] * x342 +
+    40000000.0 * sc[3] * x196 + 50000000.0 * sc[4] * x342 +
+    26480000.0 * sc[7] * x342 - 14000000.0 * sc[9] * x264 + x2235 + x2236 +
+    x342 * x428 + x342 * x430 + x342 * x463 + x806 +
+    (-14000000.0 * sc[10] * x66 - 73400000.0 * sc[1] * x122 -
+     30000000.0 * sc[2] * x122 - 15000000.0 * sc[2] * x66 -
+     40000000.0 * sc[3] * x66 - 50000000.0 * sc[4] * x122 -
+     26480000.0 * sc[7] * x122 - x122 * x428 - x122 * x430 - x122 * x463) *
+      (-x174 + x187);
   J[177] =
-    14000000.0 * sc[10] * x54 - 14000000.0 * sc[10] * x58 +
-    73400000.0 * sc[1] * x115 + 30000000.0 * sc[2] * x115 +
-    15000000.0 * sc[2] * x54 - 15000000.0 * sc[2] * x58 +
-    40000000.0 * sc[3] * x54 - 40000000.0 * sc[3] * x58 +
-    50000000.0 * sc[4] * x115 + 26480000.0 * sc[7] * x115 + x115 * x150 +
-    x115 * x434 + x115 * x436 + x2236 +
-    (-14000000.0 * sc[10] * x65 - 73400000.0 * sc[1] * x120 -
-     30000000.0 * sc[2] * x120 - 15000000.0 * sc[2] * x65 -
-     40000000.0 * sc[3] * x65 - 50000000.0 * sc[4] * x120 -
-     26480000.0 * sc[7] * x120 - x120 * x150 - x120 * x434 - x120 * x436) *
-      (-x166 + x186);
+    14000000.0 * sc[10] * x55 - 14000000.0 * sc[10] * x59 +
+    73400000.0 * sc[1] * x117 + 30000000.0 * sc[2] * x117 +
+    15000000.0 * sc[2] * x55 - 15000000.0 * sc[2] * x59 +
+    40000000.0 * sc[3] * x55 - 40000000.0 * sc[3] * x59 +
+    50000000.0 * sc[4] * x117 + 26480000.0 * sc[7] * x117 + x117 * x428 +
+    x117 * x430 + x117 * x463 + x2217 +
+    (-14000000.0 * sc[10] * x66 - 73400000.0 * sc[1] * x122 -
+     30000000.0 * sc[2] * x122 - 15000000.0 * sc[2] * x66 -
+     40000000.0 * sc[3] * x66 - 50000000.0 * sc[4] * x122 -
+     26480000.0 * sc[7] * x122 - x122 * x428 - x122 * x430 - x122 * x463) *
+      (-x168 + x186);
   J[10] =
-    -14000000.0 * sc[10] * x197 + 14000000.0 * sc[10] * x201 +
-    30000000.0 * sc[2] * x181 - 1204.0 * x1098 + 1204.0 * x1152 +
-    (14000000.0 * sc[10] * x65 - 30000000.0 * sc[2] * x120) * (-x336 + x371);
+    -14000000.0 * sc[10] * x194 + 14000000.0 * sc[10] * x201 +
+    30000000.0 * sc[2] * x138 + 1204.0 * x444 - 1204.0 * x450 +
+    (14000000.0 * sc[10] * x66 - 30000000.0 * sc[2] * x122) * (-x337 + x371);
   J[24] =
-    -sc[10] * x1263 + 14000000.0 * sc[10] * x215 - 30000000.0 * sc[10] * x294 -
-    14000000.0 * sc[10] * x404 + 30000000.0 * sc[2] * x210 + x2278 +
-    (14000000.0 * sc[10] * x65 - 30000000.0 * sc[2] * x120) * (x124 - x389);
+    -sc[10] * x1246 + 14000000.0 * sc[10] * x204 - 30000000.0 * sc[10] * x294 -
+    14000000.0 * sc[10] * x399 + 30000000.0 * sc[2] * x212 + x2258 +
+    (14000000.0 * sc[10] * x66 - 30000000.0 * sc[2] * x122) * (x144 - x386);
   J[38] =
-    -sc[10] * x1161 - 14000000.0 * sc[10] * x219 + 14000000.0 * sc[10] * x283 +
-    sc[9] * x1140 * x1166 + x1366 + x2278 +
-    (14000000.0 * sc[10] * x65 - 30000000.0 * sc[2] * x120) * (-x413 + x421);
+    -sc[10] * x1217 - 14000000.0 * sc[10] * x216 + 14000000.0 * sc[10] * x278 +
+    sc[9] * x1688 * x17 + x1349 + x2258 +
+    (14000000.0 * sc[10] * x66 - 30000000.0 * sc[2] * x122) * (-x406 + x414);
   J[52] =
-    -14000000.0 * sc[10] * x288 + 14000000.0 * sc[10] * x335 +
-    30000000.0 * sc[2] * x275 - 3612.0 * x1098 + 3612.0 * x1152 + x1322 +
-    (14000000.0 * sc[10] * x65 - 30000000.0 * sc[2] * x120) * (-x427 + x432);
+    -14000000.0 * sc[10] * x287 + 14000000.0 * sc[10] * x319 +
+    30000000.0 * sc[2] * x358 + x1708 + 3612.0 * x444 - 3612.0 * x450 +
+    (14000000.0 * sc[10] * x66 - 30000000.0 * sc[2] * x122) * (-x420 + x425);
   J[66] =
-    14000000.0 * sc[10] * x130 - sc[10] * x2014 - 14000000.0 * sc[10] * x337 +
-    30000000.0 * sc[2] * x368 + x1404 + x2278 +
-    (14000000.0 * sc[10] * x65 - 30000000.0 * sc[2] * x120) * (x113 - x437);
+    -sc[10] * x1995 - 14000000.0 * sc[10] * x336 + 14000000.0 * sc[10] * x338 +
+    30000000.0 * sc[2] * x367 + x1387 + x2258 +
+    (14000000.0 * sc[10] * x66 - 30000000.0 * sc[2] * x122) * (-x431 + x78);
   J[80] =
-    -14000000.0 * sc[10] * x341 + 14000000.0 * sc[10] * x343 +
-    30000000.0 * sc[2] * x369 - 3612.0 * x1098 + 3612.0 * x1152 +
-    (14000000.0 * sc[10] * x65 - 30000000.0 * sc[2] * x120) * (x456 - x464);
+    -14000000.0 * sc[10] * x102 + 14000000.0 * sc[10] * x340 +
+    30000000.0 * sc[2] * x368 + 3612.0 * x444 - 3612.0 * x450 +
+    (14000000.0 * sc[10] * x66 - 30000000.0 * sc[2] * x122) * (x181 - x453);
   J[94] =
-    -14000000.0 * sc[10] * x486 + 14000000.0 * sc[10] * x84 +
-    30000000.0 * sc[2] * x279 + sc[9] * x2055 + x2278 +
-    (14000000.0 * sc[10] * x65 - 30000000.0 * sc[2] * x120) * (-x478 + x487);
+    14000000.0 * sc[10] * x166 - 14000000.0 * sc[10] * x473 +
+    30000000.0 * sc[2] * x282 + sc[9] * x2036 + x2258 +
+    (14000000.0 * sc[10] * x66 - 30000000.0 * sc[2] * x122) * (-x465 + x474);
   J[108] =
-    -14000000.0 * sc[10] * x495 + 14000000.0 * sc[10] * x84 +
-    30000000.0 * sc[2] * x377 + x2278 +
-    (14000000.0 * sc[10] * x65 - 30000000.0 * sc[2] * x120) * (x316 - x490);
+    14000000.0 * sc[10] * x166 - 14000000.0 * sc[10] * x482 +
+    30000000.0 * sc[2] * x369 + x2258 +
+    (14000000.0 * sc[10] * x66 - 30000000.0 * sc[2] * x122) * (x330 - x477);
   J[122] =
-    -14000000.0 * sc[10] * x346 + 14000000.0 * sc[10] * x349 +
-    30000000.0 * sc[2] * x380 - 1204.0 * x1098 + 1204.0 * x1152 +
-    (14000000.0 * sc[10] * x65 - 30000000.0 * sc[2] * x120) * (-x501 + x507);
+    14000000.0 * sc[10] * x155 - 14000000.0 * sc[10] * x348 +
+    30000000.0 * sc[2] * x374 + 1204.0 * x444 - 1204.0 * x450 +
+    (14000000.0 * sc[10] * x66 - 30000000.0 * sc[2] * x122) * (-x488 + x494);
   J[136] =
-    -14000000.0 * sc[10] * x353 + 14000000.0 * sc[10] * x354 +
-    14000000.0 * sc[11] * x260 + sc[2] * x1140 * x1166 +
-    30000000.0 * sc[2] * x73 + sc[6] * x2055 - 903.0 * x1098 + 903.0 * x1152 +
-    x1562 + x1770 +
-    (14000000.0 * sc[10] * x65 - 30000000.0 * sc[2] * x120) * (x122 - x157);
+    -14000000.0 * sc[10] * x350 + 14000000.0 * sc[10] * x353 +
+    14000000.0 * sc[11] * x264 + sc[2] * x1688 * x17 +
+    30000000.0 * sc[2] * x92 + sc[6] * x2036 + x1541 + x1750 + 903.0 * x444 -
+    903.0 * x450 +
+    (14000000.0 * sc[10] * x66 - 30000000.0 * sc[2] * x122) * (x133 - x136);
   J[150] =
-    -14000000.0 * sc[10] * x33 + 14000000.0 * sc[10] * x359 - sc[1] * x1263 -
-    30000000.0 * sc[1] * x294 - sc[2] * x1161 + 30000000.0 * sc[2] * x180 -
-    sc[4] * x2014 - 2107.0 * x1098 - x1122 * x1166 + 2107.0 * x1152 -
-    14000000.0 * x51 +
-    (14000000.0 * sc[10] * x65 - 30000000.0 * sc[2] * x120) * (-x145 + x153);
+    -refC * x1688 * x436 - 14000000.0 * sc[10] * x32 +
+    14000000.0 * sc[10] * x54 - sc[1] * x1246 - 30000000.0 * sc[1] * x294 -
+    sc[2] * x1217 + 30000000.0 * sc[2] * x137 - sc[4] * x1995 + 2107.0 * x444 -
+    2107.0 * x450 - 14000000.0 * x52 +
+    (14000000.0 * sc[10] * x66 - 30000000.0 * sc[2] * x122) * (x150 - x170);
   J[164] =
-    -14000000.0 * sc[10] * x191 + 14000000.0 * sc[10] * x84 +
-    30000000.0 * sc[2] * x347 + 14000000.0 * sc[9] * x260 + x2278 +
-    (14000000.0 * sc[10] * x65 - 30000000.0 * sc[2] * x120) * (-x158 + x187);
+    14000000.0 * sc[10] * x166 - 14000000.0 * sc[10] * x196 +
+    30000000.0 * sc[2] * x342 + 14000000.0 * sc[9] * x264 + x2258 +
+    (14000000.0 * sc[10] * x66 - 30000000.0 * sc[2] * x122) * (-x174 + x187);
   J[178] =
-    -14000000.0 * sc[10] * x54 + 14000000.0 * sc[10] * x58 +
-    30000000.0 * sc[2] * x115 + x2278 +
-    (14000000.0 * sc[10] * x65 - 30000000.0 * sc[2] * x120) * (-x166 + x186);
-  J[11] = 14000000.0 * sc[10] * x197 - 14000000.0 * sc[10] * x201 -
-          20000000.0 * sc[11] * x234 + 20000000.0 * sc[1] * x311 +
-          10000000.0 * sc[2] * x311 + 5000000.0 * sc[4] * x311 -
-          20000000.0 * sc[6] * x336 + 20000000.0 * sc[6] * x371 + sc[9] * x63 +
-          x1172 + x135 * x181 + x181 * x420 + x181 * x476 + x181 * x485 +
-          x181 * x79 + x311 * x87 + x826 +
-          (-14000000.0 * sc[10] * x65 - 30000000.0 * sc[4] * x65 - x120 * x135 -
-           x120 * x243 - x120 * x420 - x120 * x476 - x120 * x485 - x120 * x79) *
-            (-x336 + x371) +
-          (-20000000.0 * sc[1] * x42 - 10000000.0 * sc[2] * x42 -
-           5000000.0 * sc[4] * x42 - x42 * x471 - x42 * x87) *
-            (x197 - x201 + (-x65) * (-x336 + x371));
-  J[25] = -14000000.0 * sc[10] * x215 + 14000000.0 * sc[10] * x404 +
-          20000000.0 * sc[1] * x23 + 10000000.0 * sc[2] * x23 +
-          5000000.0 * sc[4] * x23 + 20000000.0 * sc[6] * x124 -
-          20000000.0 * sc[6] * x389 + x1310 + x1323 + x135 * x210 +
-          1350000000000.0 * x15 * x412 * x777 + x210 * x420 + x210 * x476 +
-          x210 * x485 + x210 * x79 + x23 * x87 - 20000000.0 * x244 + x888 -
-          20000000.0 * x900 +
-          (-14000000.0 * sc[10] * x65 - 30000000.0 * sc[4] * x65 - x120 * x135 -
-           x120 * x243 - x120 * x420 - x120 * x476 - x120 * x485 - x120 * x79) *
-            (x124 - x389) +
-          (-20000000.0 * sc[1] * x42 - 10000000.0 * sc[2] * x42 -
-           5000000.0 * sc[4] * x42 - x42 * x471 - x42 * x87) *
-            (-x215 + x404 + (-x65) * (x124 - x389));
-  J[39] = 14000000.0 * sc[10] * x219 - 14000000.0 * sc[10] * x283 -
-          sc[11] * x1236 + 20000000.0 * sc[1] * x36 + 5000000.0 * sc[4] * x36 +
-          x1323 + x135 * x361 + x1375 + x1989 + x36 * x87 + x361 * x420 +
-          x361 * x476 + x361 * x485 + x888 +
-          (-14000000.0 * sc[10] * x65 - 30000000.0 * sc[4] * x65 - x120 * x135 -
-           x120 * x243 - x120 * x420 - x120 * x476 - x120 * x485 - x120 * x79) *
-            (-x413 + x421) +
-          (-20000000.0 * sc[1] * x42 - 10000000.0 * sc[2] * x42 -
-           5000000.0 * sc[4] * x42 - x42 * x471 - x42 * x87) *
-            (x219 - x283 + (-x65) * (-x413 + x421));
-  J[53] = 14000000.0 * sc[10] * x288 - 14000000.0 * sc[10] * x335 -
-          sc[11] * x1844 + 20000000.0 * sc[1] * x381 +
-          5000000.0 * sc[4] * x381 +
-          18000000.0 * x1155 * exp(-452.89758014888923 * invT) + x1323 +
-          x135 * x275 + x1402 + x2000 + x275 * x420 + x275 * x476 +
-          x275 * x485 + x381 * x87 + x888 +
-          (-14000000.0 * sc[10] * x65 - 30000000.0 * sc[4] * x65 - x120 * x135 -
-           x120 * x243 - x120 * x420 - x120 * x476 - x120 * x485 - x120 * x79) *
-            (-x427 + x432) +
-          (-20000000.0 * sc[1] * x42 - 10000000.0 * sc[2] * x42 -
-           5000000.0 * sc[4] * x42 - x42 * x471 - x42 * x87) *
-            (x288 - x335 + (-x65) * (-x427 + x432));
-  J[67] = -14000000.0 * sc[10] * x130 + 14000000.0 * sc[10] * x337 +
-          20000000.0 * sc[1] * x387 + 5000000.0 * sc[4] * x387 + x1323 +
-          x135 * x368 + x1432 + x2032 - 5000000.0 * x244 + x368 * x420 +
-          x368 * x476 + x368 * x485 + x387 * x87 + x473 * x777 + x888 -
-          5000000.0 * x900 +
-          (-14000000.0 * sc[10] * x65 - 30000000.0 * sc[4] * x65 - x120 * x135 -
-           x120 * x243 - x120 * x420 - x120 * x476 - x120 * x485 - x120 * x79) *
-            (x113 - x437) +
-          (-20000000.0 * sc[1] * x42 - 10000000.0 * sc[2] * x42 -
-           5000000.0 * sc[4] * x42 - x42 * x471 - x42 * x87) *
-            (-x130 + x337 + (-x65) * (x113 - x437));
-  J[81] = 14000000.0 * sc[10] * x341 - 14000000.0 * sc[10] * x343 -
-          5000000.0 * sc[11] * x225 + 20000000.0 * sc[1] * x388 +
-          8100000000000.0 * sc[1] * x412 * x777 + 5000000.0 * sc[4] * x388 -
-          x1184 * x1447 + 1.0032110091743119e+19 * x1186 * x1188 -
-          1.0032110091743119e+19 * x1186 * x1208 + x135 * x369 + x1447 * x76 +
-          x18 + x183 * x815 * x955 - x183 * x832 * x955 + x2051 -
-          8100000000000.0 * x281 * x396 + x369 * x420 + x369 * x476 +
-          x369 * x485 + x388 * x87 - 3.042e+16 * x815 -
-          3.5867302325581395e+30 * x817 * x820 +
-          3.5867302325581395e+30 * x817 * x837 + 3.042e+16 * x832 +
-          (-14000000.0 * sc[10] * x65 - 30000000.0 * sc[4] * x65 - x120 * x135 -
-           x120 * x243 - x120 * x420 - x120 * x476 - x120 * x485 - x120 * x79) *
-            (x456 - x464) +
-          (-20000000.0 * sc[1] * x42 - 10000000.0 * sc[2] * x42 -
-           5000000.0 * sc[4] * x42 - x42 * x471 - x42 * x87) *
-            (x341 - x343 + (-x65) * (x456 - x464));
-  J[95] = 14000000.0 * sc[10] * x486 - sc[11] * x1882 +
-          20000000.0 * sc[1] * x223 + 5000000.0 * sc[4] * x223 -
-          30000000.0 * sc[4] * x84 + x1323 + x135 * x279 + x1516 + x2068 +
-          x223 * x87 + x2253 + x279 * x420 + x279 * x476 + x279 * x485 +
-          x53 * x777 + x888 +
-          (-14000000.0 * sc[10] * x65 - 30000000.0 * sc[4] * x65 - x120 * x135 -
-           x120 * x243 - x120 * x420 - x120 * x476 - x120 * x485 - x120 * x79) *
-            (-x478 + x487) +
-          (-20000000.0 * sc[1] * x42 - 10000000.0 * sc[2] * x42 -
-           5000000.0 * sc[4] * x42 - x42 * x471 - x42 * x87) *
-            (x486 - x84 + (-x65) * (-x478 + x487));
+    -14000000.0 * sc[10] * x55 + 14000000.0 * sc[10] * x59 +
+    30000000.0 * sc[2] * x117 + x2258 +
+    (14000000.0 * sc[10] * x66 - 30000000.0 * sc[2] * x122) * (-x168 + x186);
+  J[11] = 14000000.0 * sc[10] * x194 - 14000000.0 * sc[10] * x201 -
+          20000000.0 * sc[11] * x229 + 20000000.0 * sc[1] * x310 +
+          10000000.0 * sc[2] * x310 + 5000000.0 * sc[4] * x310 -
+          20000000.0 * sc[6] * x337 + 20000000.0 * sc[6] * x371 + sc[9] * x838 +
+          x106 * x310 + x1185 + x126 * x138 + x138 * x36 + x138 * x413 +
+          x138 * x460 + x138 * x472 + x451 +
+          (-14000000.0 * sc[10] * x66 - 30000000.0 * sc[4] * x66 - x122 * x126 -
+           x122 * x240 - x122 * x36 - x122 * x413 - x122 * x460 - x122 * x472) *
+            (-x337 + x371) +
+          (-20000000.0 * sc[1] * x43 - 10000000.0 * sc[2] * x43 -
+           5000000.0 * sc[4] * x43 - x106 * x43 - x43 * x454) *
+            (x194 - x201 + (-x66) * (-x337 + x371));
+  J[25] = -14000000.0 * sc[10] * x204 + 14000000.0 * sc[10] * x399 +
+          20000000.0 * sc[1] * x233 + 10000000.0 * sc[2] * x233 +
+          5000000.0 * sc[4] * x233 + 20000000.0 * sc[6] * x144 -
+          20000000.0 * sc[6] * x386 + x106 * x233 +
+          1350000000000.0 * x1180 * x13 + x126 * x212 + x1291 + x1303 + x1315 +
+          x212 * x36 + x212 * x413 + x212 * x460 + x212 * x472 -
+          20000000.0 * x241 - 20000000.0 * x890 +
+          (-14000000.0 * sc[10] * x66 - 30000000.0 * sc[4] * x66 - x122 * x126 -
+           x122 * x240 - x122 * x36 - x122 * x413 - x122 * x460 - x122 * x472) *
+            (x144 - x386) +
+          (-20000000.0 * sc[1] * x43 - 10000000.0 * sc[2] * x43 -
+           5000000.0 * sc[4] * x43 - x106 * x43 - x43 * x454) *
+            (-x204 + x399 + (-x66) * (x144 - x386));
+  J[39] = 14000000.0 * sc[10] * x216 - 14000000.0 * sc[10] * x278 -
+          sc[11] * x1704 + 20000000.0 * sc[1] * x378 +
+          5000000.0 * sc[4] * x378 + x106 * x378 + x1303 + x1315 + x1358 +
+          x1970 + x272 * x36 + x272 * x413 + x272 * x460 + x272 * x472 +
+          (-14000000.0 * sc[10] * x66 - 30000000.0 * sc[4] * x66 - x122 * x126 -
+           x122 * x240 - x122 * x36 - x122 * x413 - x122 * x460 - x122 * x472) *
+            (-x406 + x414) +
+          (-20000000.0 * sc[1] * x43 - 10000000.0 * sc[2] * x43 -
+           5000000.0 * sc[4] * x43 - x106 * x43 - x43 * x454) *
+            (x216 - x278 + (-x66) * (-x406 + x414));
+  J[53] = 14000000.0 * sc[10] * x287 - 14000000.0 * sc[10] * x319 -
+          sc[11] * x1825 + 20000000.0 * sc[1] * x384 +
+          5000000.0 * sc[4] * x384 + x106 * x384 +
+          18000000.0 * x1142 * exp(-452.89758014888923 * invT) + x1303 + x1315 +
+          x1385 + x1981 + x358 * x36 + x358 * x413 + x358 * x460 + x358 * x472 +
+          (-14000000.0 * sc[10] * x66 - 30000000.0 * sc[4] * x66 - x122 * x126 -
+           x122 * x240 - x122 * x36 - x122 * x413 - x122 * x460 - x122 * x472) *
+            (-x420 + x425) +
+          (-20000000.0 * sc[1] * x43 - 10000000.0 * sc[2] * x43 -
+           5000000.0 * sc[4] * x43 - x106 * x43 - x43 * x454) *
+            (x287 - x319 + (-x66) * (-x420 + x425));
+  J[67] = 14000000.0 * sc[10] * x336 - 14000000.0 * sc[10] * x338 +
+          20000000.0 * sc[1] * x385 + 5000000.0 * sc[4] * x385 + x106 * x385 +
+          x1303 + x1315 + x1414 + x2013 - 5000000.0 * x241 + x36 * x367 +
+          x367 * x413 + x367 * x460 + x367 * x472 + x458 * x64 -
+          5000000.0 * x890 +
+          (-14000000.0 * sc[10] * x66 - 30000000.0 * sc[4] * x66 - x122 * x126 -
+           x122 * x240 - x122 * x36 - x122 * x413 - x122 * x460 - x122 * x472) *
+            (-x431 + x78) +
+          (-20000000.0 * sc[1] * x43 - 10000000.0 * sc[2] * x43 -
+           5000000.0 * sc[4] * x43 - x106 * x43 - x43 * x454) *
+            (x336 - x338 + (-x66) * (-x431 + x78));
+  J[81] = 14000000.0 * sc[10] * x102 - 14000000.0 * sc[10] * x340 -
+          5000000.0 * sc[11] * x222 + 8100000000000.0 * sc[1] * x1180 +
+          20000000.0 * sc[1] * x387 + 5000000.0 * sc[4] * x387 + x106 * x387 -
+          x1188 * x1431 - 1.0032110091743119e+19 * x1195 * x1197 +
+          1.0032110091743119e+19 * x1195 * x90 + x1431 * x95 +
+          x200 * (12.0 * x383 + 1.68 * x800) + x2032 -
+          3.5867302325581395e+30 * x209 * x370 - 8100000000000.0 * x285 * x393 +
+          x36 * x368 + x368 * x413 + x368 * x460 + x368 * x472 +
+          3.5867302325581395e+30 * x370 * x823 + x452 +
+          3.042e+16 * x805 * x809 - 3.042e+16 * x805 * x817 -
+          x813 * (12.0 * x383 + 1.68 * x800) +
+          (-14000000.0 * sc[10] * x66 - 30000000.0 * sc[4] * x66 - x122 * x126 -
+           x122 * x240 - x122 * x36 - x122 * x413 - x122 * x460 - x122 * x472) *
+            (x181 - x453) +
+          (-20000000.0 * sc[1] * x43 - 10000000.0 * sc[2] * x43 -
+           5000000.0 * sc[4] * x43 - x106 * x43 - x43 * x454) *
+            (x102 - x340 + (-x66) * (x181 - x453));
+  J[95] = 14000000.0 * sc[10] * x473 - sc[11] * x87 +
+          20000000.0 * sc[1] * x226 - 30000000.0 * sc[4] * x166 +
+          5000000.0 * sc[4] * x226 + x106 * x226 + x1303 + x1315 + x1493 +
+          x2049 + x2235 + x282 * x36 + x282 * x413 + x282 * x460 + x282 * x472 +
+          x464 * x64 +
+          (-14000000.0 * sc[10] * x66 - 30000000.0 * sc[4] * x66 - x122 * x126 -
+           x122 * x240 - x122 * x36 - x122 * x413 - x122 * x460 - x122 * x472) *
+            (-x465 + x474) +
+          (-20000000.0 * sc[1] * x43 - 10000000.0 * sc[2] * x43 -
+           5000000.0 * sc[4] * x43 - x106 * x43 - x43 * x454) *
+            (-x166 + x473 + (-x66) * (-x465 + x474));
   J[109] =
-    14000000.0 * sc[10] * x495 - sc[11] * x2200 + 20000000.0 * sc[1] * x390 +
-    5000000.0 * sc[4] * x390 - 30000000.0 * sc[4] * x84 + x1323 + x135 * x377 +
-    x1537 + x2076 + x2253 + x377 * x420 + x377 * x476 + x377 * x485 +
-    x390 * x87 + x888 +
-    (-14000000.0 * sc[10] * x65 - 30000000.0 * sc[4] * x65 - x120 * x135 -
-     x120 * x243 - x120 * x420 - x120 * x476 - x120 * x485 - x120 * x79) *
-      (x316 - x490) +
-    (-20000000.0 * sc[1] * x42 - 10000000.0 * sc[2] * x42 -
-     5000000.0 * sc[4] * x42 - x42 * x471 - x42 * x87) *
-      (x495 - x84 + (-x65) * (x316 - x490));
+    14000000.0 * sc[10] * x482 - sc[11] * x2181 + 20000000.0 * sc[1] * x392 -
+    30000000.0 * sc[4] * x166 + 5000000.0 * sc[4] * x392 + x106 * x392 + x1303 +
+    x1315 + x1515 + x2057 + x2235 + x36 * x369 + x369 * x413 + x369 * x460 +
+    x369 * x472 +
+    (-14000000.0 * sc[10] * x66 - 30000000.0 * sc[4] * x66 - x122 * x126 -
+     x122 * x240 - x122 * x36 - x122 * x413 - x122 * x460 - x122 * x472) *
+      (x330 - x477) +
+    (-20000000.0 * sc[1] * x43 - 10000000.0 * sc[2] * x43 -
+     5000000.0 * sc[4] * x43 - x106 * x43 - x43 * x454) *
+      (-x166 + x482 + (-x66) * (x330 - x477));
   J[123] =
-    14000000.0 * sc[10] * x346 - 14000000.0 * sc[10] * x349 +
-    20000000.0 * sc[1] * x203 + 10000000.0 * sc[2] * x203 +
-    5000000.0 * sc[4] * x203 - 20000000.0 * sc[6] * x501 +
-    20000000.0 * sc[6] * x507 + x135 * x380 + x1559 + x203 * x87 + x380 * x420 +
-    x380 * x476 + x380 * x485 + x380 * x79 + x68 * x777 + x826 +
-    (-14000000.0 * sc[10] * x65 - 30000000.0 * sc[4] * x65 - x120 * x135 -
-     x120 * x243 - x120 * x420 - x120 * x476 - x120 * x485 - x120 * x79) *
-      (-x501 + x507) +
-    (-20000000.0 * sc[1] * x42 - 10000000.0 * sc[2] * x42 -
-     5000000.0 * sc[4] * x42 - x42 * x471 - x42 * x87) *
-      (x346 - x349 + (-x65) * (-x501 + x507));
+    -14000000.0 * sc[10] * x155 + 14000000.0 * sc[10] * x348 +
+    20000000.0 * sc[1] * x206 + 10000000.0 * sc[2] * x206 +
+    5000000.0 * sc[4] * x206 - 20000000.0 * sc[6] * x488 +
+    20000000.0 * sc[6] * x494 + x106 * x206 + x1185 + x126 * x374 + x1537 +
+    x36 * x374 + x374 * x413 + x374 * x460 + x374 * x472 + x64 * x69 +
+    (-14000000.0 * sc[10] * x66 - 30000000.0 * sc[4] * x66 - x122 * x126 -
+     x122 * x240 - x122 * x36 - x122 * x413 - x122 * x460 - x122 * x472) *
+      (-x488 + x494) +
+    (-20000000.0 * sc[1] * x43 - 10000000.0 * sc[2] * x43 -
+     5000000.0 * sc[4] * x43 - x106 * x43 - x43 * x454) *
+      (-x155 + x348 + (-x66) * (-x488 + x494));
   J[137] =
-    sc[0] * x63 + 14000000.0 * sc[10] * x353 - 14000000.0 * sc[10] * x354 -
-    14000000.0 * sc[11] * x260 + 20000000.0 * sc[1] * x205 +
-    10000000.0 * sc[2] * x205 + 5000000.0 * sc[4] * x205 +
-    20000000.0 * sc[6] * x122 - 20000000.0 * sc[6] * x157 +
-    2025000000000.0 * x1181 - x1184 * x397 +
-    2.5080275229357798e+18 * x1186 * x1188 -
-    2.5080275229357798e+18 * x1186 * x1208 + x135 * x73 + x183 * x217 * x815 -
-    x183 * x217 * x832 + x205 * x87 + x25 - 2025000000000.0 * x281 * x396 +
-    x397 * x76 + x420 * x73 + x476 * x73 + x485 * x73 + x73 * x79 -
-    7605000000000000.0 * x815 - 8.9668255813953487e+29 * x817 * x820 +
-    8.9668255813953487e+29 * x817 * x837 + 7605000000000000.0 * x832 +
-    (-14000000.0 * sc[10] * x65 - 30000000.0 * sc[4] * x65 - x120 * x135 -
-     x120 * x243 - x120 * x420 - x120 * x476 - x120 * x485 - x120 * x79) *
-      (x122 - x157) +
-    (-20000000.0 * sc[1] * x42 - 10000000.0 * sc[2] * x42 -
-     5000000.0 * sc[4] * x42 - x42 * x471 - x42 * x87) *
-      (x353 - x354 + (-x65) * (x122 - x157));
+    sc[0] * x838 + 14000000.0 * sc[10] * x350 - 14000000.0 * sc[10] * x353 -
+    14000000.0 * sc[11] * x264 + 2025000000000.0 * sc[1] * x1180 +
+    20000000.0 * sc[1] * x208 + 10000000.0 * sc[2] * x208 +
+    5000000.0 * sc[4] * x208 + sc[5] * x130 * x92 + 20000000.0 * sc[6] * x133 -
+    20000000.0 * sc[6] * x136 + x106 * x208 - x1188 * x124 -
+    2.5080275229357798e+18 * x1195 * x1197 +
+    2.5080275229357798e+18 * x1195 * x90 + x124 * x95 +
+    x200 * (3.0 * x383 + 0.42 * x800) - 8.9668255813953487e+29 * x209 * x370 +
+    x232 - 2025000000000.0 * x285 * x393 + x36 * x92 +
+    8.9668255813953487e+29 * x370 * x823 + x413 * x92 + x460 * x92 +
+    x472 * x92 + 7605000000000000.0 * x805 * x809 -
+    7605000000000000.0 * x805 * x817 - x813 * (3.0 * x383 + 0.42 * x800) +
+    (-14000000.0 * sc[10] * x66 - 30000000.0 * sc[4] * x66 - x122 * x126 -
+     x122 * x240 - x122 * x36 - x122 * x413 - x122 * x460 - x122 * x472) *
+      (x133 - x136) +
+    (-20000000.0 * sc[1] * x43 - 10000000.0 * sc[2] * x43 -
+     5000000.0 * sc[4] * x43 - x106 * x43 - x43 * x454) *
+      (x350 - x353 + (-x66) * (x133 - x136));
   J[151] =
-    14000000.0 * sc[10] * x33 - 14000000.0 * sc[10] * x359 +
-    20000000.0 * sc[1] * x203 + 10000000.0 * sc[2] * x203 +
-    5000000.0 * sc[4] * x203 - 20000000.0 * sc[6] * x145 +
-    20000000.0 * sc[6] * x153 + x135 * x180 + x180 * x420 + x180 * x476 +
-    x180 * x485 + x180 * x79 + x203 * x87 + x461 + 14000000.0 * x51 + x826 +
-    (-14000000.0 * sc[10] * x65 - 30000000.0 * sc[4] * x65 - x120 * x135 -
-     x120 * x243 - x120 * x420 - x120 * x476 - x120 * x485 - x120 * x79) *
-      (-x145 + x153) +
-    (-20000000.0 * sc[1] * x42 - 10000000.0 * sc[2] * x42 -
-     5000000.0 * sc[4] * x42 - x42 * x471 - x42 * x87) *
-      (x33 - x359 + (-x65) * (-x145 + x153));
+    14000000.0 * sc[10] * x32 - 14000000.0 * sc[10] * x54 +
+    20000000.0 * sc[1] * x206 + 10000000.0 * sc[2] * x206 +
+    5000000.0 * sc[4] * x206 + 20000000.0 * sc[6] * x150 -
+    20000000.0 * sc[6] * x170 + x106 * x206 + x1185 + x126 * x137 + x137 * x36 +
+    x137 * x413 + x137 * x460 + x137 * x472 + x424 + 14000000.0 * x52 +
+    (-14000000.0 * sc[10] * x66 - 30000000.0 * sc[4] * x66 - x122 * x126 -
+     x122 * x240 - x122 * x36 - x122 * x413 - x122 * x460 - x122 * x472) *
+      (x150 - x170) +
+    (-20000000.0 * sc[1] * x43 - 10000000.0 * sc[2] * x43 -
+     5000000.0 * sc[4] * x43 - x106 * x43 - x43 * x454) *
+      (x32 - x54 + (-x66) * (x150 - x170));
   J[165] =
-    -20000000.0 * sc[0] * x234 + 14000000.0 * sc[10] * x191 +
-    20000000.0 * sc[1] * x362 - sc[2] * x1236 - sc[3] * x1844 +
-    5000000.0 * sc[4] * x362 - 30000000.0 * sc[4] * x84 -
-    5000000.0 * sc[5] * x225 - sc[6] * x1882 - sc[7] * x2200 -
-    14000000.0 * sc[9] * x260 + x1323 + x135 * x347 -
-    5070000000000000.0 * x200 * x370 - 1350000000000.0 * x200 * x396 + x2137 +
-    x2253 + x347 * x420 + x347 * x476 + x347 * x485 + x362 * x87 + x445 + x888 +
-    (-14000000.0 * sc[10] * x65 - 30000000.0 * sc[4] * x65 - x120 * x135 -
-     x120 * x243 - x120 * x420 - x120 * x476 - x120 * x485 - x120 * x79) *
-      (-x158 + x187) +
-    (-20000000.0 * sc[1] * x42 - 10000000.0 * sc[2] * x42 -
-     5000000.0 * sc[4] * x42 - x42 * x471 - x42 * x87) *
-      (x191 - x84 + (-x65) * (-x158 + x187));
+    -20000000.0 * sc[0] * x229 + 14000000.0 * sc[10] * x196 +
+    20000000.0 * sc[1] * x362 - sc[2] * x1704 - sc[3] * x1825 -
+    30000000.0 * sc[4] * x166 + 5000000.0 * sc[4] * x362 -
+    5000000.0 * sc[5] * x222 - sc[6] * x87 - sc[7] * x2181 -
+    14000000.0 * sc[9] * x264 + x106 * x362 + x1099 + x1303 + x1315 -
+    1350000000000.0 * x203 * x393 + x2118 + x2235 + x342 * x36 + x342 * x413 +
+    x342 * x460 + x342 * x472 - x806 +
+    (-14000000.0 * sc[10] * x66 - 30000000.0 * sc[4] * x66 - x122 * x126 -
+     x122 * x240 - x122 * x36 - x122 * x413 - x122 * x460 - x122 * x472) *
+      (-x174 + x187) +
+    (-20000000.0 * sc[1] * x43 - 10000000.0 * sc[2] * x43 -
+     5000000.0 * sc[4] * x43 - x106 * x43 - x43 * x454) *
+      (-x166 + x196 + (-x66) * (-x174 + x187));
   J[179] =
-    14000000.0 * sc[10] * x54 - 14000000.0 * sc[10] * x58 +
-    20000000.0 * sc[1] * x40 + 10000000.0 * sc[2] * x40 +
-    5000000.0 * sc[4] * x40 - 20000000.0 * sc[6] * x166 +
-    20000000.0 * sc[6] * x186 + x115 * x135 + x115 * x420 + x115 * x476 +
-    x115 * x485 + x115 * x79 + x40 * x87 + x463 + x888 +
-    (-14000000.0 * sc[10] * x65 - 30000000.0 * sc[4] * x65 - x120 * x135 -
-     x120 * x243 - x120 * x420 - x120 * x476 - x120 * x485 - x120 * x79) *
-      (-x166 + x186) +
-    (-20000000.0 * sc[1] * x42 - 10000000.0 * sc[2] * x42 -
-     5000000.0 * sc[4] * x42 - x42 * x471 - x42 * x87) *
-      (x54 - x58 + (-x65) * (-x166 + x186));
+    14000000.0 * sc[10] * x55 - 14000000.0 * sc[10] * x59 +
+    20000000.0 * sc[1] * x41 + 10000000.0 * sc[2] * x41 +
+    5000000.0 * sc[4] * x41 - 20000000.0 * sc[6] * x168 +
+    20000000.0 * sc[6] * x186 + x106 * x41 + x117 * x126 + x117 * x36 +
+    x117 * x413 + x117 * x460 + x117 * x472 + x1315 + x16 +
+    (-14000000.0 * sc[10] * x66 - 30000000.0 * sc[4] * x66 - x122 * x126 -
+     x122 * x240 - x122 * x36 - x122 * x413 - x122 * x460 - x122 * x472) *
+      (-x168 + x186) +
+    (-20000000.0 * sc[1] * x43 - 10000000.0 * sc[2] * x43 -
+     5000000.0 * sc[4] * x43 - x106 * x43 - x43 * x454) *
+      (x55 - x59 + (-x66) * (-x168 + x186));
   J[12] = 0;
   J[26] = 0;
   J[40] = 0;
@@ -10167,32 +10214,19 @@ aJacobian_csr(
   amrex::Abort("aJacobian_csr is not available for this mechanism");
 }
 
-// the compressed sparse row (CSR) pattern of aJacobian_csr, base 0:
-// the values of row i are entries row_ptr[i] to row_ptr[i+1]-1 of
+// the compressed sparse row (CSR) pattern of aJacobian_csr (JacobianCSR),
+// base 0: the values of row i are entries row_ptr[i] to row_ptr[i+1]-1 of
 // aJacobian_csr, and col_idx holds the column of each. Rows dwdot[k]/dt then
 // dTdot, columns d/d[k] then d/dT; row_ptr has NUM_SPECIES+2 entries.
-constexpr int NUM_JAC_ENTRIES = 196;
+constexpr int NUM_JAC_ENTRIES = JacobianCSR::nnz;
 inline void
 aJacobian_csr_pattern(int* row_ptr, int* col_idx)
 {
-  constexpr int rp[15] = {0,   14,  28,  42,  56,  70,  84, 98,
-                          112, 126, 140, 154, 168, 182, 196};
-  constexpr int ci[196] = {
-    0, 1, 2, 3,  4,  5,  6,  7, 8, 9, 10, 11, 12, 13, 0, 1, 2, 3,  4,  5,  6,
-    7, 8, 9, 10, 11, 12, 13, 0, 1, 2, 3,  4,  5,  6,  7, 8, 9, 10, 11, 12, 13,
-    0, 1, 2, 3,  4,  5,  6,  7, 8, 9, 10, 11, 12, 13, 0, 1, 2, 3,  4,  5,  6,
-    7, 8, 9, 10, 11, 12, 13, 0, 1, 2, 3,  4,  5,  6,  7, 8, 9, 10, 11, 12, 13,
-    0, 1, 2, 3,  4,  5,  6,  7, 8, 9, 10, 11, 12, 13, 0, 1, 2, 3,  4,  5,  6,
-    7, 8, 9, 10, 11, 12, 13, 0, 1, 2, 3,  4,  5,  6,  7, 8, 9, 10, 11, 12, 13,
-    0, 1, 2, 3,  4,  5,  6,  7, 8, 9, 10, 11, 12, 13, 0, 1, 2, 3,  4,  5,  6,
-    7, 8, 9, 10, 11, 12, 13, 0, 1, 2, 3,  4,  5,  6,  7, 8, 9, 10, 11, 12, 13,
-    0, 1, 2, 3,  4,  5,  6,  7, 8, 9, 10, 11, 12, 13, 0, 1, 2, 3,  4,  5,  6,
-    7, 8, 9, 10, 11, 12, 13};
-  for (int i = 0; i < 15; ++i) {
-    row_ptr[i] = rp[i];
+  for (int i = 0; i <= JacobianCSR::n; ++i) {
+    row_ptr[i] = JacobianCSR::row_ptr()[i];
   }
-  for (int i = 0; i < 196; ++i) {
-    col_idx[i] = ci[i];
+  for (int i = 0; i < JacobianCSR::nnz; ++i) {
+    col_idx[i] = JacobianCSR::col_idx()[i];
   }
 }
 

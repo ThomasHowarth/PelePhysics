@@ -3103,6 +3103,48 @@ CKCHRGMASS(amrex::Real zk[])
   }
 }
 
+// the CSR pattern (base 0) of aJacobian_csr: rows dwdot[k]/dt then dTdot,
+// columns d/d[k] then d/dT
+struct JacobianCSR
+{
+  static constexpr int n = 13;
+  static constexpr int nnz = 37;
+  AMREX_GPU_HOST_DEVICE static const int* row_ptr() noexcept
+  {
+    static constexpr int a[14] = {0,  2,  4,  6,  8,  10, 12,
+                                  14, 16, 18, 20, 22, 24, 37};
+    return a;
+  }
+  AMREX_GPU_HOST_DEVICE static const int* col_idx() noexcept
+  {
+    static constexpr int a[37] = {
+      0,  12, 1,  12, 2,  12, 3, 12, 4, 12, 5, 12, 6, 12, 7, 12, 8,  12, 9,
+      12, 10, 12, 11, 12, 0,  1, 2,  3, 4,  5, 6,  7, 8,  9, 10, 11, 12};
+    return a;
+  }
+};
+
+// the CSR pattern (base 0) of aJacobian_precond_csr: rows dwdot[k]/dt then
+// dTdot, columns d/d[k] then d/dT
+struct JacobianPrecondCSR
+{
+  static constexpr int n = 13;
+  static constexpr int nnz = 37;
+  AMREX_GPU_HOST_DEVICE static const int* row_ptr() noexcept
+  {
+    static constexpr int a[14] = {0,  2,  4,  6,  8,  10, 12,
+                                  14, 16, 18, 20, 22, 24, 37};
+    return a;
+  }
+  AMREX_GPU_HOST_DEVICE static const int* col_idx() noexcept
+  {
+    static constexpr int a[37] = {
+      0,  12, 1,  12, 2,  12, 3, 12, 4, 12, 5, 12, 6, 12, 7, 12, 8,  12, 9,
+      12, 10, 12, 11, 12, 0,  1, 2,  3, 4,  5, 6,  7, 8,  9, 10, 11, 12};
+    return a;
+  }
+};
+
 // compute an approx to the reaction Jacobian
 AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void
 aJacobian_precond(
@@ -3135,23 +3177,20 @@ aJacobian_precond_csr(
   }
 }
 
-// the compressed sparse row (CSR) pattern of aJacobian_precond_csr, base 0:
-// the values of row i are entries row_ptr[i] to row_ptr[i+1]-1 of
-// aJacobian_precond_csr, and col_idx holds the column of each. Rows dwdot[k]/dt
-// then dTdot, columns d/d[k] then d/dT; row_ptr has NUM_SPECIES+2 entries.
-constexpr int NUM_PRECOND_JAC_ENTRIES = 37;
+// the compressed sparse row (CSR) pattern of aJacobian_precond_csr
+// (JacobianPrecondCSR), base 0: the values of row i are entries row_ptr[i] to
+// row_ptr[i+1]-1 of aJacobian_precond_csr, and col_idx holds the column of
+// each. Rows dwdot[k]/dt then dTdot, columns d/d[k] then d/dT; row_ptr has
+// NUM_SPECIES+2 entries.
+constexpr int NUM_PRECOND_JAC_ENTRIES = JacobianPrecondCSR::nnz;
 inline void
 aJacobian_precond_csr_pattern(int* row_ptr, int* col_idx)
 {
-  constexpr int rp[14] = {0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 37};
-  constexpr int ci[37] = {0,  12, 1,  12, 2,  12, 3,  12, 4,  12, 5,  12, 6,
-                          12, 7,  12, 8,  12, 9,  12, 10, 12, 11, 12, 0,  1,
-                          2,  3,  4,  5,  6,  7,  8,  9,  10, 11, 12};
-  for (int i = 0; i < 14; ++i) {
-    row_ptr[i] = rp[i];
+  for (int i = 0; i <= JacobianPrecondCSR::n; ++i) {
+    row_ptr[i] = JacobianPrecondCSR::row_ptr()[i];
   }
-  for (int i = 0; i < 37; ++i) {
-    col_idx[i] = ci[i];
+  for (int i = 0; i < JacobianPrecondCSR::nnz; ++i) {
+    col_idx[i] = JacobianPrecondCSR::col_idx()[i];
   }
 }
 
@@ -3208,23 +3247,19 @@ aJacobian_csr(
   }
 }
 
-// the compressed sparse row (CSR) pattern of aJacobian_csr, base 0:
-// the values of row i are entries row_ptr[i] to row_ptr[i+1]-1 of
+// the compressed sparse row (CSR) pattern of aJacobian_csr (JacobianCSR),
+// base 0: the values of row i are entries row_ptr[i] to row_ptr[i+1]-1 of
 // aJacobian_csr, and col_idx holds the column of each. Rows dwdot[k]/dt then
 // dTdot, columns d/d[k] then d/dT; row_ptr has NUM_SPECIES+2 entries.
-constexpr int NUM_JAC_ENTRIES = 37;
+constexpr int NUM_JAC_ENTRIES = JacobianCSR::nnz;
 inline void
 aJacobian_csr_pattern(int* row_ptr, int* col_idx)
 {
-  constexpr int rp[14] = {0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 37};
-  constexpr int ci[37] = {0,  12, 1,  12, 2,  12, 3,  12, 4,  12, 5,  12, 6,
-                          12, 7,  12, 8,  12, 9,  12, 10, 12, 11, 12, 0,  1,
-                          2,  3,  4,  5,  6,  7,  8,  9,  10, 11, 12};
-  for (int i = 0; i < 14; ++i) {
-    row_ptr[i] = rp[i];
+  for (int i = 0; i <= JacobianCSR::n; ++i) {
+    row_ptr[i] = JacobianCSR::row_ptr()[i];
   }
-  for (int i = 0; i < 37; ++i) {
-    col_idx[i] = ci[i];
+  for (int i = 0; i < JacobianCSR::nnz; ++i) {
+    col_idx[i] = JacobianCSR::col_idx()[i];
   }
 }
 
