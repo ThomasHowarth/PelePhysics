@@ -66,6 +66,23 @@ sparse_lu_update_pos() noexcept
 // neighbouring threads, one cell each, read neighbouring addresses.
 using SparseLUContiguous = std::integral_constant<int, 1>;
 
+// Whether x is zero: for a pack of cells (a vector type, T below), whether
+// any of its cells' is
+template <typename T>
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE bool
+sparse_lu_any_zero(const T& x) noexcept
+{
+  if constexpr (std::is_arithmetic_v<T>) {
+    return x == 0.0;
+  } else {
+    bool zero = false;
+    for (int k = 0; k < static_cast<int>(sizeof(T) / sizeof(x[0])); ++k) {
+      zero = zero || x[k] == 0.0;
+    }
+    return zero;
+  }
+}
+
 // Factor A (the values of Pattern's layout, entry s at A[s * stride]) in
 // place: the multipliers below the diagonal, the upper factor above it and
 // the inverse of each pivot on it. Returns 0, or 1 when a pivot is zero.
@@ -73,10 +90,17 @@ using SparseLUContiguous = std::integral_constant<int, 1>;
 // Pattern::update_pos (patterns without them: in a dense work row, so that
 // each update indexes once), then, in the dense block, with row operations
 // on its contiguous entries.
-template <typename Pattern, typename Stride = SparseLUContiguous>
+//
+// T is T, or a pack of cells: a vector type (GCC and Clang vector
+// extensions) of W values, entry s of W cells, so that each operation does
+// the W cells' (the patterns' indices are the same for all). A zero pivot in
+// any of them is a zero pivot.
+template <
+  typename Pattern,
+  typename T = amrex::Real,
+  typename Stride = SparseLUContiguous>
 AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE int
-sparse_lu_factor(
-  amrex::Real* AMREX_RESTRICT A, const Stride stride = Stride{}) noexcept
+sparse_lu_factor(T* AMREX_RESTRICT A, const Stride stride = Stride{}) noexcept
 {
   constexpr int nb = sparse_lu_dense_n<Pattern>();
   constexpr int start = Pattern::n - nb;
@@ -85,7 +109,7 @@ sparse_lu_factor(
   const int* diag = Pattern::diag();
   const int* order = Pattern::order();
   // a dense work row, for patterns without update_pos
-  [[maybe_unused]] amrex::Real w[Pattern::n];
+  [[maybe_unused]] T w[Pattern::n];
   [[maybe_unused]] const auto* update_pos = sparse_lu_update_pos<Pattern>();
   [[maybe_unused]] int next = 0;
   for (int t = 0; t < Pattern::n; ++t) {
@@ -99,11 +123,11 @@ sparse_lu_factor(
       // in place: update_pos gives the entry of row i each update changes
       for (int s = begin; s < lower_end; ++s) {
         const int k = col_idx[s];
-        const amrex::Real l = A[s * stride] * A[diag[k] * stride];
+        const T l = A[s * stride] * A[diag[k] * stride];
         A[s * stride] = l;
         const int u0 = diag[k] + 1;
         const int nu = row_ptr[k + 1] - u0;
-        const amrex::Real* AMREX_RESTRICT ak = A + u0 * stride;
+        const T* AMREX_RESTRICT ak = A + u0 * stride;
         for (int u = 0; u < nu; ++u) {
           A[update_pos[next + u] * stride] -= l * ak[u * stride];
         }
@@ -117,7 +141,7 @@ sparse_lu_factor(
       // factored already
       for (int s = begin; s < lower_end; ++s) {
         const int k = col_idx[s];
-        const amrex::Real l = w[k] * A[diag[k] * stride];
+        const T l = w[k] * A[diag[k] * stride];
         w[k] = l;
         for (int u = diag[k] + 1; u < row_ptr[k + 1]; ++u) {
           w[col_idx[u]] -= l * A[u * stride];
@@ -134,18 +158,18 @@ sparse_lu_factor(
         // time: their multipliers are found in turn, on the 4x4 triangle,
         // then the rest of the row takes the four updates in one pass, which
         // loads and stores it once for four multiply-adds
-        amrex::Real* AMREX_RESTRICT ai = A + (end - nb) * stride;
+        T* AMREX_RESTRICT ai = A + (end - nb) * stride;
         const int np = t - start;
         constexpr int R = 4;
         int p = 0;
         for (; p + R <= np; p += R) {
-          const amrex::Real* AMREX_RESTRICT a[R];
-          amrex::Real l[R];
+          const T* AMREX_RESTRICT a[R];
+          T l[R];
           for (int r = 0; r < R; ++r) {
             a[r] = A + (row_ptr[order[start + p + r] + 1] - nb) * stride;
           }
           for (int r = 0; r < R; ++r) {
-            amrex::Real v = ai[(p + r) * stride];
+            T v = ai[(p + r) * stride];
             for (int m = 0; m < r; ++m) {
               v -= l[m] * a[m][(p + r) * stride];
             }
@@ -155,7 +179,7 @@ sparse_lu_factor(
             ai[(p + r) * stride] = l[r];
           }
           for (int j = p + R; j < nb; ++j) {
-            amrex::Real v = 0.0;
+            T v{};
             for (int r = 0; r < R; ++r) {
               v += l[r] * a[r][j * stride];
             }
@@ -163,9 +187,9 @@ sparse_lu_factor(
           }
         }
         for (; p < np; ++p) {
-          const amrex::Real* AMREX_RESTRICT ak =
+          const T* AMREX_RESTRICT ak =
             A + (row_ptr[order[start + p] + 1] - nb) * stride;
-          const amrex::Real l = ai[p * stride] * ak[p * stride];
+          const T l = ai[p * stride] * ak[p * stride];
           ai[p * stride] = l;
           for (int j = p + 1; j < nb; ++j) {
             ai[j * stride] -= l * ak[j * stride];
@@ -174,7 +198,7 @@ sparse_lu_factor(
       }
     }
     const auto d = diag[i] * stride;
-    if (A[d] == 0.0) {
+    if (sparse_lu_any_zero(A[d])) {
       return 1;
     }
     A[d] = 1.0 / A[d];
@@ -185,15 +209,15 @@ sparse_lu_factor(
 // sum a[j * stride] * x[j] over j in [0, n), and the same with x indexed by
 // idx, in four partial sums: one sum would chain each multiply-add to the
 // last, at one per FMA latency
-template <typename Stride>
-AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE amrex::Real
+template <typename T, typename Stride>
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE T
 sparse_lu_dot(
-  const amrex::Real* AMREX_RESTRICT a,
+  const T* AMREX_RESTRICT a,
   const Stride stride,
-  const amrex::Real* AMREX_RESTRICT x,
+  const T* AMREX_RESTRICT x,
   const int n) noexcept
 {
-  amrex::Real s0 = 0.0, s1 = 0.0, s2 = 0.0, s3 = 0.0;
+  T s0{}, s1{}, s2{}, s3{};
   int j = 0;
   for (; j + 4 <= n; j += 4) {
     s0 += a[j * stride] * x[j];
@@ -207,16 +231,16 @@ sparse_lu_dot(
   return (s0 + s1) + (s2 + s3);
 }
 
-template <typename Stride>
-AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE amrex::Real
+template <typename T, typename Stride>
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE T
 sparse_lu_dot(
-  const amrex::Real* AMREX_RESTRICT a,
+  const T* AMREX_RESTRICT a,
   const Stride stride,
   const int* AMREX_RESTRICT idx,
-  const amrex::Real* x,
+  const T* x,
   const int n) noexcept
 {
-  amrex::Real s0 = 0.0, s1 = 0.0, s2 = 0.0, s3 = 0.0;
+  T s0{}, s1{}, s2{}, s3{};
   int j = 0;
   for (; j + 4 <= n; j += 4) {
     s0 += a[j * stride] * x[idx[j]];
@@ -233,13 +257,17 @@ sparse_lu_dot(
 // Solve A x = b with the factors of sparse_lu_factor (entry s at
 // A[s * stride]); x and b are contiguous, and x may be b. The unknowns of
 // the dense block are kept in elimination order (xb), so that the block's
-// sums are contiguous.
-template <typename Pattern, typename Stride = SparseLUContiguous>
+// sums are contiguous. T as sparse_lu_factor's: with packs of cells, x[i]
+// and b[i] are unknown i of the pack's cells.
+template <
+  typename Pattern,
+  typename T = amrex::Real,
+  typename Stride = SparseLUContiguous>
 AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void
 sparse_lu_solve(
-  const amrex::Real* AMREX_RESTRICT A,
-  amrex::Real* x,
-  const amrex::Real* b,
+  const T* AMREX_RESTRICT A,
+  T* x,
+  const T* b,
   const Stride stride = Stride{}) noexcept
 {
   constexpr int nb = sparse_lu_dense_n<Pattern>();
@@ -248,7 +276,7 @@ sparse_lu_solve(
   const int* col_idx = Pattern::col_idx();
   const int* diag = Pattern::diag();
   const int* order = Pattern::order();
-  amrex::Real xb[nb > 0 ? nb : 1];
+  T xb[nb > 0 ? nb : 1];
   // forward: the unit lower factor
   for (int t = 0; t < start; ++t) {
     const int i = order[t];
@@ -262,7 +290,7 @@ sparse_lu_solve(
       const int i = order[t];
       const int begin = row_ptr[i];
       const int end = row_ptr[i + 1];
-      const amrex::Real* AMREX_RESTRICT ai = A + (end - nb) * stride;
+      const T* AMREX_RESTRICT ai = A + (end - nb) * stride;
       xb[t - start] =
         b[i] -
         sparse_lu_dot(
@@ -273,7 +301,7 @@ sparse_lu_solve(
     for (int t = Pattern::n - 1; t >= start; --t) {
       const int q = t - start;
       const int i = order[t];
-      const amrex::Real* AMREX_RESTRICT ai = A + (row_ptr[i + 1] - nb) * stride;
+      const T* AMREX_RESTRICT ai = A + (row_ptr[i + 1] - nb) * stride;
       xb[q] =
         (xb[q] -
          sparse_lu_dot(ai + (q + 1) * stride, stride, xb + q + 1, nb - q - 1)) *

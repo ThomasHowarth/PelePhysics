@@ -330,6 +330,8 @@ struct LuResult
   bool ok = true;
   // the factors and solution in the GPUs' interleaved layout are the same
   bool interleaved_ok = true;
+  // and with packs of cells (a vector type: one operation for the pack)
+  bool pack_ok = true;
   double worst_residual = 0.0;
   double worst_error = 0.0;
   double worst_ratio = 0.0;
@@ -404,6 +406,25 @@ check_lu(
   for (int s = 0; s < LU::nnz; ++s) {
     Ai[static_cast<std::size_t>(s) * nc + 1] = A[s];
   }
+  // and as cell 2 of a pack of 4, whose other cells are the identity: the
+  // kernels on packs (one operation for the pack's cells) as the CPUs would
+  // run them, cell by cell
+  typedef amrex::Real Pack4
+    __attribute__((vector_size(4 * sizeof(amrex::Real))));
+  std::vector<Pack4> Ap(LU::nnz);
+  for (int s = 0; s < LU::nnz; ++s) {
+    for (int lane = 0; lane < 4; ++lane) {
+      Ap[s][lane] = 0.0;
+    }
+    Ap[s][2] = A[s];
+  }
+  for (int i = 0; i < N; ++i) {
+    for (int lane = 0; lane < 4; ++lane) {
+      if (lane != 2) {
+        Ap[LU::diag()[i]][lane] = 1.0;
+      }
+    }
+  }
   if (sparse_lu_factor<LU>(A.data()) != 0) {
     result.ok = false;
     return;
@@ -422,6 +443,31 @@ check_lu(
     }
     if (xi != x) {
       result.interleaved_ok = false;
+    }
+  }
+  std::vector<Pack4> bp(N);
+  std::vector<Pack4> xpack(N);
+  for (int i = 0; i < N; ++i) {
+    for (int lane = 0; lane < 4; ++lane) {
+      bp[i][lane] = br[i];
+    }
+  }
+  if (sparse_lu_factor<LU>(Ap.data()) != 0) {
+    result.pack_ok = false;
+  } else {
+    sparse_lu_solve<LU>(Ap.data(), xpack.data(), bp.data());
+    for (int s = 0; s < LU::nnz; ++s) {
+      if (Ap[s][2] != A[s]) {
+        result.pack_ok = false;
+      }
+    }
+    for (int i = 0; i < N; ++i) {
+      // cell 2's solution; the identity's, b
+      for (int lane = 0; lane < 4; ++lane) {
+        if (xpack[i][lane] != (lane == 2 ? x[i] : br[i])) {
+          result.pack_ok = false;
+        }
+      }
     }
   }
   std::vector<amrex::Real> y(br);
@@ -560,6 +606,10 @@ run()
       sci(lu_simplified.worst_residual) + ", against pivoted " +
       sci(lu_simplified.worst_error) + ", " + sci(lu_simplified.worst_ratio) +
       " times a pivoted solve's)");
+  check(
+    lu_full.pack_ok && lu_simplified.pack_ok,
+    "sparse_lu_factor and sparse_lu_solve give the same, bit for bit, on "
+    "packs of 4 cells (one operation for the pack's cells)");
   check(
     lu_full.interleaved_ok && lu_simplified.interleaved_ok,
     "sparse_lu_factor and sparse_lu_solve give the same, bit for bit, with "
