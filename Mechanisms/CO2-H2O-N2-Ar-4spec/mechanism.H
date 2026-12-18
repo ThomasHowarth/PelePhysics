@@ -12,6 +12,8 @@
 #include <string>
 #include <type_traits>
 
+#include "PackMath.H"
+
 /* Elements
 0  O
 1  H
@@ -210,307 +212,569 @@ CKRP(amrex::Real& ru, amrex::Real& ruc, amrex::Real& pa)
 }
 
 // compute Cp/R - Shift at the given temperature
-template <int Shift>
+template <int Shift, typename R = amrex::Real>
 AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void
-cp_R_minus(amrex::Real* species, const amrex::Real T)
+cp_R_minus(R* species, const pele::physics::pack::identity_t<R> T)
 {
 
-  // species with no change across T
-  // species 2: AR
-  species[2] = +(+2.500000000000000e+00 - Shift);
-
-  // species with midpoint at T=1000 kelvin
-  if (T < 1000) {
-    // species 0: CO2
-    species[0] =
-      +(+2.356773520000000e+00 - Shift) +
-      T * (8.984596770000000e-03 +
-           T * (-7.123562690000000e-06 +
-                T * (2.459190220000000e-09 + T * (-1.436995480000000e-13))));
-    // species 1: N2
-    species[1] =
-      +(+3.298677000000000e+00 - Shift) +
-      T * (1.408240400000000e-03 +
-           T * (-3.963222000000000e-06 +
-                T * (5.641515000000000e-09 + T * (-2.444854000000000e-12))));
-    // species 3: H2O
-    species[3] =
-      +(+4.198640560000000e+00 - Shift) +
-      T * (-2.036434100000000e-03 +
-           T * (6.520402110000000e-06 +
-                T * (-5.487970620000000e-09 + T * (1.771978170000000e-12))));
+  if constexpr (pele::physics::pack::is_pack<R>) {
+    namespace pk = pele::physics::pack;
+    {
+      // species 2: AR
+      species[2] = R{} + (+(+2.500000000000000e+00 - Shift));
+    }
+    {
+      const auto m1_0 = T < 1000;
+      // species 0: CO2
+      species[0] =
+        +(+pk::select(m1_0, 2.356773520000000e+00, 3.857460290000000e+00) -
+          Shift) +
+        T * (pk::select(m1_0, 8.984596770000000e-03, 4.414370260000000e-03) +
+             T * (pk::select(
+                    m1_0, -7.123562690000000e-06, -2.214814040000000e-06) +
+                  T * (pk::select(
+                         m1_0, 2.459190220000000e-09, 5.234901880000001e-10) +
+                       T * (pk::select(
+                             m1_0, -1.436995480000000e-13,
+                             -4.720841640000000e-14)))));
+      // species 1: N2
+      species[1] =
+        +(+pk::select(m1_0, 3.298677000000000e+00, 2.926640000000000e+00) -
+          Shift) +
+        T * (pk::select(m1_0, 1.408240400000000e-03, 1.487976800000000e-03) +
+             T * (pk::select(
+                    m1_0, -3.963222000000000e-06, -5.684760000000000e-07) +
+                  T * (pk::select(
+                         m1_0, 5.641515000000000e-09, 1.009703800000000e-10) +
+                       T * (pk::select(
+                             m1_0, -2.444854000000000e-12,
+                             -6.753351000000000e-15)))));
+      // species 3: H2O
+      species[3] =
+        +(+pk::select(m1_0, 4.198640560000000e+00, 3.033992490000000e+00) -
+          Shift) +
+        T *
+          (pk::select(m1_0, -2.036434100000000e-03, 2.176918040000000e-03) +
+           T *
+             (pk::select(m1_0, 6.520402110000000e-06, -1.640725180000000e-07) +
+              T *
+                (pk::select(
+                   m1_0, -5.487970620000000e-09, -9.704198700000000e-11) +
+                 T * (pk::select(
+                       m1_0, 1.771978170000000e-12, 1.682009920000000e-14)))));
+    }
   } else {
-    // species 0: CO2
-    species[0] =
-      +(+3.857460290000000e+00 - Shift) +
-      T * (4.414370260000000e-03 +
-           T * (-2.214814040000000e-06 +
-                T * (5.234901880000001e-10 + T * (-4.720841640000000e-14))));
-    // species 1: N2
-    species[1] =
-      +(+2.926640000000000e+00 - Shift) +
-      T * (1.487976800000000e-03 +
-           T * (-5.684760000000000e-07 +
-                T * (1.009703800000000e-10 + T * (-6.753351000000000e-15))));
-    // species 3: H2O
-    species[3] =
-      +(+3.033992490000000e+00 - Shift) +
-      T * (2.176918040000000e-03 +
-           T * (-1.640725180000000e-07 +
-                T * (-9.704198700000000e-11 + T * (1.682009920000000e-14))));
+
+    // species with no change across T
+    // species 2: AR
+    species[2] = +(+2.500000000000000e+00 - Shift);
+
+    // species with midpoint at T=1000 kelvin
+    if (T < 1000) {
+      // species 0: CO2
+      species[0] =
+        +(+2.356773520000000e+00 - Shift) +
+        T * (8.984596770000000e-03 +
+             T * (-7.123562690000000e-06 +
+                  T * (2.459190220000000e-09 + T * (-1.436995480000000e-13))));
+      // species 1: N2
+      species[1] =
+        +(+3.298677000000000e+00 - Shift) +
+        T * (1.408240400000000e-03 +
+             T * (-3.963222000000000e-06 +
+                  T * (5.641515000000000e-09 + T * (-2.444854000000000e-12))));
+      // species 3: H2O
+      species[3] =
+        +(+4.198640560000000e+00 - Shift) +
+        T * (-2.036434100000000e-03 +
+             T * (6.520402110000000e-06 +
+                  T * (-5.487970620000000e-09 + T * (1.771978170000000e-12))));
+    } else {
+      // species 0: CO2
+      species[0] =
+        +(+3.857460290000000e+00 - Shift) +
+        T * (4.414370260000000e-03 +
+             T * (-2.214814040000000e-06 +
+                  T * (5.234901880000001e-10 + T * (-4.720841640000000e-14))));
+      // species 1: N2
+      species[1] =
+        +(+2.926640000000000e+00 - Shift) +
+        T * (1.487976800000000e-03 +
+             T * (-5.684760000000000e-07 +
+                  T * (1.009703800000000e-10 + T * (-6.753351000000000e-15))));
+      // species 3: H2O
+      species[3] =
+        +(+3.033992490000000e+00 - Shift) +
+        T * (2.176918040000000e-03 +
+             T * (-1.640725180000000e-07 +
+                  T * (-9.704198700000000e-11 + T * (1.682009920000000e-14))));
+    }
   }
 }
 
 // compute Cp/R at the given temperature
+template <typename R = amrex::Real>
 AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void
-cp_R(amrex::Real* species, const amrex::Real T)
+cp_R(R* species, const pele::physics::pack::identity_t<R> T)
 {
-  cp_R_minus<0>(species, T);
+  cp_R_minus<0, R>(species, T);
 }
 
 // compute Cv/R at the given temperature
+template <typename R = amrex::Real>
 AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void
-cv_R(amrex::Real* species, const amrex::Real T)
+cv_R(R* species, const pele::physics::pack::identity_t<R> T)
 {
-  cp_R_minus<1>(species, T);
+  cp_R_minus<1, R>(species, T);
 }
 
 // compute the g/(RT) - Shift at the given temperature
-template <int Shift>
+template <int Shift, typename R = amrex::Real>
 AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void
-gibbs_minus(amrex::Real* species, const amrex::Real T)
+gibbs_minus(R* species, const pele::physics::pack::identity_t<R> T)
 {
-  const amrex::Real invT = 1.0 / T;
-  const amrex::Real logT = log(T);
+  const R invT = 1.0 / T;
+  const R logT = log(T);
 
-  // species with no change across T
-  // species 2: AR
-  species[2] = -7.453750000000000e+02 * invT +
-               (-1.866000000000000e+00 - Shift) - 2.500000000000000e+00 * logT;
-
-  // species with midpoint at T=1000 kelvin
-  if (T < 1000) {
-    // species 0: CO2
-    species[0] =
-      -4.837196970000000e+04 * invT + (-7.544278700000000e+00 - Shift) -
-      2.356773520000000e+00 * logT +
-      T * (-4.492298385000000e-03 +
-           T * (1.187260448333333e-06 +
-                T * (-2.049325183333333e-10 + T * (7.184977399999999e-15))));
-    // species 1: N2
-    species[1] =
-      -1.020899900000000e+03 * invT + (-6.516950000000001e-01 - Shift) -
-      3.298677000000000e+00 * logT +
-      T * (-7.041202000000000e-04 +
-           T * (6.605369999999999e-07 +
-                T * (-4.701262500000001e-10 + T * (1.222427000000000e-13))));
-    // species 3: H2O
-    species[3] =
-      -3.029372670000000e+04 * invT + (+5.047672768000000e+00 - Shift) -
-      4.198640560000000e+00 * logT +
-      T * (1.018217050000000e-03 +
-           T * (-1.086733685000000e-06 +
-                T * (4.573308850000000e-10 + T * (-8.859890850000000e-14))));
+  if constexpr (pele::physics::pack::is_pack<R>) {
+    namespace pk = pele::physics::pack;
+    {
+      // species 2: AR
+      species[2] = -7.453750000000000e+02 * invT +
+                   (-1.866000000000000e+00 - Shift) -
+                   2.500000000000000e+00 * logT;
+    }
+    {
+      const auto m1_0 = T < 1000;
+      // species 0: CO2
+      species[0] =
+        +pk::select(m1_0, -4.837196970000000e+04, -4.875916600000000e+04) *
+          invT +
+        (+pk::select(m1_0, -7.544278700000000e+00, 1.585822230000000e+00) -
+         Shift) +
+        pk::select(m1_0, -2.356773520000000e+00, -3.857460290000000e+00) *
+          logT +
+        T *
+          (pk::select(m1_0, -4.492298385000000e-03, -2.207185130000000e-03) +
+           T * (pk::select(m1_0, 1.187260448333333e-06, 3.691356733333334e-07) +
+                T * (pk::select(
+                       m1_0, -2.049325183333333e-10, -4.362418233333334e-11) +
+                     T * (pk::select(
+                           m1_0, 7.184977399999999e-15,
+                           2.360420820000000e-15)))));
+      // species 1: N2
+      species[1] =
+        +pk::select(m1_0, -1.020899900000000e+03, -9.227977000000000e+02) *
+          invT +
+        (+pk::select(m1_0, -6.516950000000001e-01, -3.053888000000000e+00) -
+         Shift) +
+        pk::select(m1_0, -3.298677000000000e+00, -2.926640000000000e+00) *
+          logT +
+        T *
+          (pk::select(m1_0, -7.041202000000000e-04, -7.439884000000000e-04) +
+           T * (pk::select(m1_0, 6.605369999999999e-07, 9.474600000000001e-08) +
+                T * (pk::select(
+                       m1_0, -4.701262500000001e-10, -8.414198333333333e-12) +
+                     T * (pk::select(
+                           m1_0, 1.222427000000000e-13,
+                           3.376675500000000e-16)))));
+      // species 3: H2O
+      species[3] =
+        +pk::select(m1_0, -3.029372670000000e+04, -3.000429710000000e+04) *
+          invT +
+        (+pk::select(m1_0, 5.047672768000000e+00, -1.932777610000000e+00) -
+         Shift) +
+        pk::select(m1_0, -4.198640560000000e+00, -3.033992490000000e+00) *
+          logT +
+        T * (pk::select(m1_0, 1.018217050000000e-03, -1.088459020000000e-03) +
+             T * (pk::select(
+                    m1_0, -1.086733685000000e-06, 2.734541966666666e-08) +
+                  T * (pk::select(
+                         m1_0, 4.573308850000000e-10, 8.086832250000000e-12) +
+                       T * (pk::select(
+                             m1_0, -8.859890850000000e-14,
+                             -8.410049600000000e-16)))));
+    }
   } else {
-    // species 0: CO2
-    species[0] =
-      -4.875916600000000e+04 * invT + (+1.585822230000000e+00 - Shift) -
-      3.857460290000000e+00 * logT +
-      T * (-2.207185130000000e-03 +
-           T * (3.691356733333334e-07 +
-                T * (-4.362418233333334e-11 + T * (2.360420820000000e-15))));
-    // species 1: N2
-    species[1] =
-      -9.227977000000000e+02 * invT + (-3.053888000000000e+00 - Shift) -
-      2.926640000000000e+00 * logT +
-      T * (-7.439884000000000e-04 +
-           T * (9.474600000000001e-08 +
-                T * (-8.414198333333333e-12 + T * (3.376675500000000e-16))));
-    // species 3: H2O
-    species[3] =
-      -3.000429710000000e+04 * invT + (-1.932777610000000e+00 - Shift) -
-      3.033992490000000e+00 * logT +
-      T * (-1.088459020000000e-03 +
-           T * (2.734541966666666e-08 +
-                T * (8.086832250000000e-12 + T * (-8.410049600000000e-16))));
+
+    // species with no change across T
+    // species 2: AR
+    species[2] = -7.453750000000000e+02 * invT +
+                 (-1.866000000000000e+00 - Shift) -
+                 2.500000000000000e+00 * logT;
+
+    // species with midpoint at T=1000 kelvin
+    if (T < 1000) {
+      // species 0: CO2
+      species[0] =
+        -4.837196970000000e+04 * invT + (-7.544278700000000e+00 - Shift) -
+        2.356773520000000e+00 * logT +
+        T * (-4.492298385000000e-03 +
+             T * (1.187260448333333e-06 +
+                  T * (-2.049325183333333e-10 + T * (7.184977399999999e-15))));
+      // species 1: N2
+      species[1] =
+        -1.020899900000000e+03 * invT + (-6.516950000000001e-01 - Shift) -
+        3.298677000000000e+00 * logT +
+        T * (-7.041202000000000e-04 +
+             T * (6.605369999999999e-07 +
+                  T * (-4.701262500000001e-10 + T * (1.222427000000000e-13))));
+      // species 3: H2O
+      species[3] =
+        -3.029372670000000e+04 * invT + (+5.047672768000000e+00 - Shift) -
+        4.198640560000000e+00 * logT +
+        T * (1.018217050000000e-03 +
+             T * (-1.086733685000000e-06 +
+                  T * (4.573308850000000e-10 + T * (-8.859890850000000e-14))));
+    } else {
+      // species 0: CO2
+      species[0] =
+        -4.875916600000000e+04 * invT + (+1.585822230000000e+00 - Shift) -
+        3.857460290000000e+00 * logT +
+        T * (-2.207185130000000e-03 +
+             T * (3.691356733333334e-07 +
+                  T * (-4.362418233333334e-11 + T * (2.360420820000000e-15))));
+      // species 1: N2
+      species[1] =
+        -9.227977000000000e+02 * invT + (-3.053888000000000e+00 - Shift) -
+        2.926640000000000e+00 * logT +
+        T * (-7.439884000000000e-04 +
+             T * (9.474600000000001e-08 +
+                  T * (-8.414198333333333e-12 + T * (3.376675500000000e-16))));
+      // species 3: H2O
+      species[3] =
+        -3.000429710000000e+04 * invT + (-1.932777610000000e+00 - Shift) -
+        3.033992490000000e+00 * logT +
+        T * (-1.088459020000000e-03 +
+             T * (2.734541966666666e-08 +
+                  T * (8.086832250000000e-12 + T * (-8.410049600000000e-16))));
+    }
   }
 }
 
 // compute the g/(RT) at the given temperature
+template <typename R = amrex::Real>
 AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void
-gibbs(amrex::Real* species, const amrex::Real T)
+gibbs(R* species, const pele::physics::pack::identity_t<R> T)
 {
-  gibbs_minus<0>(species, T);
+  gibbs_minus<0, R>(species, T);
 }
 
 // compute the a/(RT) at the given temperature
+template <typename R = amrex::Real>
 AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void
-helmholtz(amrex::Real* species, const amrex::Real T)
+helmholtz(R* species, const pele::physics::pack::identity_t<R> T)
 {
-  gibbs_minus<1>(species, T);
+  gibbs_minus<1, R>(species, T);
 }
 
 // compute the h/(RT) - Shift at the given temperature (Eq 20)
-template <int Shift>
+template <int Shift, typename R = amrex::Real>
 AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void
-speciesEnthalpy_minus(amrex::Real* species, const amrex::Real T)
+speciesEnthalpy_minus(R* species, const pele::physics::pack::identity_t<R> T)
 {
-  const amrex::Real invT = 1.0 / T;
+  const R invT = 1.0 / T;
 
-  // species with no change across T
-  // species 2: AR
-  species[2] = +(+2.500000000000000e+00 - Shift) - 7.453750000000000e+02 * invT;
-
-  // species with midpoint at T=1000 kelvin
-  if (T < 1000) {
-    // species 0: CO2
-    species[0] =
-      +(+2.356773520000000e+00 - Shift) - 4.837196970000000e+04 * invT +
-      T * (4.492298385000000e-03 +
-           T * (-2.374520896666666e-06 +
-                T * (6.147975550000000e-10 + T * (-2.873990960000000e-14))));
-    // species 1: N2
-    species[1] =
-      +(+3.298677000000000e+00 - Shift) - 1.020899900000000e+03 * invT +
-      T * (7.041202000000000e-04 +
-           T * (-1.321074000000000e-06 +
-                T * (1.410378750000000e-09 + T * (-4.889707999999999e-13))));
-    // species 3: H2O
-    species[3] =
-      +(+4.198640560000000e+00 - Shift) - 3.029372670000000e+04 * invT +
-      T * (-1.018217050000000e-03 +
-           T * (2.173467370000000e-06 +
-                T * (-1.371992655000000e-09 + T * (3.543956340000000e-13))));
+  if constexpr (pele::physics::pack::is_pack<R>) {
+    namespace pk = pele::physics::pack;
+    {
+      // species 2: AR
+      species[2] =
+        +(+2.500000000000000e+00 - Shift) - 7.453750000000000e+02 * invT;
+    }
+    {
+      const auto m1_0 = T < 1000;
+      // species 0: CO2
+      species[0] =
+        +(+pk::select(m1_0, 2.356773520000000e+00, 3.857460290000000e+00) -
+          Shift) +
+        pk::select(m1_0, -4.837196970000000e+04, -4.875916600000000e+04) *
+          invT +
+        T * (pk::select(m1_0, 4.492298385000000e-03, 2.207185130000000e-03) +
+             T * (pk::select(
+                    m1_0, -2.374520896666666e-06, -7.382713466666667e-07) +
+                  T * (pk::select(
+                         m1_0, 6.147975550000000e-10, 1.308725470000000e-10) +
+                       T * (pk::select(
+                             m1_0, -2.873990960000000e-14,
+                             -9.441683280000000e-15)))));
+      // species 1: N2
+      species[1] =
+        +(+pk::select(m1_0, 3.298677000000000e+00, 2.926640000000000e+00) -
+          Shift) +
+        pk::select(m1_0, -1.020899900000000e+03, -9.227977000000000e+02) *
+          invT +
+        T * (pk::select(m1_0, 7.041202000000000e-04, 7.439884000000000e-04) +
+             T * (pk::select(
+                    m1_0, -1.321074000000000e-06, -1.894920000000000e-07) +
+                  T * (pk::select(
+                         m1_0, 1.410378750000000e-09, 2.524259500000000e-11) +
+                       T * (pk::select(
+                             m1_0, -4.889707999999999e-13,
+                             -1.350670200000000e-15)))));
+      // species 3: H2O
+      species[3] =
+        +(+pk::select(m1_0, 4.198640560000000e+00, 3.033992490000000e+00) -
+          Shift) +
+        pk::select(m1_0, -3.029372670000000e+04, -3.000429710000000e+04) *
+          invT +
+        T *
+          (pk::select(m1_0, -1.018217050000000e-03, 1.088459020000000e-03) +
+           T *
+             (pk::select(m1_0, 2.173467370000000e-06, -5.469083933333333e-08) +
+              T *
+                (pk::select(
+                   m1_0, -1.371992655000000e-09, -2.426049675000000e-11) +
+                 T * (pk::select(
+                       m1_0, 3.543956340000000e-13, 3.364019840000000e-15)))));
+    }
   } else {
-    // species 0: CO2
-    species[0] =
-      +(+3.857460290000000e+00 - Shift) - 4.875916600000000e+04 * invT +
-      T * (2.207185130000000e-03 +
-           T * (-7.382713466666667e-07 +
-                T * (1.308725470000000e-10 + T * (-9.441683280000000e-15))));
-    // species 1: N2
-    species[1] =
-      +(+2.926640000000000e+00 - Shift) - 9.227977000000000e+02 * invT +
-      T * (7.439884000000000e-04 +
-           T * (-1.894920000000000e-07 +
-                T * (2.524259500000000e-11 + T * (-1.350670200000000e-15))));
-    // species 3: H2O
-    species[3] =
-      +(+3.033992490000000e+00 - Shift) - 3.000429710000000e+04 * invT +
-      T * (1.088459020000000e-03 +
-           T * (-5.469083933333333e-08 +
-                T * (-2.426049675000000e-11 + T * (3.364019840000000e-15))));
+
+    // species with no change across T
+    // species 2: AR
+    species[2] =
+      +(+2.500000000000000e+00 - Shift) - 7.453750000000000e+02 * invT;
+
+    // species with midpoint at T=1000 kelvin
+    if (T < 1000) {
+      // species 0: CO2
+      species[0] =
+        +(+2.356773520000000e+00 - Shift) - 4.837196970000000e+04 * invT +
+        T * (4.492298385000000e-03 +
+             T * (-2.374520896666666e-06 +
+                  T * (6.147975550000000e-10 + T * (-2.873990960000000e-14))));
+      // species 1: N2
+      species[1] =
+        +(+3.298677000000000e+00 - Shift) - 1.020899900000000e+03 * invT +
+        T * (7.041202000000000e-04 +
+             T * (-1.321074000000000e-06 +
+                  T * (1.410378750000000e-09 + T * (-4.889707999999999e-13))));
+      // species 3: H2O
+      species[3] =
+        +(+4.198640560000000e+00 - Shift) - 3.029372670000000e+04 * invT +
+        T * (-1.018217050000000e-03 +
+             T * (2.173467370000000e-06 +
+                  T * (-1.371992655000000e-09 + T * (3.543956340000000e-13))));
+    } else {
+      // species 0: CO2
+      species[0] =
+        +(+3.857460290000000e+00 - Shift) - 4.875916600000000e+04 * invT +
+        T * (2.207185130000000e-03 +
+             T * (-7.382713466666667e-07 +
+                  T * (1.308725470000000e-10 + T * (-9.441683280000000e-15))));
+      // species 1: N2
+      species[1] =
+        +(+2.926640000000000e+00 - Shift) - 9.227977000000000e+02 * invT +
+        T * (7.439884000000000e-04 +
+             T * (-1.894920000000000e-07 +
+                  T * (2.524259500000000e-11 + T * (-1.350670200000000e-15))));
+      // species 3: H2O
+      species[3] =
+        +(+3.033992490000000e+00 - Shift) - 3.000429710000000e+04 * invT +
+        T * (1.088459020000000e-03 +
+             T * (-5.469083933333333e-08 +
+                  T * (-2.426049675000000e-11 + T * (3.364019840000000e-15))));
+    }
   }
 }
 
 // compute the h/(RT) at the given temperature (Eq 20)
+template <typename R = amrex::Real>
 AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void
-speciesEnthalpy(amrex::Real* species, const amrex::Real T)
+speciesEnthalpy(R* species, const pele::physics::pack::identity_t<R> T)
 {
-  speciesEnthalpy_minus<0>(species, T);
+  speciesEnthalpy_minus<0, R>(species, T);
 }
 
 // compute the e/(RT) at the given temperature
+template <typename R = amrex::Real>
 AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void
-speciesInternalEnergy(amrex::Real* species, const amrex::Real T)
+speciesInternalEnergy(R* species, const pele::physics::pack::identity_t<R> T)
 {
-  speciesEnthalpy_minus<1>(species, T);
+  speciesEnthalpy_minus<1, R>(species, T);
 }
 
 // compute the S/R at the given temperature (Eq 21)
+template <typename R = amrex::Real>
 AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void
-speciesEntropy(amrex::Real* species, const amrex::Real T)
+speciesEntropy(R* species, const pele::physics::pack::identity_t<R> T)
 {
-  const amrex::Real logT = log(T);
+  const R logT = log(T);
 
-  // species with no change across T
-  // species 2: AR
-  species[2] = +2.500000000000000e+00 * logT + 4.366000000000000e+00;
-
-  // species with midpoint at T=1000 kelvin
-  if (T < 1000) {
-    // species 0: CO2
-    species[0] =
-      +2.356773520000000e+00 * logT + 9.901052220000000e+00 +
-      T * (8.984596770000000e-03 +
-           T * (-3.561781345000000e-06 +
-                T * (8.197300733333333e-10 + T * (-3.592488700000000e-14))));
-    // species 1: N2
-    species[1] =
-      +3.298677000000000e+00 * logT + 3.950372000000000e+00 +
-      T * (1.408240400000000e-03 +
-           T * (-1.981611000000000e-06 +
-                T * (1.880505000000000e-09 + T * (-6.112135000000000e-13))));
-    // species 3: H2O
-    species[3] =
-      +4.198640560000000e+00 * logT - 8.490322080000000e-01 +
-      T * (-2.036434100000000e-03 +
-           T * (3.260201055000000e-06 +
-                T * (-1.829323540000000e-09 + T * (4.429945425000000e-13))));
+  if constexpr (pele::physics::pack::is_pack<R>) {
+    namespace pk = pele::physics::pack;
+    {
+      // species 2: AR
+      species[2] = +2.500000000000000e+00 * logT + 4.366000000000000e+00;
+    }
+    {
+      const auto m1_0 = T < 1000;
+      // species 0: CO2
+      species[0] =
+        +pk::select(m1_0, 2.356773520000000e+00, 3.857460290000000e+00) * logT +
+        pk::select(m1_0, 9.901052220000000e+00, 2.271638060000000e+00) +
+        T * (pk::select(m1_0, 8.984596770000000e-03, 4.414370260000000e-03) +
+             T * (pk::select(
+                    m1_0, -3.561781345000000e-06, -1.107407020000000e-06) +
+                  T * (pk::select(
+                         m1_0, 8.197300733333333e-10, 1.744967293333334e-10) +
+                       T * (pk::select(
+                             m1_0, -3.592488700000000e-14,
+                             -1.180210410000000e-14)))));
+      // species 1: N2
+      species[1] =
+        +pk::select(m1_0, 3.298677000000000e+00, 2.926640000000000e+00) * logT +
+        pk::select(m1_0, 3.950372000000000e+00, 5.980528000000000e+00) +
+        T * (pk::select(m1_0, 1.408240400000000e-03, 1.487976800000000e-03) +
+             T * (pk::select(
+                    m1_0, -1.981611000000000e-06, -2.842380000000000e-07) +
+                  T * (pk::select(
+                         m1_0, 1.880505000000000e-09, 3.365679333333333e-11) +
+                       T * (pk::select(
+                             m1_0, -6.112135000000000e-13,
+                             -1.688337750000000e-15)))));
+      // species 3: H2O
+      species[3] =
+        +pk::select(m1_0, 4.198640560000000e+00, 3.033992490000000e+00) * logT +
+        pk::select(m1_0, -8.490322080000000e-01, 4.966770100000000e+00) +
+        T *
+          (pk::select(m1_0, -2.036434100000000e-03, 2.176918040000000e-03) +
+           T *
+             (pk::select(m1_0, 3.260201055000000e-06, -8.203625899999999e-08) +
+              T *
+                (pk::select(
+                   m1_0, -1.829323540000000e-09, -3.234732900000000e-11) +
+                 T * (pk::select(
+                       m1_0, 4.429945425000000e-13, 4.205024800000000e-15)))));
+    }
   } else {
-    // species 0: CO2
-    species[0] =
-      +3.857460290000000e+00 * logT + 2.271638060000000e+00 +
-      T * (4.414370260000000e-03 +
-           T * (-1.107407020000000e-06 +
-                T * (1.744967293333334e-10 + T * (-1.180210410000000e-14))));
-    // species 1: N2
-    species[1] =
-      +2.926640000000000e+00 * logT + 5.980528000000000e+00 +
-      T * (1.487976800000000e-03 +
-           T * (-2.842380000000000e-07 +
-                T * (3.365679333333333e-11 + T * (-1.688337750000000e-15))));
-    // species 3: H2O
-    species[3] =
-      +3.033992490000000e+00 * logT + 4.966770100000000e+00 +
-      T * (2.176918040000000e-03 +
-           T * (-8.203625899999999e-08 +
-                T * (-3.234732900000000e-11 + T * (4.205024800000000e-15))));
+
+    // species with no change across T
+    // species 2: AR
+    species[2] = +2.500000000000000e+00 * logT + 4.366000000000000e+00;
+
+    // species with midpoint at T=1000 kelvin
+    if (T < 1000) {
+      // species 0: CO2
+      species[0] =
+        +2.356773520000000e+00 * logT + 9.901052220000000e+00 +
+        T * (8.984596770000000e-03 +
+             T * (-3.561781345000000e-06 +
+                  T * (8.197300733333333e-10 + T * (-3.592488700000000e-14))));
+      // species 1: N2
+      species[1] =
+        +3.298677000000000e+00 * logT + 3.950372000000000e+00 +
+        T * (1.408240400000000e-03 +
+             T * (-1.981611000000000e-06 +
+                  T * (1.880505000000000e-09 + T * (-6.112135000000000e-13))));
+      // species 3: H2O
+      species[3] =
+        +4.198640560000000e+00 * logT - 8.490322080000000e-01 +
+        T * (-2.036434100000000e-03 +
+             T * (3.260201055000000e-06 +
+                  T * (-1.829323540000000e-09 + T * (4.429945425000000e-13))));
+    } else {
+      // species 0: CO2
+      species[0] =
+        +3.857460290000000e+00 * logT + 2.271638060000000e+00 +
+        T * (4.414370260000000e-03 +
+             T * (-1.107407020000000e-06 +
+                  T * (1.744967293333334e-10 + T * (-1.180210410000000e-14))));
+      // species 1: N2
+      species[1] =
+        +2.926640000000000e+00 * logT + 5.980528000000000e+00 +
+        T * (1.487976800000000e-03 +
+             T * (-2.842380000000000e-07 +
+                  T * (3.365679333333333e-11 + T * (-1.688337750000000e-15))));
+      // species 3: H2O
+      species[3] =
+        +3.033992490000000e+00 * logT + 4.966770100000000e+00 +
+        T * (2.176918040000000e-03 +
+             T * (-8.203625899999999e-08 +
+                  T * (-3.234732900000000e-11 + T * (4.205024800000000e-15))));
+    }
   }
 }
 
 // compute d(Cp/R)/dT and d(Cv/R)/dT at the given temperature
+template <typename R = amrex::Real>
 AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void
-dcvpRdT(amrex::Real* species, const amrex::Real T)
+dcvpRdT(R* species, const pele::physics::pack::identity_t<R> T)
 {
 
-  // species with no change across T
-  // species 2: AR
-  species[2] = 0.0;
-
-  // species with midpoint at T=1000 kelvin
-  if (T < 1000) {
-    // species 0: CO2
-    species[0] =
-      +8.984596770000000e-03 +
-      T * (-1.424712538000000e-05 +
-           T * (7.377570659999999e-09 + T * (-5.747981920000000e-13)));
-    // species 1: N2
-    species[1] =
-      +1.408240400000000e-03 +
-      T * (-7.926444000000000e-06 +
-           T * (1.692454500000000e-08 + T * (-9.779416000000000e-12)));
-    // species 3: H2O
-    species[3] =
-      -2.036434100000000e-03 +
-      T * (1.304080422000000e-05 +
-           T * (-1.646391186000000e-08 + T * (7.087912680000000e-12)));
+  if constexpr (pele::physics::pack::is_pack<R>) {
+    namespace pk = pele::physics::pack;
+    {
+      // species 2: AR
+      species[2] = R{} + (0.0);
+    }
+    {
+      const auto m1_0 = T < 1000;
+      // species 0: CO2
+      species[0] =
+        +pk::select(m1_0, 8.984596770000000e-03, 4.414370260000000e-03) +
+        T *
+          (pk::select(m1_0, -1.424712538000000e-05, -4.429628080000000e-06) +
+           T * (pk::select(m1_0, 7.377570659999999e-09, 1.570470564000000e-09) +
+                T * (pk::select(
+                      m1_0, -5.747981920000000e-13, -1.888336656000000e-13))));
+      // species 1: N2
+      species[1] =
+        +pk::select(m1_0, 1.408240400000000e-03, 1.487976800000000e-03) +
+        T *
+          (pk::select(m1_0, -7.926444000000000e-06, -1.136952000000000e-06) +
+           T * (pk::select(m1_0, 1.692454500000000e-08, 3.029111400000000e-10) +
+                T * (pk::select(
+                      m1_0, -9.779416000000000e-12, -2.701340400000000e-14))));
+      // species 3: H2O
+      species[3] =
+        +pk::select(m1_0, -2.036434100000000e-03, 2.176918040000000e-03) +
+        T * (pk::select(m1_0, 1.304080422000000e-05, -3.281450360000000e-07) +
+             T * (pk::select(
+                    m1_0, -1.646391186000000e-08, -2.911259610000000e-10) +
+                  T * (pk::select(
+                        m1_0, 7.087912680000000e-12, 6.728039680000000e-14))));
+    }
   } else {
-    // species 0: CO2
-    species[0] =
-      +4.414370260000000e-03 +
-      T * (-4.429628080000000e-06 +
-           T * (1.570470564000000e-09 + T * (-1.888336656000000e-13)));
-    // species 1: N2
-    species[1] =
-      +1.487976800000000e-03 +
-      T * (-1.136952000000000e-06 +
-           T * (3.029111400000000e-10 + T * (-2.701340400000000e-14)));
-    // species 3: H2O
-    species[3] =
-      +2.176918040000000e-03 +
-      T * (-3.281450360000000e-07 +
-           T * (-2.911259610000000e-10 + T * (6.728039680000000e-14)));
+
+    // species with no change across T
+    // species 2: AR
+    species[2] = 0.0;
+
+    // species with midpoint at T=1000 kelvin
+    if (T < 1000) {
+      // species 0: CO2
+      species[0] =
+        +8.984596770000000e-03 +
+        T * (-1.424712538000000e-05 +
+             T * (7.377570659999999e-09 + T * (-5.747981920000000e-13)));
+      // species 1: N2
+      species[1] =
+        +1.408240400000000e-03 +
+        T * (-7.926444000000000e-06 +
+             T * (1.692454500000000e-08 + T * (-9.779416000000000e-12)));
+      // species 3: H2O
+      species[3] =
+        -2.036434100000000e-03 +
+        T * (1.304080422000000e-05 +
+             T * (-1.646391186000000e-08 + T * (7.087912680000000e-12)));
+    } else {
+      // species 0: CO2
+      species[0] =
+        +4.414370260000000e-03 +
+        T * (-4.429628080000000e-06 +
+             T * (1.570470564000000e-09 + T * (-1.888336656000000e-13)));
+      // species 1: N2
+      species[1] =
+        +1.487976800000000e-03 +
+        T * (-1.136952000000000e-06 +
+             T * (3.029111400000000e-10 + T * (-2.701340400000000e-14)));
+      // species 3: H2O
+      species[3] =
+        +2.176918040000000e-03 +
+        T * (-3.281450360000000e-07 +
+             T * (-2.911259610000000e-10 + T * (6.728039680000000e-14)));
+    }
   }
 }
 
@@ -1564,13 +1828,14 @@ comp_qfqr(
 {
 }
 
+template <typename R = amrex::Real>
 AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void
 productionRate(
-  amrex::Real* wdot, const amrex::Real* /*sc*/, const amrex::Real /*T*/)
+  R* wdot, const R* /*sc*/, const pele::physics::pack::identity_t<R> /*T*/)
 {
 
   for (int i = 0; i < 4; ++i) {
-    wdot[i] = 0.0;
+    wdot[i] = pele::physics::pack::splat<R>(0.0);
   }
 }
 
