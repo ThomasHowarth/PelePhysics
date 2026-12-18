@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cmath>
 #include <string>
+#include <type_traits>
 
 /* Elements
 0  O
@@ -1969,11 +1970,15 @@ struct JacobianLU
   // (nnz values, 0 where only the factorization fills in); otherwise the
   // reactor gathers it from jacobian through jac_entry
   static constexpr bool direct = false;
+  // entry s at A[s * stride]: stride 1 for one cell's entries in a row, or the
+  // number of cells when they are interleaved
+  template <typename Stride = std::integral_constant<int, 1>>
   AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE static void jacobian_lu(
     amrex::Real* AMREX_RESTRICT /*A*/,
     const amrex::Real* AMREX_RESTRICT /*sc*/,
     const amrex::Real /*T*/,
-    const int /*consP*/) noexcept
+    const int /*consP*/,
+    const Stride /*stride*/ = Stride{}) noexcept
   {
     amrex::Abort("JacobianLU::jacobian_lu is not available for this mechanism");
   }
@@ -2051,11 +2056,15 @@ struct JacobianPrecondLU
   // factors (nnz values, 0 where only the factorization fills in); otherwise
   // the reactor gathers it from jacobian through jac_entry
   static constexpr bool direct = false;
+  // entry s at A[s * stride]: stride 1 for one cell's entries in a row, or the
+  // number of cells when they are interleaved
+  template <typename Stride = std::integral_constant<int, 1>>
   AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE static void jacobian_lu(
     amrex::Real* AMREX_RESTRICT /*A*/,
     const amrex::Real* AMREX_RESTRICT /*sc*/,
     const amrex::Real /*T*/,
-    const int /*consP*/) noexcept
+    const int /*consP*/,
+    const Stride /*stride*/ = Stride{}) noexcept
   {
     amrex::Abort(
       "JacobianPrecondLU::jacobian_lu is not available for this mechanism");
