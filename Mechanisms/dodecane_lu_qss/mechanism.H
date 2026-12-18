@@ -145763,6 +145763,11 @@ struct JacobianLU
 {
   static constexpr int n = 36;
   static constexpr int nnz = 1296;
+  // the dense block: the last dense_n unknowns of the order, from step
+  // dense_start, whose rows hold every column of the block as their last
+  // dense_n entries (0: no block)
+  static constexpr int dense_start = 0;
+  static constexpr int dense_n = 36;
   AMREX_GPU_HOST_DEVICE static const int* row_ptr() noexcept
   {
     static constexpr int a[37] = {
@@ -146001,6 +146006,11 @@ struct JacobianPrecondLU
 {
   static constexpr int n = 36;
   static constexpr int nnz = 106;
+  // the dense block: the last dense_n unknowns of the order, from step
+  // dense_start, whose rows hold every column of the block as their last
+  // dense_n entries (0: no block)
+  static constexpr int dense_start = 34;
+  static constexpr int dense_n = 2;
   AMREX_GPU_HOST_DEVICE static const int* row_ptr() noexcept
   {
     static constexpr int a[37] = {0,  2,  4,  6,  8,  10, 12, 14, 16, 18,

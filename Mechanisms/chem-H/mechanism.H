@@ -5618,24 +5618,30 @@ GET_CRITPARAMS_SRK(
 struct JacobianLU
 {
   static constexpr int n = 10;
-  static constexpr int nnz = 92;
+  static constexpr int nnz = 100;
+  // the dense block: the last dense_n unknowns of the order, from step
+  // dense_start, whose rows hold every column of the block as their last
+  // dense_n entries (0: no block)
+  static constexpr int dense_start = 0;
+  static constexpr int dense_n = 10;
   AMREX_GPU_HOST_DEVICE static const int* row_ptr() noexcept
   {
-    static constexpr int a[11] = {0, 10, 20, 30, 40, 50, 60, 70, 80, 82, 92};
+    static constexpr int a[11] = {0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100};
     return a;
   }
   AMREX_GPU_HOST_DEVICE static const int* col_idx() noexcept
   {
-    static constexpr int a[92] = {
-      0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1, 2,
-      3, 4, 5, 6, 7, 8, 9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1, 2, 3, 4, 5,
-      6, 7, 8, 9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1, 2, 3, 4, 5, 6, 7, 8,
-      9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 8, 9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9};
+    static constexpr int a[100] = {
+      0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9,
+      0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9,
+      0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9,
+      0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9,
+      0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9};
     return a;
   }
   AMREX_GPU_HOST_DEVICE static const int* diag() noexcept
   {
-    static constexpr int a[10] = {0, 11, 22, 33, 44, 55, 66, 77, 80, 91};
+    static constexpr int a[10] = {0, 11, 22, 33, 44, 55, 66, 77, 88, 99};
     return a;
   }
   AMREX_GPU_HOST_DEVICE static const int* order() noexcept
@@ -5652,13 +5658,13 @@ struct JacobianLU
   static constexpr bool available = true;
   AMREX_GPU_HOST_DEVICE static const int* jac_entry() noexcept
   {
-    static constexpr int a[92] = {
-      0,  1,  2,  3,  4,  5,  6,  7,  8,  9,  10, 11, 12, 13, 14, 15,
-      16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31,
-      32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47,
-      48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63,
-      64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79,
-      80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91};
+    static constexpr int a[100] = {
+      0,  1,  2,  3,  4,  5,  6,  7,  8,  9,  10, 11, 12, 13, 14, 15, 16,
+      17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33,
+      34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50,
+      51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67,
+      68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, -1, -1, -1, -1, -1,
+      -1, -1, -1, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91};
     return a;
   }
   AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE static void jacobian(
@@ -5678,24 +5684,30 @@ struct JacobianLU
 struct JacobianPrecondLU
 {
   static constexpr int n = 10;
-  static constexpr int nnz = 91;
+  static constexpr int nnz = 100;
+  // the dense block: the last dense_n unknowns of the order, from step
+  // dense_start, whose rows hold every column of the block as their last
+  // dense_n entries (0: no block)
+  static constexpr int dense_start = 0;
+  static constexpr int dense_n = 10;
   AMREX_GPU_HOST_DEVICE static const int* row_ptr() noexcept
   {
-    static constexpr int a[11] = {0, 10, 20, 30, 40, 50, 60, 70, 79, 81, 91};
+    static constexpr int a[11] = {0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100};
     return a;
   }
   AMREX_GPU_HOST_DEVICE static const int* col_idx() noexcept
   {
-    static constexpr int a[91] = {
-      7, 0, 1, 2, 3, 4, 5, 6, 8, 9, 7, 0, 1, 2, 3, 4, 5, 6, 8, 9, 7, 0, 1,
-      2, 3, 4, 5, 6, 8, 9, 7, 0, 1, 2, 3, 4, 5, 6, 8, 9, 7, 0, 1, 2, 3, 4,
-      5, 6, 8, 9, 7, 0, 1, 2, 3, 4, 5, 6, 8, 9, 7, 0, 1, 2, 3, 4, 5, 6, 8,
-      9, 7, 0, 1, 2, 3, 4, 5, 6, 9, 8, 9, 7, 0, 1, 2, 3, 4, 5, 6, 8, 9};
+    static constexpr int a[100] = {
+      7, 0, 1, 2, 3, 4, 5, 6, 8, 9, 7, 0, 1, 2, 3, 4, 5, 6, 8, 9,
+      7, 0, 1, 2, 3, 4, 5, 6, 8, 9, 7, 0, 1, 2, 3, 4, 5, 6, 8, 9,
+      7, 0, 1, 2, 3, 4, 5, 6, 8, 9, 7, 0, 1, 2, 3, 4, 5, 6, 8, 9,
+      7, 0, 1, 2, 3, 4, 5, 6, 8, 9, 7, 0, 1, 2, 3, 4, 5, 6, 8, 9,
+      7, 0, 1, 2, 3, 4, 5, 6, 8, 9, 7, 0, 1, 2, 3, 4, 5, 6, 8, 9};
     return a;
   }
   AMREX_GPU_HOST_DEVICE static const int* diag() noexcept
   {
-    static constexpr int a[10] = {1, 12, 23, 34, 45, 56, 67, 70, 79, 90};
+    static constexpr int a[10] = {1, 12, 23, 34, 45, 56, 67, 70, 88, 99};
     return a;
   }
   AMREX_GPU_HOST_DEVICE static const int* order() noexcept
@@ -5712,13 +5724,13 @@ struct JacobianPrecondLU
   static constexpr bool available = true;
   AMREX_GPU_HOST_DEVICE static const int* jac_entry() noexcept
   {
-    static constexpr int a[91] = {
-      7,  0,  1,  2,  3,  4,  5,  6,  8,  9,  17, 10, 11, 12, 13, 14,
-      15, 16, 18, 19, 27, 20, 21, 22, 23, 24, 25, 26, 28, 29, 37, 30,
-      31, 32, 33, 34, 35, 36, 38, 39, 47, 40, 41, 42, 43, 44, 45, 46,
-      48, 49, 57, 50, 51, 52, 53, 54, 55, 56, 58, 59, 67, 60, 61, 62,
-      63, 64, 65, 66, 68, 69, 77, 70, 71, 72, 73, 74, 75, 76, 78, 79,
-      80, 88, 81, 82, 83, 84, 85, 86, 87, 89, 90};
+    static constexpr int a[100] = {
+      7,  0,  1,  2,  3,  4,  5,  6,  8,  9,  17, 10, 11, 12, 13, 14, 15,
+      16, 18, 19, 27, 20, 21, 22, 23, 24, 25, 26, 28, 29, 37, 30, 31, 32,
+      33, 34, 35, 36, 38, 39, 47, 40, 41, 42, 43, 44, 45, 46, 48, 49, 57,
+      50, 51, 52, 53, 54, 55, 56, 58, 59, 67, 60, 61, 62, 63, 64, 65, 66,
+      68, 69, 77, 70, 71, 72, 73, 74, 75, 76, -1, 78, -1, -1, -1, -1, -1,
+      -1, -1, -1, 79, 80, 88, 81, 82, 83, 84, 85, 86, 87, 89, 90};
     return a;
   }
   AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE static void jacobian(
