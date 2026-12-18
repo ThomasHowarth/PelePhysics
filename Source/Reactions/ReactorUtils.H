@@ -2,6 +2,7 @@
 #define REACTORUTILS_H
 
 #include <utility>
+#include <type_traits>
 #include <AMReX_Gpu.H>
 #include "mechanism.H"
 #include "PelePhysics.H"
@@ -395,16 +396,44 @@ fKernelSpec(
   amrex::Real Cv_pt = 1.0;
   amrex::GpuArray<amrex::Real, NUM_SPECIES> ei_pt = {0.0};
 #ifndef USE_MANIFOLD_EOS
-  if (reactor_type == ReactorTypes::e_reactor_type) {
+  const bool e_reactor = reactor_type == ReactorTypes::e_reactor_type;
+  if (e_reactor) {
     eos.REY2T(rho_pt, nrg_pt, massfrac.arr, temp_pt);
-    eos.RTY2Ei(rho_pt, temp_pt, massfrac.arr, ei_pt.arr);
-    eos.RTY2Cv(rho_pt, temp_pt, massfrac.arr, Cv_pt);
   } else if (reactor_type == ReactorTypes::h_reactor_type) {
     eos.RHY2T(rho_pt, nrg_pt, massfrac.arr, temp_pt);
-    eos.RTY2Hi(rho_pt, temp_pt, massfrac.arr, ei_pt.arr);
-    eos.RTY2Cp(rho_pt, temp_pt, massfrac.arr, Cv_pt);
   } else {
     amrex::Abort("Wrong reactor type. Choose between 1 (e) or 2 (h).");
+  }
+  // The energies as the EOS has them when it finds T from them: for Fuego,
+  // outside the fits' range [PELE_THERMO_TMIN, PELE_THERMO_TMAX], extrapolated
+  // linearly from the bound Tb, with the heat capacities at Tb (as the
+  // generated Jacobians have them)
+  amrex::Real temp_th = temp_pt;
+#ifdef PELE_THERMO_TMIN
+  if constexpr (
+    std::is_same_v<
+      pele::physics::PhysicsType::eos_type, pele::physics::eos::Fuego>) {
+    temp_th = amrex::Clamp(
+      temp_pt, amrex::Real(PELE_THERMO_TMIN), amrex::Real(PELE_THERMO_TMAX));
+  }
+#endif
+  if (e_reactor) {
+    eos.RTY2Ei(rho_pt, temp_th, massfrac.arr, ei_pt.arr);
+    eos.RTY2Cv(rho_pt, temp_th, massfrac.arr, Cv_pt);
+  } else {
+    eos.RTY2Hi(rho_pt, temp_th, massfrac.arr, ei_pt.arr);
+    eos.RTY2Cp(rho_pt, temp_th, massfrac.arr, Cv_pt);
+  }
+  if (temp_th != temp_pt) {
+    amrex::Real ci[NUM_SPECIES];
+    if (e_reactor) {
+      CKCVMS(temp_th, ci);
+    } else {
+      CKCPMS(temp_th, ci);
+    }
+    for (int n = 0; n < NUM_SPECIES; n++) {
+      ei_pt[n] += ci[n] * (temp_pt - temp_th);
+    }
   }
 #endif
 
