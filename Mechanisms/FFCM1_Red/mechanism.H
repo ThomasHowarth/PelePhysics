@@ -17164,6 +17164,16 @@ struct JacobianLU
                                   11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21};
     return a;
   }
+  // the position of the entry each update through the pattern changes, in the
+  // order of the factorization, which eliminates rows in place
+  static constexpr int n_update = 20;
+  AMREX_GPU_HOST_DEVICE static const unsigned short* update_pos() noexcept
+  {
+    static constexpr unsigned short a[20] = {23,  45,  67,  89,  111, 133, 155,
+                                             177, 199, 221, 243, 265, 287, 309,
+                                             331, 353, 375, 397, 419, 462};
+    return a;
+  }
   // J, as aJacobian_csr writes it (CSR), and the position in J of each entry of
   // the factors (-1: fill-in)
   static constexpr bool csr = true;
@@ -17277,6 +17287,16 @@ struct JacobianPrecondLU
   {
     static constexpr int a[22] = {0, 20, 10, 9,  1,  2,  3,  4,  5,  6,  7,
                                   8, 11, 12, 13, 14, 15, 16, 17, 18, 19, 21};
+    return a;
+  }
+  // the position of the entry each update through the pattern changes, in the
+  // order of the factorization, which eliminates rows in place
+  static constexpr int n_update = 22;
+  AMREX_GPU_HOST_DEVICE static const unsigned short* update_pos() noexcept
+  {
+    static constexpr unsigned short a[22] = {
+      23,  23,  45,  45,  67,  67,  89,  89,  111, 111, 133,
+      133, 175, 175, 237, 237, 259, 259, 321, 321, 425, 425};
     return a;
   }
   // J, as aJacobian_precond_csr writes it (CSR), and the position in J of each

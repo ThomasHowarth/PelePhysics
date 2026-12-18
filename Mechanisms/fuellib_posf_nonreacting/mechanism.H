@@ -39351,6 +39351,21 @@ struct JacobianLU
       80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93};
     return a;
   }
+  // the position of the entry each update through the pattern changes, in the
+  // order of the factorization, which eliminates rows in place
+  static constexpr int n_update = 92;
+  AMREX_GPU_HOST_DEVICE static const unsigned short* update_pos() noexcept
+  {
+    static constexpr unsigned short a[92] = {
+      279, 279, 279, 279, 279, 279, 279, 279, 279, 279, 279, 279, 279, 279,
+      279, 279, 279, 279, 279, 279, 279, 279, 279, 279, 279, 279, 279, 279,
+      279, 279, 279, 279, 279, 279, 279, 279, 279, 279, 279, 279, 279, 279,
+      279, 279, 279, 279, 279, 279, 279, 279, 279, 279, 279, 279, 279, 279,
+      279, 279, 279, 279, 279, 279, 279, 279, 279, 279, 279, 279, 279, 279,
+      279, 279, 279, 279, 279, 279, 279, 279, 279, 279, 279, 279, 279, 279,
+      279, 279, 279, 279, 279, 279, 279, 279};
+    return a;
+  }
   // J, as aJacobian_csr writes it (CSR), and the position in J of each entry of
   // the factors (-1: fill-in)
   static constexpr bool csr = true;
@@ -39459,6 +39474,21 @@ struct JacobianPrecondLU
       48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63,
       64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79,
       80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93};
+    return a;
+  }
+  // the position of the entry each update through the pattern changes, in the
+  // order of the factorization, which eliminates rows in place
+  static constexpr int n_update = 92;
+  AMREX_GPU_HOST_DEVICE static const unsigned short* update_pos() noexcept
+  {
+    static constexpr unsigned short a[92] = {
+      279, 279, 279, 279, 279, 279, 279, 279, 279, 279, 279, 279, 279, 279,
+      279, 279, 279, 279, 279, 279, 279, 279, 279, 279, 279, 279, 279, 279,
+      279, 279, 279, 279, 279, 279, 279, 279, 279, 279, 279, 279, 279, 279,
+      279, 279, 279, 279, 279, 279, 279, 279, 279, 279, 279, 279, 279, 279,
+      279, 279, 279, 279, 279, 279, 279, 279, 279, 279, 279, 279, 279, 279,
+      279, 279, 279, 279, 279, 279, 279, 279, 279, 279, 279, 279, 279, 279,
+      279, 279, 279, 279, 279, 279, 279, 279};
     return a;
   }
   // J, as aJacobian_precond_csr writes it (CSR), and the position in J of each
