@@ -16,6 +16,11 @@ ReactorRodas::init(int reactor_type, int /*ncells*/)
     "ReactorRodas needs the species' energies: not the manifold EOS");
 #endif
   cvode::check_sparse_lu(false);
+#ifndef PELE_THERMO_TMIN
+  amrex::Abort(
+    "ReactorRodas needs the range of the mechanism's thermodynamic fits "
+    "(PELE_THERMO_TMIN, PELE_THERMO_TMAX): regenerate it with CEPTR");
+#endif
   if constexpr (!cvode::SparseLUDirect<cvode::SystemLU>::value) {
     amrex::Abort(
       "ReactorRodas needs J written in the pattern of its LU factors "

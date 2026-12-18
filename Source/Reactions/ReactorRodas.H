@@ -142,22 +142,38 @@ rodas_rhs(
   }
   R wdot[NUM_SPECIES];
   productionRate(wdot, c, T);
-  R e[NUM_SPECIES];   // e_k / (R T) (h_k for the h reactor)
-  R cvr[NUM_SPECIES]; // c_v,k / R (c_p,k)
+  // The energies and heat capacities as the EOS has them, so that T stays
+  // the one it finds from the energy (GET_T_GIVEN_EY, GET_T_GIVEN_HY):
+  // outside [PELE_THERMO_TMIN, PELE_THERMO_TMAX], the energies extrapolated
+  // linearly from the bound Tb, with the heat capacities at Tb
+#ifdef PELE_THERMO_TMIN
+  constexpr amrex::Real tlo = PELE_THERMO_TMIN;
+  constexpr amrex::Real thi = PELE_THERMO_TMAX;
+#else
+  // a mechanism that predates them (ReactorRodas::init stops it)
+  constexpr amrex::Real tlo = 0.0;
+  constexpr amrex::Real thi = 1.0e30;
+#endif
+  R Tb = pk::select(T > thi, pk::splat<R>(thi), T);
+  Tb = pk::select(Tb < tlo, pk::splat<R>(tlo), Tb);
+  R e[NUM_SPECIES];   // e_k / (R Tb) (h_k for the h reactor)
+  R cvr[NUM_SPECIES]; // c_v,k / R at Tb (c_p,k)
   if (reactor_type == ReactorTypes::e_reactor_type) {
-    speciesInternalEnergy(e, T);
-    cv_R(cvr, T);
+    speciesInternalEnergy(e, Tb);
+    cv_R(cvr, Tb);
   } else {
-    speciesEnthalpy(e, T);
-    cp_R(cvr, T);
+    speciesEnthalpy(e, Tb);
+    cp_R(cvr, Tb);
   }
-  const R RT = Ru * T;
+  const R dT = T - Tb;
   R src = rhoesrc;
   R rhocv = pk::splat<R>(0.0); // rho c_v / Ru
   for (int k = 0; k < NUM_SPECIES; ++k) {
     const R yd = wdot[k] * (1.0e-6 * mw(k)) + rYsrc[k];
     ydot[k] = yd;
-    src -= yd * (e[k] * RT * imw(k));
+    // e_k / Ru, mass units
+    const R ek = (e[k] * Tb + cvr[k] * dT) * imw(k);
+    src -= yd * (ek * Ru);
     rhocv += y[k] * (cvr[k] * imw(k));
   }
   ydot[NUM_SPECIES] = src / (rhocv * Ru);
