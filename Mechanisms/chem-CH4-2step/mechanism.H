@@ -2278,9 +2278,10 @@ struct JacobianPrecondCSR
   }
 };
 
-// the reaction Jacobian, or with Precond an approx to it, dense or with Csr in
-// CSR: aJacobian, aJacobian_precond and their _csr forms
-template <bool Precond, bool Csr>
+// the reaction Jacobian, or with Precond an approx to it, in Layout: 0 dense, 1
+// CSR (aJacobian, aJacobian_precond and their _csr forms), 2 the pattern of the
+// LU factors LU (jacobian_lu of JacobianLU and JacobianPrecondLU)
+template <bool Precond, int Layout, typename LU = void>
 AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void
 aJacobian_impl(
   amrex::Real* AMREX_RESTRICT J,
@@ -2290,12 +2291,30 @@ aJacobian_impl(
 {
 
 #if defined(PELE_COMPILE_AJACOBIAN) || !defined(AMREX_USE_HIP)
-  // the position of an entry: in the dense matrix, or in the CSR layout of
-  // aJacobian (full) or aJacobian_precond (precond)
-  constexpr auto at = [](const int dense, const int full, const int precond) {
-    return !Csr ? dense : (Precond ? precond : full);
+  // the position of an entry: in the dense matrix, in the CSR layout of
+  // aJacobian (full) or aJacobian_precond (precond), or in the pattern of their
+  // LU factors
+  constexpr auto at = [](
+                        const int dense, const int full, const int precond,
+                        const int full_lu, const int precond_lu) {
+    if constexpr (Layout == 0) {
+      return dense;
+    } else if constexpr (Layout == 1) {
+      return Precond ? precond : full;
+    } else {
+      return Precond ? precond_lu : full_lu;
+    }
   };
-  constexpr int n_entries = at(49, 33, 33);
+  // the position of column k in a row that holds every column: k, or in the LU
+  // layout its step in the order of elimination
+  [[maybe_unused]] constexpr auto lu_col = [](const int k) {
+    if constexpr (Layout == 2) {
+      return static_cast<int>(LU::order_pos()[k]);
+    } else {
+      return k;
+    }
+  };
+  constexpr int n_entries = at(49, 33, 33, 35, 35);
   for (int i = 0; i < n_entries; i++) {
     J[i] = 0.0;
   }
@@ -2365,19 +2384,19 @@ aJacobian_impl(
   wdot[2] -= 2 * q; // CH4
   wdot[3] += 2 * q; // CO
   dqdci = +k_f * sc[2];
-  J[at(0, 0, 0)] += -3 * dqdci;   // dwdot[O2]/d[O2]
-  J[at(1, 6, 6)] += 4 * dqdci;    // dwdot[H2O]/d[O2]
-  J[at(2, 10, 10)] += -2 * dqdci; // dwdot[CH4]/d[O2]
-  J[at(3, 13, 13)] += 2 * dqdci;  // dwdot[CO]/d[O2]
+  J[at(0, 0, 0, 1, 1)] += -3 * dqdci;     // dwdot[O2]/d[O2]
+  J[at(1, 6, 6, 7, 7)] += 4 * dqdci;      // dwdot[H2O]/d[O2]
+  J[at(2, 10, 10, 13, 13)] += -2 * dqdci; // dwdot[CH4]/d[O2]
+  J[at(3, 13, 13, 16, 16)] += 2 * dqdci;  // dwdot[CO]/d[O2]
   dqdci = +k_f * sc[0];
-  J[at(14, 2, 2)] += -3 * dqdci;   // dwdot[O2]/d[CH4]
-  J[at(15, 8, 8)] += 4 * dqdci;    // dwdot[H2O]/d[CH4]
-  J[at(16, 11, 11)] += -2 * dqdci; // dwdot[CH4]/d[CH4]
-  J[at(17, 15, 15)] += 2 * dqdci;  // dwdot[CO]/d[CH4]
-  J[at(42, 5, 5)] += -3 * dqdT;    // dwdot[O2]/dT
-  J[at(43, 9, 9)] += 4 * dqdT;     // dwdot[H2O]/dT
-  J[at(44, 12, 12)] += -2 * dqdT;  // dwdot[CH4]/dT
-  J[at(45, 18, 18)] += 2 * dqdT;   // dwdot[CO]/dT
+  J[at(14, 2, 2, 0, 0)] += -3 * dqdci;     // dwdot[O2]/d[CH4]
+  J[at(15, 8, 8, 6, 6)] += 4 * dqdci;      // dwdot[H2O]/d[CH4]
+  J[at(16, 11, 11, 12, 12)] += -2 * dqdci; // dwdot[CH4]/d[CH4]
+  J[at(17, 15, 15, 15, 15)] += 2 * dqdci;  // dwdot[CO]/d[CH4]
+  J[at(42, 5, 5, 5, 5)] += -3 * dqdT;      // dwdot[O2]/dT
+  J[at(43, 9, 9, 11, 11)] += 4 * dqdT;     // dwdot[H2O]/dT
+  J[at(44, 12, 12, 14, 14)] += -2 * dqdT;  // dwdot[CH4]/dT
+  J[at(45, 18, 18, 20, 20)] += 2 * dqdT;   // dwdot[CO]/dT
 
   // reaction 1: 2 CO + O2 => 2 CO2
   // a non-third-body and non-pressure-fall-off reaction
@@ -2395,22 +2414,22 @@ aJacobian_impl(
   wdot[4] += 2 * q; // CO2
   dqdci = +k_f * 0.25 * pow(amrex::max(sc[0], amrex::Real(1e-16)), -0.75) *
           std::sqrt(amrex::max(sc[1], amrex::Real(0.0))) * sc[3];
-  J[at(0, 0, 0)] -= dqdci;        // dwdot[O2]/d[O2]
-  J[at(3, 13, 13)] += -2 * dqdci; // dwdot[CO]/d[O2]
-  J[at(4, 19, 19)] += 2 * dqdci;  // dwdot[CO2]/d[O2]
+  J[at(0, 0, 0, 1, 1)] -= dqdci;          // dwdot[O2]/d[O2]
+  J[at(3, 13, 13, 16, 16)] += -2 * dqdci; // dwdot[CO]/d[O2]
+  J[at(4, 19, 19, 21, 21)] += 2 * dqdci;  // dwdot[CO2]/d[O2]
   dqdci = +k_f * pow(amrex::max(sc[0], amrex::Real(0.0)), 0.25) * 0.5 *
           pow(amrex::max(sc[1], amrex::Real(1e-16)), -0.5) * sc[3];
-  J[at(7, 1, 1)] -= dqdci;         // dwdot[O2]/d[H2O]
-  J[at(10, 14, 14)] += -2 * dqdci; // dwdot[CO]/d[H2O]
-  J[at(11, 20, 20)] += 2 * dqdci;  // dwdot[CO2]/d[H2O]
+  J[at(7, 1, 1, 2, 2)] -= dqdci;           // dwdot[O2]/d[H2O]
+  J[at(10, 14, 14, 17, 17)] += -2 * dqdci; // dwdot[CO]/d[H2O]
+  J[at(11, 20, 20, 22, 22)] += 2 * dqdci;  // dwdot[CO2]/d[H2O]
   dqdci = +k_f * pow(amrex::max(sc[0], amrex::Real(0.0)), 0.25) *
           std::sqrt(amrex::max(sc[1], amrex::Real(0.0)));
-  J[at(21, 3, 3)] -= dqdci;        // dwdot[O2]/d[CO]
-  J[at(24, 16, 16)] += -2 * dqdci; // dwdot[CO]/d[CO]
-  J[at(25, 21, 21)] += 2 * dqdci;  // dwdot[CO2]/d[CO]
-  J[at(42, 5, 5)] -= dqdT;         // dwdot[O2]/dT
-  J[at(45, 18, 18)] += -2 * dqdT;  // dwdot[CO]/dT
-  J[at(46, 23, 23)] += 2 * dqdT;   // dwdot[CO2]/dT
+  J[at(21, 3, 3, 3, 3)] -= dqdci;          // dwdot[O2]/d[CO]
+  J[at(24, 16, 16, 18, 18)] += -2 * dqdci; // dwdot[CO]/d[CO]
+  J[at(25, 21, 21, 23, 23)] += 2 * dqdci;  // dwdot[CO2]/d[CO]
+  J[at(42, 5, 5, 5, 5)] -= dqdT;           // dwdot[O2]/dT
+  J[at(45, 18, 18, 20, 20)] += -2 * dqdT;  // dwdot[CO]/dT
+  J[at(46, 23, 23, 25, 25)] += 2 * dqdT;   // dwdot[CO2]/dT
 
   // reaction 2: 2 CO2 => 2 CO + O2
   // a non-third-body and non-pressure-fall-off reaction
@@ -2426,12 +2445,12 @@ aJacobian_impl(
   wdot[3] += 2 * q; // CO
   wdot[4] -= 2 * q; // CO2
   dqdci = +k_f;
-  J[at(28, 4, 4)] += dqdci;        // dwdot[O2]/d[CO2]
-  J[at(31, 17, 17)] += 2 * dqdci;  // dwdot[CO]/d[CO2]
-  J[at(32, 22, 22)] += -2 * dqdci; // dwdot[CO2]/d[CO2]
-  J[at(42, 5, 5)] += dqdT;         // dwdot[O2]/dT
-  J[at(45, 18, 18)] += 2 * dqdT;   // dwdot[CO]/dT
-  J[at(46, 23, 23)] += -2 * dqdT;  // dwdot[CO2]/dT
+  J[at(28, 4, 4, 4, 4)] += dqdci;          // dwdot[O2]/d[CO2]
+  J[at(31, 17, 17, 19, 19)] += 2 * dqdci;  // dwdot[CO]/d[CO2]
+  J[at(32, 22, 22, 24, 24)] += -2 * dqdci; // dwdot[CO2]/d[CO2]
+  J[at(42, 5, 5, 5, 5)] += dqdT;           // dwdot[O2]/dT
+  J[at(45, 18, 18, 20, 20)] += 2 * dqdT;   // dwdot[CO]/dT
+  J[at(46, 23, 23, 25, 25)] += -2 * dqdT;  // dwdot[CO2]/dT
 
   amrex::Real c_R[6], dcRdT[6], e_RT[6];
   amrex::Real* eh_RT;
@@ -2449,11 +2468,21 @@ aJacobian_impl(
   }
 
   amrex::Real cmix = 0.0, ehmix = 0.0, dcmixdT = 0.0, dehmixdT = 0.0;
-  if constexpr (Csr) {
-    const int* row_ptr =
-      Precond ? JacobianPrecondCSR::row_ptr() : JacobianCSR::row_ptr();
-    const int* col_idx =
-      Precond ? JacobianPrecondCSR::col_idx() : JacobianCSR::col_idx();
+  if constexpr (Layout != 0) {
+    const int* row_ptr = nullptr;
+    if constexpr (Layout == 2) {
+      row_ptr = LU::row_ptr();
+    } else {
+      row_ptr =
+        Precond ? JacobianPrecondCSR::row_ptr() : JacobianCSR::row_ptr();
+    }
+    const int* col_idx = nullptr;
+    if constexpr (Layout == 2) {
+      col_idx = LU::col_idx();
+    } else {
+      col_idx =
+        Precond ? JacobianPrecondCSR::col_idx() : JacobianCSR::col_idx();
+    }
     for (int k = 0; k < 6; ++k) {
       cmix += c_R[k] * sc[k];
       dcmixdT += dcRdT[k] * sc[k];
@@ -2471,11 +2500,11 @@ aJacobian_impl(
     amrex::Real* AMREX_RESTRICT Jt = J + row_ptr[6];
     for (int m = 0; m < 6; ++m) {
       for (int i = row_ptr[m]; i < row_ptr[m + 1] - 1; ++i) {
-        Jt[col_idx[i]] += eh_RT[m] * J[i];
+        Jt[lu_col(col_idx[i])] += eh_RT[m] * J[i];
       }
     }
     for (int k = 0; k < 6; ++k) {
-      Jt[k] = tmp2 * c_R[k] - tmp3 * Jt[k];
+      Jt[lu_col(k)] = tmp2 * c_R[k] - tmp3 * Jt[lu_col(k)];
     }
     // dTdot/dT
     Jt[6] = -tmp1 + tmp2 * dcmixdT - tmp3 * dehmixdT;
@@ -2516,7 +2545,7 @@ aJacobian_precond(
   const amrex::Real T,
   const int HP)
 {
-  aJacobian_impl<true, false>(J, sc, T, HP);
+  aJacobian_impl<true, 0>(J, sc, T, HP);
 }
 
 // aJacobian_precond, only the entries in aJacobian_precond_csr_pattern, in
@@ -2528,7 +2557,7 @@ aJacobian_precond_csr(
   const amrex::Real T,
   const int HP)
 {
-  aJacobian_impl<true, true>(Jv, sc, T, HP);
+  aJacobian_impl<true, 1>(Jv, sc, T, HP);
 }
 
 // the compressed sparse row (CSR) pattern of aJacobian_precond_csr
@@ -2577,7 +2606,7 @@ aJacobian(
   const amrex::Real T,
   const int consP)
 {
-  aJacobian_impl<false, false>(J, sc, T, consP);
+  aJacobian_impl<false, 0>(J, sc, T, consP);
 }
 
 // aJacobian, only the entries in aJacobian_csr_pattern, in compressed sparse
@@ -2589,7 +2618,7 @@ aJacobian_csr(
   const amrex::Real T,
   const int consP)
 {
-  aJacobian_impl<false, true>(Jv, sc, T, consP);
+  aJacobian_impl<false, 1>(Jv, sc, T, consP);
 }
 
 // the compressed sparse row (CSR) pattern of aJacobian_csr (JacobianCSR),
@@ -3067,6 +3096,13 @@ struct JacobianLU
     static constexpr int a[7] = {5, 2, 0, 1, 3, 4, 6};
     return a;
   }
+  // the step of the order at which each unknown is eliminated: column k of a
+  // row that holds every column is its order_pos[k]-th entry
+  AMREX_GPU_HOST_DEVICE static const int* order_pos() noexcept
+  {
+    static constexpr int a[7] = {2, 3, 1, 4, 5, 0, 6};
+    return a;
+  }
   // the position of the entry each update through the pattern changes, in the
   // order of the factorization, which eliminates rows in place
   static constexpr int n_update = 9;
@@ -3088,6 +3124,18 @@ struct JacobianLU
       2,  0,  1,  3,  4,  5,  8,  6,  7,  -1, -1, 9,  11, 10, 12, 15, 13, 14,
       16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 31, 28, 26, 27, 29, 30, 32};
     return a;
+  }
+  // whether jacobian_lu writes aJacobian straight in the pattern of the factors
+  // (nnz values, 0 where only the factorization fills in); otherwise the
+  // reactor gathers it from jacobian through jac_entry
+  static constexpr bool direct = true;
+  AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE static void jacobian_lu(
+    amrex::Real* AMREX_RESTRICT A,
+    const amrex::Real* AMREX_RESTRICT sc,
+    const amrex::Real T,
+    const int consP) noexcept
+  {
+    aJacobian_impl<false, 2, JacobianLU>(A, sc, T, consP);
   }
   AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE static void jacobian(
     amrex::Real* AMREX_RESTRICT J,
@@ -3134,6 +3182,13 @@ struct JacobianPrecondLU
     static constexpr int a[7] = {5, 2, 0, 1, 3, 4, 6};
     return a;
   }
+  // the step of the order at which each unknown is eliminated: column k of a
+  // row that holds every column is its order_pos[k]-th entry
+  AMREX_GPU_HOST_DEVICE static const int* order_pos() noexcept
+  {
+    static constexpr int a[7] = {2, 3, 1, 4, 5, 0, 6};
+    return a;
+  }
   // the position of the entry each update through the pattern changes, in the
   // order of the factorization, which eliminates rows in place
   static constexpr int n_update = 9;
@@ -3155,6 +3210,18 @@ struct JacobianPrecondLU
       2,  0,  1,  3,  4,  5,  8,  6,  7,  -1, -1, 9,  11, 10, 12, 15, 13, 14,
       16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 31, 28, 26, 27, 29, 30, 32};
     return a;
+  }
+  // whether jacobian_lu writes aJacobian_precond straight in the pattern of the
+  // factors (nnz values, 0 where only the factorization fills in); otherwise
+  // the reactor gathers it from jacobian through jac_entry
+  static constexpr bool direct = true;
+  AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE static void jacobian_lu(
+    amrex::Real* AMREX_RESTRICT A,
+    const amrex::Real* AMREX_RESTRICT sc,
+    const amrex::Real T,
+    const int consP) noexcept
+  {
+    aJacobian_impl<true, 2, JacobianPrecondLU>(A, sc, T, consP);
   }
   AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE static void jacobian(
     amrex::Real* AMREX_RESTRICT J,

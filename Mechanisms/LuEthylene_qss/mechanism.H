@@ -43733,6 +43733,15 @@ struct JacobianLU
                                   16, 17, 18, 19, 20, 21, 22};
     return a;
   }
+  // the step of the order at which each unknown is eliminated: column k of a
+  // row that holds every column is its order_pos[k]-th entry
+  AMREX_GPU_HOST_DEVICE static const int* order_pos() noexcept
+  {
+    static constexpr int a[23] = {0,  1,  2,  3,  4,  5,  6,  7,
+                                  8,  9,  10, 11, 12, 13, 14, 15,
+                                  16, 17, 18, 19, 20, 21, 22};
+    return a;
+  }
   // the position of the entry each update through the pattern changes, in the
   // order of the factorization, which eliminates rows in place
   static constexpr int n_update = 0;
@@ -43789,6 +43798,18 @@ struct JacobianLU
       459, 482, 505, 528};
     return a;
   }
+  // whether jacobian_lu writes aJacobian straight in the pattern of the factors
+  // (nnz values, 0 where only the factorization fills in); otherwise the
+  // reactor gathers it from jacobian through jac_entry
+  static constexpr bool direct = false;
+  AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE static void jacobian_lu(
+    amrex::Real* AMREX_RESTRICT /*A*/,
+    const amrex::Real* AMREX_RESTRICT /*sc*/,
+    const amrex::Real /*T*/,
+    const int /*consP*/) noexcept
+  {
+    amrex::Abort("JacobianLU::jacobian_lu is not available for this mechanism");
+  }
   AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE static void jacobian(
     amrex::Real* AMREX_RESTRICT J,
     amrex::Real* AMREX_RESTRICT sc,
@@ -43842,6 +43863,15 @@ struct JacobianPrecondLU
                                   16, 17, 18, 19, 20, 21, 22};
     return a;
   }
+  // the step of the order at which each unknown is eliminated: column k of a
+  // row that holds every column is its order_pos[k]-th entry
+  AMREX_GPU_HOST_DEVICE static const int* order_pos() noexcept
+  {
+    static constexpr int a[23] = {0,  1,  2,  3,  4,  5,  6,  7,
+                                  8,  9,  10, 11, 12, 13, 14, 15,
+                                  16, 17, 18, 19, 20, 21, 22};
+    return a;
+  }
   // the position of the entry each update through the pattern changes, in the
   // order of the factorization, which eliminates rows in place
   static constexpr int n_update = 21;
@@ -43868,6 +43898,19 @@ struct JacobianPrecondLU
       504, 527, 22,  45,  68,  91,  114, 137, 160, 183, 206, 229, 252, 275,
       298, 321, 344, 367, 390, 413, 436, 459, 482, 505, 528};
     return a;
+  }
+  // whether jacobian_lu writes aJacobian_precond straight in the pattern of the
+  // factors (nnz values, 0 where only the factorization fills in); otherwise
+  // the reactor gathers it from jacobian through jac_entry
+  static constexpr bool direct = false;
+  AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE static void jacobian_lu(
+    amrex::Real* AMREX_RESTRICT /*A*/,
+    const amrex::Real* AMREX_RESTRICT /*sc*/,
+    const amrex::Real /*T*/,
+    const int /*consP*/) noexcept
+  {
+    amrex::Abort(
+      "JacobianPrecondLU::jacobian_lu is not available for this mechanism");
   }
   AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE static void jacobian(
     amrex::Real* AMREX_RESTRICT J,
