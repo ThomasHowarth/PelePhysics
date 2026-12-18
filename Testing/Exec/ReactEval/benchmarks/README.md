@@ -12,6 +12,17 @@ On the login node, from this directory:
     ./build.sh                       # CUDA_ARCH=89 (L40S) by default; 90 for H100
     sbatch --account=<account> gpu.sbatch
 
+The CUDA of the build must be no newer than the GPU nodes' driver supports: the
+"CUDA Version" of `nvidia-smi` at the top of the job's output. With a newer one
+every run stops with CUDA error 35 ("CUDA driver version is insufficient for
+CUDA runtime version"). Build with an older CUDA (`module avail CUDA`), from
+clean, and give the job the same modules:
+
+    export PELE_MODULES="<toolchain> CMake CUDA/<version>"
+    module purge; module load $PELE_MODULES
+    ./build.sh clean && ./build.sh
+    sbatch --account=<account> --export=ALL gpu.sbatch
+
 Results: `results/cuda-<date>/runs.csv` (one row per run) and `times.csv` (one row
 per run and profiled region), with the logs.
 

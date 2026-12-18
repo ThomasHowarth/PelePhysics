@@ -3,7 +3,8 @@
 # the login node), then
 #   sbatch --account=<your account> gpu.sbatch
 # run.sh's settings (MECHS, SIZES, SOLVERS, NDT) pass through the
-# environment: sbatch --export=ALL,SIZES=32x32x32 ...
+# environment: sbatch --export=ALL,SIZES=32x32x32 ... So does PELE_MODULES,
+# the modules to load, which must be those of the build.
 #SBATCH --job-name=sparse-lu-bench
 #SBATCH --partition=gpu
 #SBATCH --time=4:00:00
@@ -14,7 +15,9 @@
 
 cd "$SLURM_SUBMIT_DIR"
 module purge
-module load gompi/2025a CMake CUDA
+# the modules of the build (build.sh): CUDA no newer than the GPU nodes'
+# driver supports (nvidia-smi's "CUDA Version"), else CUDA error 35
+module load ${PELE_MODULES:-gompi/2025a CMake CUDA}
 echo "$SLURM_NODELIST"
 # The CUDA module puts its stub libraries (lib64/stubs: libcuda.so and
 # libnvidia-ml.so for linking where there is no driver) on LD_LIBRARY_PATH.

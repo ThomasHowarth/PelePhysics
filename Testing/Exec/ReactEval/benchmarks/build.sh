@@ -11,6 +11,10 @@
 #
 # The executables go to bin/$BACKEND/<mechanism>.ex, with BUILD_INFO (the
 # commit and options), which run.sh writes into its results.
+#
+# ./build.sh clean removes the backend's build: SUNDIALS, the build
+# directories and the executables. Needed after a change of compiler or
+# CUDA, which make does not see.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -29,8 +33,15 @@ esac
 args+=(DIM=3 TINY_PROFILE=TRUE PELE_CVODE_FORCE_YCORDER=TRUE)
 
 out="$here/bin/$BACKEND"
-mkdir -p "$out"
 cd "$here/.."
+
+if [ "${1:-}" = clean ]; then
+  make TPLrealclean "${args[@]}" > /dev/null
+  rm -rf tmp_bench_"${BACKEND}"_* "$out"
+  echo "Removed the $BACKEND build"
+  exit 0
+fi
+mkdir -p "$out"
 
 echo "== SUNDIALS"
 make TPL "${args[@]}" -j"$JOBS" > "$out/tpl.log" 2>&1 || { tail -30 "$out/tpl.log"; exit 1; }
