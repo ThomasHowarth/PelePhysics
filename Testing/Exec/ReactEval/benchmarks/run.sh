@@ -43,7 +43,10 @@ mkdir -p "$OUT/logs" "$OUT/plt"
 [ -f "$bin/BUILD_INFO" ] || { echo "no build in $bin: run build.sh" >&2; exit 1; }
 commit=$(sed -n 's/^commit=//p' "$bin/BUILD_INFO")
 cp "$bin/BUILD_INFO" "$OUT/"
-{ hostname; nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader 2>/dev/null; } > "$OUT/machine.txt"
+# nvidia-smi without the CUDA module's stub libraries (stubs/lib64 on
+# LD_LIBRARY_PATH gives it the stub libnvidia-ml.so in place of the driver's)
+no_stubs=$(printf '%s' "${LD_LIBRARY_PATH:-}" | tr ':' '\n' | grep -v '/stubs' | paste -sd: -)
+{ hostname; LD_LIBRARY_PATH="$no_stubs" nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader 2>/dev/null; } > "$OUT/machine.txt"
 
 fuel_of() {
   case "$1" in

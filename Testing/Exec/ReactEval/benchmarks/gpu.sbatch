@@ -11,10 +11,17 @@
 #SBATCH --ntasks-per-node=1
 #SBATCH --output=sparse-lu-bench-%j.out
 
+cd "$SLURM_SUBMIT_DIR"
 module purge
 module load gompi/2025a CMake CUDA
 echo "$SLURM_NODELIST"
-nvidia-smi
+# without the CUDA module's stub libraries, which nvidia-smi would load in
+# place of the driver's
+LD_LIBRARY_PATH=$(printf '%s' "${LD_LIBRARY_PATH:-}" | tr ':' '\n' | grep -v '/stubs' | paste -sd: -) nvidia-smi
 
-cd "$SLURM_SUBMIT_DIR"
+if [ ! -f bin/cuda/BUILD_INFO ]; then
+  echo "No build in bin/cuda: run ./build.sh on the login node first." >&2
+  exit 1
+fi
+
 BACKEND=cuda LAUNCH="srun --ntasks=1 --cpu-bind=cores --gpu-bind=closest" ./run.sh
