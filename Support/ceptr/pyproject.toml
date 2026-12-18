@@ -46,6 +46,7 @@ plot = [
 convert = "ceptr.ceptr:main"
 qssa = "ceptr.qssa:main"
 check-mechanisms = "ceptr.check_mechanisms:main"
+sparsify-jacobian = "ceptr.sparsify:main"
 
 [dependency-groups]
 # Only ruff, so that CI can lint without installing CEPTR

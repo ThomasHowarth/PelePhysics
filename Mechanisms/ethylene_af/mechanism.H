@@ -12535,12 +12535,13 @@ template <
   bool Precond,
   int Layout,
   typename LU = void,
-  typename Stride = std::integral_constant<int, 1>>
+  typename Stride = std::integral_constant<int, 1>,
+  typename R = amrex::Real>
 AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void
 aJacobian_impl(
-  amrex::Real* AMREX_RESTRICT J,
-  const amrex::Real* AMREX_RESTRICT sc,
-  const amrex::Real T,
+  R* AMREX_RESTRICT J,
+  const R* AMREX_RESTRICT sc,
+  const pele::physics::pack::identity_t<R> T,
   const int consP,
   [[maybe_unused]] const Stride stride = Stride{})
 {
@@ -12580,37 +12581,37 @@ aJacobian_impl(
   };
   constexpr int n_entries = at(900, 794, 645, 846, 732);
   for (int i = 0; i < n_entries; i++) {
-    J[el(i)] = 0.0;
+    J[el(i)] = pele::physics::pack::splat<R>(0.0);
   }
 
-  amrex::Real wdot[29];
+  R wdot[29];
   for (auto& val : wdot) {
-    val = 0.0;
+    val = pele::physics::pack::splat<R>(0.0);
   }
 
-  const amrex::Real invT = 1.0 / T;
-  const amrex::Real invT2 = invT * invT;
-  [[maybe_unused]] const amrex::Real logT = log(T);
+  const R invT = 1.0 / T;
+  const R invT2 = invT * invT;
+  [[maybe_unused]] const R logT = log(T);
 
   // reference concentration: P_atm / (RT) in inverse mol/m^3
-  amrex::Real refC = 101325 / 8.31446261815324 / T;
-  [[maybe_unused]] amrex::Real refCinv = 1.0 / refC;
+  R refC = 101325 / 8.31446261815324 / T;
+  [[maybe_unused]] R refCinv = 1.0 / refC;
 
   // compute the mixture concentration
-  [[maybe_unused]] amrex::Real mixture = 0.0;
+  [[maybe_unused]] R mixture = pele::physics::pack::splat<R>(0.0);
   for (int k = 0; k < 29; ++k) {
     mixture += sc[k];
   }
 
   // compute the Gibbs free energy
-  amrex::Real g_RT[29];
+  R g_RT[29];
   gibbs(g_RT, T);
   // Kc from shared exp(-g/RT) factors where no factor or partial product can
   // overflow (checked by CEPTR on this T range); exp of the sum otherwise and
   // in single precision
   const bool kc_fast = sizeof(amrex::Real) == sizeof(double) &&
                        pele::physics::pack::all((T >= 200.0) & (T <= 10000.0));
-  [[maybe_unused]] amrex::Real ge[29] = {}, inv_ge[29] = {};
+  [[maybe_unused]] R ge[29] = {}, inv_ge[29] = {};
   if (kc_fast) {
     for (int i = 0; i < 29; ++i) {
       ge[i] = exp(-g_RT[i]);
@@ -12619,27 +12620,26 @@ aJacobian_impl(
   }
 
   // compute the species enthalpy
-  amrex::Real h_RT[29];
+  R h_RT[29];
   speciesEnthalpy(h_RT, T);
 
   // third-body enhancements used by several reactions
-  const amrex::Real tb0 =
-    mixture + sc[2] + (11) * sc[7] + (0.75) * sc[9] + (2.6) * sc[12] + sc[13] +
-    (2) * sc[17] + (-1) * sc[18] + (-1) * sc[19] + (-1) * sc[20] +
-    (-1) * sc[21] + (-1) * sc[22] + (-1) * sc[23] + (-1) * sc[24] +
-    (-1) * sc[25] + (-1) * sc[26] + (-1) * sc[27] + (-1) * sc[28];
-  const amrex::Real lntb0 = log(amrex::max(tb0, amrex::Real(1e-20)));
+  const R tb0 = mixture + sc[2] + (11) * sc[7] + (0.75) * sc[9] +
+                (2.6) * sc[12] + sc[13] + (2) * sc[17] + (-1) * sc[18] +
+                (-1) * sc[19] + (-1) * sc[20] + (-1) * sc[21] + (-1) * sc[22] +
+                (-1) * sc[23] + (-1) * sc[24] + (-1) * sc[25] + (-1) * sc[26] +
+                (-1) * sc[27] + (-1) * sc[28];
+  const R lntb0 =
+    log(pele::physics::pack::max(tb0, pele::physics::pack::splat<R>(1e-20)));
 
-  [[maybe_unused]] amrex::Real phi_f, k_f, k_r, phi_r, Kc, q, q_nocor, Corr,
-    alpha;
-  [[maybe_unused]] amrex::Real dlnkfdT, dlnk0dT, dlnKcdT, dkrdT, dqdT;
-  [[maybe_unused]] amrex::Real dqdci, dcdc_fac, dqdc[29];
-  [[maybe_unused]] amrex::Real Pr, fPr, F, k_0, lnPr;
-  [[maybe_unused]] amrex::Real lnFcent, troe_c, troe_n, troePr_den, troePr,
-    troe;
-  [[maybe_unused]] amrex::Real Fcent1, Fcent2, Fcent3, Fcent;
-  [[maybe_unused]] amrex::Real dlnFdc, dlnFdn, dlnFdcn_fac;
-  [[maybe_unused]] amrex::Real dlnPrdT, dlnfPrdT, dlnFdT, dlnFcentdT, dlnFdlnPr,
+  [[maybe_unused]] R phi_f, k_f, k_r, phi_r, Kc, q, q_nocor, Corr, alpha;
+  [[maybe_unused]] R dlnkfdT, dlnk0dT, dlnKcdT, dkrdT, dqdT;
+  [[maybe_unused]] R dqdci, dcdc_fac, dqdc[29];
+  [[maybe_unused]] R Pr, fPr, F, k_0, lnPr;
+  [[maybe_unused]] R lnFcent, troe_c, troe_n, troePr_den, troePr, troe;
+  [[maybe_unused]] R Fcent1, Fcent2, Fcent3, Fcent;
+  [[maybe_unused]] R dlnFdc, dlnFdn, dlnFdcn_fac;
+  [[maybe_unused]] R dlnPrdT, dlnfPrdT, dlnFdT, dlnFcentdT, dlnFdlnPr,
     dlnCorrdT;
   // reaction 5: 2 OH (+M) <=> H2O2 (+M)
   // a third-body and pressure-fall-off reaction
@@ -12781,17 +12781,17 @@ aJacobian_impl(
     dqdc[15] = dcdc_fac;
     dqdc[16] = dcdc_fac;
     dqdc[17] = 3 * dcdc_fac;
-    dqdc[18] = 0.0;
-    dqdc[19] = 0.0;
-    dqdc[20] = 0.0;
-    dqdc[21] = 0.0;
-    dqdc[22] = 0.0;
-    dqdc[23] = 0.0;
-    dqdc[24] = 0.0;
-    dqdc[25] = 0.0;
-    dqdc[26] = 0.0;
-    dqdc[27] = 0.0;
-    dqdc[28] = 0.0;
+    dqdc[18] = pele::physics::pack::splat<R>(0.0);
+    dqdc[19] = pele::physics::pack::splat<R>(0.0);
+    dqdc[20] = pele::physics::pack::splat<R>(0.0);
+    dqdc[21] = pele::physics::pack::splat<R>(0.0);
+    dqdc[22] = pele::physics::pack::splat<R>(0.0);
+    dqdc[23] = pele::physics::pack::splat<R>(0.0);
+    dqdc[24] = pele::physics::pack::splat<R>(0.0);
+    dqdc[25] = pele::physics::pack::splat<R>(0.0);
+    dqdc[26] = pele::physics::pack::splat<R>(0.0);
+    dqdc[27] = pele::physics::pack::splat<R>(0.0);
+    dqdc[28] = pele::physics::pack::splat<R>(0.0);
     for (int k = 0; k < 29; k++) {
       J[el(at(30 * k + 4, 92 + k, 92 + k, 92 + lu_col(k), 92 + lu_col(k)))] +=
         -2 * dqdc[k];
@@ -12816,17 +12816,18 @@ aJacobian_impl(
   k_f = 5120000.0 * exp(0.44 * logT);
   dlnkfdT = 0.44 * invT;
   // pressure-fall-off
-  lnPr = log(amrex::max(alpha, amrex::Real(1e-20))) + (2.514730890098714) +
-         (-1.8399999999999999) * logT;
+  lnPr =
+    log(pele::physics::pack::max(alpha, pele::physics::pack::splat<R>(1e-20))) +
+    (2.514730890098714) + (-1.8399999999999999) * logT;
   Pr = exp(lnPr);
   fPr = Pr / (1.0 + Pr);
   dlnk0dT = -1.4 * invT;
   dlnPrdT = dlnk0dT - dlnkfdT;
   dlnfPrdT = dlnPrdT / (1.0 + Pr);
   // Troe form
-  Fcent1 = 0.;
+  Fcent1 = pele::physics::pack::splat<R>(0.);
   Fcent2 = 0.5 * exp(-T / 10000000000.0);
-  Fcent3 = 0.;
+  Fcent3 = pele::physics::pack::splat<R>(0.);
   Fcent = Fcent1 + Fcent2 + Fcent3;
   lnFcent = log(Fcent);
   troe_c = -0.9210340371976184 - .67 * lnFcent;
@@ -12968,17 +12969,17 @@ aJacobian_impl(
     dqdc[15] = dcdc_fac;
     dqdc[16] = dcdc_fac;
     dqdc[17] = dcdc_fac;
-    dqdc[18] = 0.0;
-    dqdc[19] = 0.0;
-    dqdc[20] = 0.0;
-    dqdc[21] = 0.0;
-    dqdc[22] = 0.0;
-    dqdc[23] = 0.0;
-    dqdc[24] = 0.0;
-    dqdc[25] = 0.0;
-    dqdc[26] = 0.0;
-    dqdc[27] = 0.0;
-    dqdc[28] = 0.0;
+    dqdc[18] = pele::physics::pack::splat<R>(0.0);
+    dqdc[19] = pele::physics::pack::splat<R>(0.0);
+    dqdc[20] = pele::physics::pack::splat<R>(0.0);
+    dqdc[21] = pele::physics::pack::splat<R>(0.0);
+    dqdc[22] = pele::physics::pack::splat<R>(0.0);
+    dqdc[23] = pele::physics::pack::splat<R>(0.0);
+    dqdc[24] = pele::physics::pack::splat<R>(0.0);
+    dqdc[25] = pele::physics::pack::splat<R>(0.0);
+    dqdc[26] = pele::physics::pack::splat<R>(0.0);
+    dqdc[27] = pele::physics::pack::splat<R>(0.0);
+    dqdc[28] = pele::physics::pack::splat<R>(0.0);
     for (int k = 0; k < 29; k++) {
       J[el(at(30 * k + 1, 2 + k, 2 + k, 2 + lu_col(k), 2 + lu_col(k)))] -=
         dqdc[k];
@@ -13156,17 +13157,17 @@ aJacobian_impl(
     dqdc[15] = dcdc_fac;
     dqdc[16] = dcdc_fac;
     dqdc[17] = 3 * dcdc_fac;
-    dqdc[18] = 0.0;
+    dqdc[18] = pele::physics::pack::splat<R>(0.0);
     dqdc[19] = +k_f * sc[2];
-    dqdc[20] = 0.0;
-    dqdc[21] = 0.0;
-    dqdc[22] = 0.0;
-    dqdc[23] = 0.0;
-    dqdc[24] = 0.0;
-    dqdc[25] = 0.0;
-    dqdc[26] = 0.0;
-    dqdc[27] = 0.0;
-    dqdc[28] = 0.0;
+    dqdc[20] = pele::physics::pack::splat<R>(0.0);
+    dqdc[21] = pele::physics::pack::splat<R>(0.0);
+    dqdc[22] = pele::physics::pack::splat<R>(0.0);
+    dqdc[23] = pele::physics::pack::splat<R>(0.0);
+    dqdc[24] = pele::physics::pack::splat<R>(0.0);
+    dqdc[25] = pele::physics::pack::splat<R>(0.0);
+    dqdc[26] = pele::physics::pack::splat<R>(0.0);
+    dqdc[27] = pele::physics::pack::splat<R>(0.0);
+    dqdc[28] = pele::physics::pack::splat<R>(0.0);
     for (int k = 0; k < 29; k++) {
       J[el(at(30 * k + 2, 32 + k, 32 + k, 32 + lu_col(k), 32 + lu_col(k)))] -=
         dqdc[k];
@@ -13188,8 +13189,8 @@ aJacobian_impl(
   alpha = tb0;
   // forward
   phi_f = sc[1] * sc[21];
-  k_f = 600000000.0;
-  dlnkfdT = 0.0;
+  k_f = pele::physics::pack::splat<R>(600000000.0);
+  dlnkfdT = pele::physics::pack::splat<R>(0.0);
   // pressure-fall-off
   lnPr =
     lntb0 + (12.0629718018895) + (-2.76) * logT - (804.6228730878515) * invT;
@@ -13348,17 +13349,17 @@ aJacobian_impl(
     dqdc[15] = dcdc_fac;
     dqdc[16] = dcdc_fac;
     dqdc[17] = 3 * dcdc_fac;
-    dqdc[18] = 0.0;
-    dqdc[19] = 0.0;
-    dqdc[20] = 0.0;
+    dqdc[18] = pele::physics::pack::splat<R>(0.0);
+    dqdc[19] = pele::physics::pack::splat<R>(0.0);
+    dqdc[20] = pele::physics::pack::splat<R>(0.0);
     dqdc[21] = +k_f * sc[1];
-    dqdc[22] = 0.0;
-    dqdc[23] = 0.0;
-    dqdc[24] = 0.0;
-    dqdc[25] = 0.0;
-    dqdc[26] = 0.0;
-    dqdc[27] = 0.0;
-    dqdc[28] = 0.0;
+    dqdc[22] = pele::physics::pack::splat<R>(0.0);
+    dqdc[23] = pele::physics::pack::splat<R>(0.0);
+    dqdc[24] = pele::physics::pack::splat<R>(0.0);
+    dqdc[25] = pele::physics::pack::splat<R>(0.0);
+    dqdc[26] = pele::physics::pack::splat<R>(0.0);
+    dqdc[27] = pele::physics::pack::splat<R>(0.0);
+    dqdc[28] = pele::physics::pack::splat<R>(0.0);
     for (int k = 0; k < 29; k++) {
       J[el(at(30 * k + 1, 2 + k, 2 + k, 2 + lu_col(k), 2 + lu_col(k)))] -=
         dqdc[k];
@@ -13387,8 +13388,10 @@ aJacobian_impl(
   k_f = 69200000.0 * exp(0.18 * logT);
   dlnkfdT = 0.18 * invT;
   // pressure-fall-off
-  lnPr = log(amrex::max(alpha, amrex::Real(1e-20))) + (43.05885559121606) +
-         (-6.4799999999999995) * logT - (2553.3812027307526) * invT;
+  lnPr =
+    log(pele::physics::pack::max(alpha, pele::physics::pack::splat<R>(1e-20))) +
+    (43.05885559121606) + (-6.4799999999999995) * logT -
+    (2553.3812027307526) * invT;
   Pr = exp(lnPr);
   fPr = Pr / (1.0 + Pr);
   dlnk0dT = -6.3 * invT + (2553.38120273075) * invT2;
@@ -13544,17 +13547,17 @@ aJacobian_impl(
     dqdc[15] = dcdc_fac;
     dqdc[16] = dcdc_fac;
     dqdc[17] = 3 * dcdc_fac;
-    dqdc[18] = 0.0;
-    dqdc[19] = 0.0;
-    dqdc[20] = 0.0;
-    dqdc[21] = 0.0;
-    dqdc[22] = 0.0;
-    dqdc[23] = 0.0;
-    dqdc[24] = 0.0;
-    dqdc[25] = 0.0;
-    dqdc[26] = 0.0;
-    dqdc[27] = 0.0;
-    dqdc[28] = 0.0;
+    dqdc[18] = pele::physics::pack::splat<R>(0.0);
+    dqdc[19] = pele::physics::pack::splat<R>(0.0);
+    dqdc[20] = pele::physics::pack::splat<R>(0.0);
+    dqdc[21] = pele::physics::pack::splat<R>(0.0);
+    dqdc[22] = pele::physics::pack::splat<R>(0.0);
+    dqdc[23] = pele::physics::pack::splat<R>(0.0);
+    dqdc[24] = pele::physics::pack::splat<R>(0.0);
+    dqdc[25] = pele::physics::pack::splat<R>(0.0);
+    dqdc[26] = pele::physics::pack::splat<R>(0.0);
+    dqdc[27] = pele::physics::pack::splat<R>(0.0);
+    dqdc[28] = pele::physics::pack::splat<R>(0.0);
     for (int k = 0; k < 29; k++) {
       J[el(at(30 * k + 1, 2 + k, 2 + k, 2 + lu_col(k), 2 + lu_col(k)))] -=
         dqdc[k];
@@ -13732,17 +13735,17 @@ aJacobian_impl(
     dqdc[15] = dcdc_fac;
     dqdc[16] = dcdc_fac - k_r;
     dqdc[17] = 3 * dcdc_fac;
-    dqdc[18] = 0.0;
-    dqdc[19] = 0.0;
-    dqdc[20] = 0.0;
+    dqdc[18] = pele::physics::pack::splat<R>(0.0);
+    dqdc[19] = pele::physics::pack::splat<R>(0.0);
+    dqdc[20] = pele::physics::pack::splat<R>(0.0);
     dqdc[21] = +k_f * sc[9];
-    dqdc[22] = 0.0;
-    dqdc[23] = 0.0;
-    dqdc[24] = 0.0;
-    dqdc[25] = 0.0;
-    dqdc[26] = 0.0;
-    dqdc[27] = 0.0;
-    dqdc[28] = 0.0;
+    dqdc[22] = pele::physics::pack::splat<R>(0.0);
+    dqdc[23] = pele::physics::pack::splat<R>(0.0);
+    dqdc[24] = pele::physics::pack::splat<R>(0.0);
+    dqdc[25] = pele::physics::pack::splat<R>(0.0);
+    dqdc[26] = pele::physics::pack::splat<R>(0.0);
+    dqdc[27] = pele::physics::pack::splat<R>(0.0);
+    dqdc[28] = pele::physics::pack::splat<R>(0.0);
     for (int k = 0; k < 29; k++) {
       J[el(
         at(30 * k + 9, 242 + k, 242 + k, 242 + lu_col(k), 242 + lu_col(k)))] -=
@@ -13921,17 +13924,17 @@ aJacobian_impl(
     dqdc[15] = dcdc_fac;
     dqdc[16] = dcdc_fac;
     dqdc[17] = 3 * dcdc_fac;
-    dqdc[18] = 0.0;
-    dqdc[19] = 0.0;
-    dqdc[20] = 0.0;
-    dqdc[21] = 0.0;
-    dqdc[22] = 0.0;
-    dqdc[23] = 0.0;
-    dqdc[24] = 0.0;
-    dqdc[25] = 0.0;
-    dqdc[26] = 0.0;
-    dqdc[27] = 0.0;
-    dqdc[28] = 0.0;
+    dqdc[18] = pele::physics::pack::splat<R>(0.0);
+    dqdc[19] = pele::physics::pack::splat<R>(0.0);
+    dqdc[20] = pele::physics::pack::splat<R>(0.0);
+    dqdc[21] = pele::physics::pack::splat<R>(0.0);
+    dqdc[22] = pele::physics::pack::splat<R>(0.0);
+    dqdc[23] = pele::physics::pack::splat<R>(0.0);
+    dqdc[24] = pele::physics::pack::splat<R>(0.0);
+    dqdc[25] = pele::physics::pack::splat<R>(0.0);
+    dqdc[26] = pele::physics::pack::splat<R>(0.0);
+    dqdc[27] = pele::physics::pack::splat<R>(0.0);
+    dqdc[28] = pele::physics::pack::splat<R>(0.0);
     for (int k = 0; k < 29; k++) {
       J[el(at(30 * k + 2, 32 + k, 32 + k, 32 + lu_col(k), 32 + lu_col(k)))] -=
         dqdc[k];
@@ -13953,8 +13956,8 @@ aJacobian_impl(
   alpha = tb0;
   // forward
   phi_f = sc[9] * sc[19];
-  k_f = 50000000.0;
-  dlnkfdT = 0.0;
+  k_f = pele::physics::pack::splat<R>(50000000.0);
+  dlnkfdT = pele::physics::pack::splat<R>(0.0);
   // pressure-fall-off
   lnPr =
     lntb0 + (20.103369118126057) + (-3.74) * logT - (974.2078558769356) * invT;
@@ -14105,17 +14108,17 @@ aJacobian_impl(
     dqdc[15] = dcdc_fac;
     dqdc[16] = dcdc_fac;
     dqdc[17] = 3 * dcdc_fac;
-    dqdc[18] = 0.0;
+    dqdc[18] = pele::physics::pack::splat<R>(0.0);
     dqdc[19] = +k_f * sc[9];
-    dqdc[20] = 0.0;
-    dqdc[21] = 0.0;
-    dqdc[22] = 0.0;
-    dqdc[23] = 0.0;
-    dqdc[24] = 0.0;
+    dqdc[20] = pele::physics::pack::splat<R>(0.0);
+    dqdc[21] = pele::physics::pack::splat<R>(0.0);
+    dqdc[22] = pele::physics::pack::splat<R>(0.0);
+    dqdc[23] = pele::physics::pack::splat<R>(0.0);
+    dqdc[24] = pele::physics::pack::splat<R>(0.0);
     dqdc[25] = -k_r;
-    dqdc[26] = 0.0;
-    dqdc[27] = 0.0;
-    dqdc[28] = 0.0;
+    dqdc[26] = pele::physics::pack::splat<R>(0.0);
+    dqdc[27] = pele::physics::pack::splat<R>(0.0);
+    dqdc[28] = pele::physics::pack::splat<R>(0.0);
     for (int k = 0; k < 29; k++) {
       J[el(
         at(30 * k + 9, 242 + k, 242 + k, 242 + lu_col(k), 242 + lu_col(k)))] -=
@@ -14149,7 +14152,7 @@ aJacobian_impl(
   dlnPrdT = dlnk0dT - dlnkfdT;
   dlnfPrdT = dlnPrdT / (1.0 + Pr);
   // Troe form
-  Fcent1 = 0.;
+  Fcent1 = pele::physics::pack::splat<R>(0.);
   Fcent2 = 1 * exp(-T / 10000000.0);
   Fcent3 = exp(-10000000.0 * invT);
   Fcent = Fcent1 + Fcent2 + Fcent3;
@@ -14295,17 +14298,17 @@ aJacobian_impl(
     dqdc[15] = dcdc_fac;
     dqdc[16] = dcdc_fac;
     dqdc[17] = 3 * dcdc_fac;
-    dqdc[18] = 0.0;
-    dqdc[19] = 0.0;
-    dqdc[20] = 0.0;
-    dqdc[21] = 0.0;
-    dqdc[22] = 0.0;
-    dqdc[23] = 0.0;
-    dqdc[24] = 0.0;
-    dqdc[25] = 0.0;
-    dqdc[26] = 0.0;
-    dqdc[27] = 0.0;
-    dqdc[28] = 0.0;
+    dqdc[18] = pele::physics::pack::splat<R>(0.0);
+    dqdc[19] = pele::physics::pack::splat<R>(0.0);
+    dqdc[20] = pele::physics::pack::splat<R>(0.0);
+    dqdc[21] = pele::physics::pack::splat<R>(0.0);
+    dqdc[22] = pele::physics::pack::splat<R>(0.0);
+    dqdc[23] = pele::physics::pack::splat<R>(0.0);
+    dqdc[24] = pele::physics::pack::splat<R>(0.0);
+    dqdc[25] = pele::physics::pack::splat<R>(0.0);
+    dqdc[26] = pele::physics::pack::splat<R>(0.0);
+    dqdc[27] = pele::physics::pack::splat<R>(0.0);
+    dqdc[28] = pele::physics::pack::splat<R>(0.0);
     for (int k = 0; k < 29; k++) {
       J[el(at(30 * k + 3, 62 + k, 62 + k, 62 + lu_col(k), 62 + lu_col(k)))] -=
         dqdc[k];
@@ -14487,17 +14490,17 @@ aJacobian_impl(
     dqdc[15] = dcdc_fac;
     dqdc[16] = dcdc_fac;
     dqdc[17] = 3 * dcdc_fac;
-    dqdc[18] = 0.0;
-    dqdc[19] = 0.0;
+    dqdc[18] = pele::physics::pack::splat<R>(0.0);
+    dqdc[19] = pele::physics::pack::splat<R>(0.0);
     dqdc[20] = +k_f * sc[1];
-    dqdc[21] = 0.0;
-    dqdc[22] = 0.0;
-    dqdc[23] = 0.0;
-    dqdc[24] = 0.0;
-    dqdc[25] = 0.0;
-    dqdc[26] = 0.0;
-    dqdc[27] = 0.0;
-    dqdc[28] = 0.0;
+    dqdc[21] = pele::physics::pack::splat<R>(0.0);
+    dqdc[22] = pele::physics::pack::splat<R>(0.0);
+    dqdc[23] = pele::physics::pack::splat<R>(0.0);
+    dqdc[24] = pele::physics::pack::splat<R>(0.0);
+    dqdc[25] = pele::physics::pack::splat<R>(0.0);
+    dqdc[26] = pele::physics::pack::splat<R>(0.0);
+    dqdc[27] = pele::physics::pack::splat<R>(0.0);
+    dqdc[28] = pele::physics::pack::splat<R>(0.0);
     for (int k = 0; k < 29; k++) {
       J[el(at(30 * k + 1, 2 + k, 2 + k, 2 + lu_col(k), 2 + lu_col(k)))] -=
         dqdc[k];
@@ -14532,7 +14535,7 @@ aJacobian_impl(
   // Troe form
   Fcent1 = (1. - 0.2122) * exp(-T / 1.0);
   Fcent2 = 0.2122 * exp(-T / -10210.0);
-  Fcent3 = 0.;
+  Fcent3 = pele::physics::pack::splat<R>(0.);
   Fcent = Fcent1 + Fcent2 + Fcent3;
   lnFcent = log(Fcent);
   troe_c = -0.9210340371976184 - .67 * lnFcent;
@@ -14678,17 +14681,17 @@ aJacobian_impl(
     dqdc[15] = dcdc_fac;
     dqdc[16] = dcdc_fac;
     dqdc[17] = 3 * dcdc_fac;
-    dqdc[18] = 0.0;
-    dqdc[19] = 0.0;
-    dqdc[20] = 0.0;
-    dqdc[21] = 0.0;
-    dqdc[22] = 0.0;
+    dqdc[18] = pele::physics::pack::splat<R>(0.0);
+    dqdc[19] = pele::physics::pack::splat<R>(0.0);
+    dqdc[20] = pele::physics::pack::splat<R>(0.0);
+    dqdc[21] = pele::physics::pack::splat<R>(0.0);
+    dqdc[22] = pele::physics::pack::splat<R>(0.0);
     dqdc[23] = -k_r;
-    dqdc[24] = 0.0;
-    dqdc[25] = 0.0;
-    dqdc[26] = 0.0;
-    dqdc[27] = 0.0;
-    dqdc[28] = 0.0;
+    dqdc[24] = pele::physics::pack::splat<R>(0.0);
+    dqdc[25] = pele::physics::pack::splat<R>(0.0);
+    dqdc[26] = pele::physics::pack::splat<R>(0.0);
+    dqdc[27] = pele::physics::pack::splat<R>(0.0);
+    dqdc[28] = pele::physics::pack::splat<R>(0.0);
     for (int k = 0; k < 29; k++) {
       J[el(at(30 * k + 1, 2 + k, 2 + k, 2 + lu_col(k), 2 + lu_col(k)))] -=
         dqdc[k];
@@ -14870,17 +14873,17 @@ aJacobian_impl(
     dqdc[15] = dcdc_fac - k_r;
     dqdc[16] = dcdc_fac;
     dqdc[17] = 3 * dcdc_fac;
-    dqdc[18] = 0.0;
-    dqdc[19] = 0.0;
-    dqdc[20] = 0.0;
-    dqdc[21] = 0.0;
-    dqdc[22] = 0.0;
+    dqdc[18] = pele::physics::pack::splat<R>(0.0);
+    dqdc[19] = pele::physics::pack::splat<R>(0.0);
+    dqdc[20] = pele::physics::pack::splat<R>(0.0);
+    dqdc[21] = pele::physics::pack::splat<R>(0.0);
+    dqdc[22] = pele::physics::pack::splat<R>(0.0);
     dqdc[23] = +k_f * sc[1];
-    dqdc[24] = 0.0;
-    dqdc[25] = 0.0;
-    dqdc[26] = 0.0;
-    dqdc[27] = 0.0;
-    dqdc[28] = 0.0;
+    dqdc[24] = pele::physics::pack::splat<R>(0.0);
+    dqdc[25] = pele::physics::pack::splat<R>(0.0);
+    dqdc[26] = pele::physics::pack::splat<R>(0.0);
+    dqdc[27] = pele::physics::pack::splat<R>(0.0);
+    dqdc[28] = pele::physics::pack::splat<R>(0.0);
     for (int k = 0; k < 29; k++) {
       J[el(at(30 * k + 1, 2 + k, 2 + k, 2 + lu_col(k), 2 + lu_col(k)))] -=
         dqdc[k];
@@ -15062,17 +15065,17 @@ aJacobian_impl(
     dqdc[15] = dcdc_fac + k_f * sc[1];
     dqdc[16] = dcdc_fac;
     dqdc[17] = 3 * dcdc_fac;
-    dqdc[18] = 0.0;
-    dqdc[19] = 0.0;
-    dqdc[20] = 0.0;
-    dqdc[21] = 0.0;
-    dqdc[22] = 0.0;
-    dqdc[23] = 0.0;
+    dqdc[18] = pele::physics::pack::splat<R>(0.0);
+    dqdc[19] = pele::physics::pack::splat<R>(0.0);
+    dqdc[20] = pele::physics::pack::splat<R>(0.0);
+    dqdc[21] = pele::physics::pack::splat<R>(0.0);
+    dqdc[22] = pele::physics::pack::splat<R>(0.0);
+    dqdc[23] = pele::physics::pack::splat<R>(0.0);
     dqdc[24] = -k_r;
-    dqdc[25] = 0.0;
-    dqdc[26] = 0.0;
-    dqdc[27] = 0.0;
-    dqdc[28] = 0.0;
+    dqdc[25] = pele::physics::pack::splat<R>(0.0);
+    dqdc[26] = pele::physics::pack::splat<R>(0.0);
+    dqdc[27] = pele::physics::pack::splat<R>(0.0);
+    dqdc[28] = pele::physics::pack::splat<R>(0.0);
     for (int k = 0; k < 29; k++) {
       J[el(at(30 * k + 1, 2 + k, 2 + k, 2 + lu_col(k), 2 + lu_col(k)))] -=
         dqdc[k];
@@ -15250,17 +15253,17 @@ aJacobian_impl(
     dqdc[15] = dcdc_fac;
     dqdc[16] = dcdc_fac;
     dqdc[17] = 3 * dcdc_fac - k_r;
-    dqdc[18] = 0.0;
-    dqdc[19] = 0.0;
-    dqdc[20] = 0.0;
-    dqdc[21] = 0.0;
-    dqdc[22] = 0.0;
-    dqdc[23] = 0.0;
+    dqdc[18] = pele::physics::pack::splat<R>(0.0);
+    dqdc[19] = pele::physics::pack::splat<R>(0.0);
+    dqdc[20] = pele::physics::pack::splat<R>(0.0);
+    dqdc[21] = pele::physics::pack::splat<R>(0.0);
+    dqdc[22] = pele::physics::pack::splat<R>(0.0);
+    dqdc[23] = pele::physics::pack::splat<R>(0.0);
     dqdc[24] = +k_f * sc[1];
-    dqdc[25] = 0.0;
-    dqdc[26] = 0.0;
-    dqdc[27] = 0.0;
-    dqdc[28] = 0.0;
+    dqdc[25] = pele::physics::pack::splat<R>(0.0);
+    dqdc[26] = pele::physics::pack::splat<R>(0.0);
+    dqdc[27] = pele::physics::pack::splat<R>(0.0);
+    dqdc[28] = pele::physics::pack::splat<R>(0.0);
     for (int k = 0; k < 29; k++) {
       J[el(at(30 * k + 1, 2 + k, 2 + k, 2 + lu_col(k), 2 + lu_col(k)))] -=
         dqdc[k];
@@ -15413,17 +15416,17 @@ aJacobian_impl(
     dqdc[15] = dcdc_fac;
     dqdc[16] = dcdc_fac;
     dqdc[17] = 3 * dcdc_fac + k_f;
-    dqdc[18] = 0.0;
-    dqdc[19] = 0.0;
-    dqdc[20] = 0.0;
-    dqdc[21] = 0.0;
-    dqdc[22] = 0.0;
-    dqdc[23] = 0.0;
-    dqdc[24] = 0.0;
-    dqdc[25] = 0.0;
-    dqdc[26] = 0.0;
-    dqdc[27] = 0.0;
-    dqdc[28] = 0.0;
+    dqdc[18] = pele::physics::pack::splat<R>(0.0);
+    dqdc[19] = pele::physics::pack::splat<R>(0.0);
+    dqdc[20] = pele::physics::pack::splat<R>(0.0);
+    dqdc[21] = pele::physics::pack::splat<R>(0.0);
+    dqdc[22] = pele::physics::pack::splat<R>(0.0);
+    dqdc[23] = pele::physics::pack::splat<R>(0.0);
+    dqdc[24] = pele::physics::pack::splat<R>(0.0);
+    dqdc[25] = pele::physics::pack::splat<R>(0.0);
+    dqdc[26] = pele::physics::pack::splat<R>(0.0);
+    dqdc[27] = pele::physics::pack::splat<R>(0.0);
+    dqdc[28] = pele::physics::pack::splat<R>(0.0);
     for (int k = 0; k < 29; k++) {
       J[el(
         at(30 * k + 10, 272 + k, 272 + k, 272 + lu_col(k), 272 + lu_col(k)))] +=
@@ -15524,28 +15527,28 @@ aJacobian_impl(
     dqdc[4] = q_nocor;
     dqdc[5] = q_nocor;
     dqdc[6] = q_nocor;
-    dqdc[7] = 0.0;
+    dqdc[7] = pele::physics::pack::splat<R>(0.0);
     dqdc[8] = q_nocor;
     dqdc[9] = q_nocor;
     dqdc[10] = q_nocor;
     dqdc[11] = q_nocor;
-    dqdc[12] = 0.0;
+    dqdc[12] = pele::physics::pack::splat<R>(0.0);
     dqdc[13] = 2 * q_nocor;
     dqdc[14] = q_nocor;
     dqdc[15] = q_nocor;
     dqdc[16] = q_nocor;
     dqdc[17] = 3 * q_nocor;
-    dqdc[18] = 0.0;
-    dqdc[19] = 0.0;
-    dqdc[20] = 0.0;
-    dqdc[21] = 0.0;
-    dqdc[22] = 0.0;
-    dqdc[23] = 0.0;
-    dqdc[24] = 0.0;
-    dqdc[25] = 0.0;
-    dqdc[26] = 0.0;
-    dqdc[27] = 0.0;
-    dqdc[28] = 0.0;
+    dqdc[18] = pele::physics::pack::splat<R>(0.0);
+    dqdc[19] = pele::physics::pack::splat<R>(0.0);
+    dqdc[20] = pele::physics::pack::splat<R>(0.0);
+    dqdc[21] = pele::physics::pack::splat<R>(0.0);
+    dqdc[22] = pele::physics::pack::splat<R>(0.0);
+    dqdc[23] = pele::physics::pack::splat<R>(0.0);
+    dqdc[24] = pele::physics::pack::splat<R>(0.0);
+    dqdc[25] = pele::physics::pack::splat<R>(0.0);
+    dqdc[26] = pele::physics::pack::splat<R>(0.0);
+    dqdc[27] = pele::physics::pack::splat<R>(0.0);
+    dqdc[28] = pele::physics::pack::splat<R>(0.0);
     for (int k = 0; k < 29; k++) {
       J[el(at(30 * k + 1, 2 + k, 2 + k, 2 + lu_col(k), 2 + lu_col(k)))] +=
         -2 * dqdc[k];
@@ -15711,17 +15714,17 @@ aJacobian_impl(
     dqdc[15] = q_nocor;
     dqdc[16] = q_nocor;
     dqdc[17] = 3 * q_nocor;
-    dqdc[18] = 0.0;
-    dqdc[19] = 0.0;
-    dqdc[20] = 0.0;
-    dqdc[21] = 0.0;
-    dqdc[22] = 0.0;
-    dqdc[23] = 0.0;
-    dqdc[24] = 0.0;
-    dqdc[25] = 0.0;
-    dqdc[26] = 0.0;
-    dqdc[27] = 0.0;
-    dqdc[28] = 0.0;
+    dqdc[18] = pele::physics::pack::splat<R>(0.0);
+    dqdc[19] = pele::physics::pack::splat<R>(0.0);
+    dqdc[20] = pele::physics::pack::splat<R>(0.0);
+    dqdc[21] = pele::physics::pack::splat<R>(0.0);
+    dqdc[22] = pele::physics::pack::splat<R>(0.0);
+    dqdc[23] = pele::physics::pack::splat<R>(0.0);
+    dqdc[24] = pele::physics::pack::splat<R>(0.0);
+    dqdc[25] = pele::physics::pack::splat<R>(0.0);
+    dqdc[26] = pele::physics::pack::splat<R>(0.0);
+    dqdc[27] = pele::physics::pack::splat<R>(0.0);
+    dqdc[28] = pele::physics::pack::splat<R>(0.0);
     for (int k = 0; k < 29; k++) {
       J[el(at(30 * k + 1, 2 + k, 2 + k, 2 + lu_col(k), 2 + lu_col(k)))] -=
         dqdc[k];
@@ -15841,17 +15844,17 @@ aJacobian_impl(
     dqdc[15] = q_nocor;
     dqdc[16] = q_nocor;
     dqdc[17] = 3 * q_nocor;
-    dqdc[18] = 0.0;
-    dqdc[19] = 0.0;
-    dqdc[20] = 0.0;
-    dqdc[21] = 0.0;
-    dqdc[22] = 0.0;
-    dqdc[23] = 0.0;
-    dqdc[24] = 0.0;
-    dqdc[25] = 0.0;
-    dqdc[26] = 0.0;
-    dqdc[27] = 0.0;
-    dqdc[28] = 0.0;
+    dqdc[18] = pele::physics::pack::splat<R>(0.0);
+    dqdc[19] = pele::physics::pack::splat<R>(0.0);
+    dqdc[20] = pele::physics::pack::splat<R>(0.0);
+    dqdc[21] = pele::physics::pack::splat<R>(0.0);
+    dqdc[22] = pele::physics::pack::splat<R>(0.0);
+    dqdc[23] = pele::physics::pack::splat<R>(0.0);
+    dqdc[24] = pele::physics::pack::splat<R>(0.0);
+    dqdc[25] = pele::physics::pack::splat<R>(0.0);
+    dqdc[26] = pele::physics::pack::splat<R>(0.0);
+    dqdc[27] = pele::physics::pack::splat<R>(0.0);
+    dqdc[28] = pele::physics::pack::splat<R>(0.0);
     for (int k = 0; k < 29; k++) {
       J[el(at(30 * k + 3, 62 + k, 62 + k, 62 + lu_col(k), 62 + lu_col(k)))] +=
         -2 * dqdc[k];
@@ -15989,17 +15992,17 @@ aJacobian_impl(
     dqdc[15] = q_nocor;
     dqdc[16] = q_nocor;
     dqdc[17] = 3 * q_nocor;
-    dqdc[18] = 0.0;
-    dqdc[19] = 0.0;
-    dqdc[20] = 0.0;
-    dqdc[21] = 0.0;
-    dqdc[22] = 0.0;
-    dqdc[23] = 0.0;
-    dqdc[24] = 0.0;
-    dqdc[25] = 0.0;
-    dqdc[26] = 0.0;
-    dqdc[27] = 0.0;
-    dqdc[28] = 0.0;
+    dqdc[18] = pele::physics::pack::splat<R>(0.0);
+    dqdc[19] = pele::physics::pack::splat<R>(0.0);
+    dqdc[20] = pele::physics::pack::splat<R>(0.0);
+    dqdc[21] = pele::physics::pack::splat<R>(0.0);
+    dqdc[22] = pele::physics::pack::splat<R>(0.0);
+    dqdc[23] = pele::physics::pack::splat<R>(0.0);
+    dqdc[24] = pele::physics::pack::splat<R>(0.0);
+    dqdc[25] = pele::physics::pack::splat<R>(0.0);
+    dqdc[26] = pele::physics::pack::splat<R>(0.0);
+    dqdc[27] = pele::physics::pack::splat<R>(0.0);
+    dqdc[28] = pele::physics::pack::splat<R>(0.0);
     for (int k = 0; k < 29; k++) {
       J[el(at(30 * k + 1, 2 + k, 2 + k, 2 + lu_col(k), 2 + lu_col(k)))] -=
         dqdc[k];
@@ -16157,7 +16160,7 @@ aJacobian_impl(
     dqdc[4] = q_nocor;
     dqdc[5] = q_nocor;
     dqdc[6] = q_nocor;
-    dqdc[7] = 0.0;
+    dqdc[7] = pele::physics::pack::splat<R>(0.0);
     dqdc[8] = q_nocor;
     dqdc[9] = 1.75 * q_nocor - k_r * sc[1];
     dqdc[10] = q_nocor;
@@ -16168,17 +16171,17 @@ aJacobian_impl(
     dqdc[15] = q_nocor;
     dqdc[16] = q_nocor;
     dqdc[17] = 3 * q_nocor;
-    dqdc[18] = 0.0;
-    dqdc[19] = 0.0;
+    dqdc[18] = pele::physics::pack::splat<R>(0.0);
+    dqdc[19] = pele::physics::pack::splat<R>(0.0);
     dqdc[20] = +k_f;
-    dqdc[21] = 0.0;
-    dqdc[22] = 0.0;
-    dqdc[23] = 0.0;
-    dqdc[24] = 0.0;
-    dqdc[25] = 0.0;
-    dqdc[26] = 0.0;
-    dqdc[27] = 0.0;
-    dqdc[28] = 0.0;
+    dqdc[21] = pele::physics::pack::splat<R>(0.0);
+    dqdc[22] = pele::physics::pack::splat<R>(0.0);
+    dqdc[23] = pele::physics::pack::splat<R>(0.0);
+    dqdc[24] = pele::physics::pack::splat<R>(0.0);
+    dqdc[25] = pele::physics::pack::splat<R>(0.0);
+    dqdc[26] = pele::physics::pack::splat<R>(0.0);
+    dqdc[27] = pele::physics::pack::splat<R>(0.0);
+    dqdc[28] = pele::physics::pack::splat<R>(0.0);
     for (int k = 0; k < 29; k++) {
       J[el(at(30 * k + 1, 2 + k, 2 + k, 2 + lu_col(k), 2 + lu_col(k)))] +=
         dqdc[k];
@@ -16605,8 +16608,8 @@ aJacobian_impl(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[8];
-  k_f = 40000000.0;
-  dlnkfdT = 0.0;
+  k_f = pele::physics::pack::splat<R>(40000000.0);
+  dlnkfdT = pele::physics::pack::splat<R>(0.0);
   // reverse
   phi_r = sc[4] * sc[5];
   Kc =
@@ -17028,8 +17031,8 @@ aJacobian_impl(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[4] * sc[18];
-  k_f = 50000000.0;
-  dlnkfdT = 0.0;
+  k_f = pele::physics::pack::splat<R>(50000000.0);
+  dlnkfdT = pele::physics::pack::splat<R>(0.0);
   // reverse
   phi_r = sc[1] * sc[9];
   Kc =
@@ -17075,8 +17078,8 @@ aJacobian_impl(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[4] * sc[19];
-  k_f = 30000000.0;
-  dlnkfdT = 0.0;
+  k_f = pele::physics::pack::splat<R>(30000000.0);
+  dlnkfdT = pele::physics::pack::splat<R>(0.0);
   // reverse
   phi_r = sc[1] * sc[20];
   Kc =
@@ -17169,8 +17172,8 @@ aJacobian_impl(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[19];
-  k_f = 57000000.0;
-  dlnkfdT = 0.0;
+  k_f = pele::physics::pack::splat<R>(57000000.0);
+  dlnkfdT = pele::physics::pack::splat<R>(0.0);
   // reverse
   phi_r = sc[1] * sc[9];
   Kc =
@@ -17216,8 +17219,8 @@ aJacobian_impl(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[5] * sc[19];
-  k_f = 67100000.0;
-  dlnkfdT = 0.0;
+  k_f = pele::physics::pack::splat<R>(67100000.0);
+  dlnkfdT = pele::physics::pack::splat<R>(0.0);
   // reverse
   phi_r = sc[3] * sc[20];
   Kc =
@@ -17263,8 +17266,8 @@ aJacobian_impl(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[1] * sc[19];
-  k_f = 165000000.0;
-  dlnkfdT = 0.0;
+  k_f = pele::physics::pack::splat<R>(165000000.0);
+  dlnkfdT = pele::physics::pack::splat<R>(0.0);
   // reverse
   phi_r = sc[2] * sc[18];
   Kc =
@@ -17437,8 +17440,8 @@ aJacobian_impl(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[4] * sc[21];
-  k_f = 20000000.0;
-  dlnkfdT = 0.0;
+  k_f = pele::physics::pack::splat<R>(20000000.0);
+  dlnkfdT = pele::physics::pack::splat<R>(0.0);
   // reverse
   phi_r = sc[1] * sc[11];
   Kc =
@@ -17484,8 +17487,8 @@ aJacobian_impl(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[8] * sc[21];
-  k_f = 20000000.0;
-  dlnkfdT = 0.0;
+  k_f = pele::physics::pack::splat<R>(20000000.0);
+  dlnkfdT = pele::physics::pack::splat<R>(0.0);
   // reverse
   phi_r = sc[4] * sc[11];
   Kc =
@@ -17607,8 +17610,8 @@ aJacobian_impl(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[21];
-  k_f = 80000000.0;
-  dlnkfdT = 0.0;
+  k_f = pele::physics::pack::splat<R>(80000000.0);
+  dlnkfdT = pele::physics::pack::splat<R>(0.0);
   // reverse
   phi_r = sc[1] * sc[20];
   Kc =
@@ -17701,8 +17704,8 @@ aJacobian_impl(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[7] * sc[22];
-  k_f = 30000000.0;
-  dlnkfdT = 0.0;
+  k_f = pele::physics::pack::splat<R>(30000000.0);
+  dlnkfdT = pele::physics::pack::splat<R>(0.0);
   // reverse
   phi_r = sc[7] * sc[21];
   Kc = (kc_fast ? (ge[21] * inv_ge[22]) : exp(-g_RT[21] + g_RT[22]));
@@ -17731,8 +17734,8 @@ aJacobian_impl(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[1] * sc[22];
-  k_f = 30000000.0;
-  dlnkfdT = 0.0;
+  k_f = pele::physics::pack::splat<R>(30000000.0);
+  dlnkfdT = pele::physics::pack::splat<R>(0.0);
   // reverse
   phi_r = sc[2] * sc[19];
   Kc =
@@ -17778,8 +17781,8 @@ aJacobian_impl(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[5] * sc[22];
-  k_f = 28000000.0;
-  dlnkfdT = 0.0;
+  k_f = pele::physics::pack::splat<R>(28000000.0);
+  dlnkfdT = pele::physics::pack::splat<R>(0.0);
   // reverse
   phi_r = sc[1] * sc[4] * sc[9];
   Kc =
@@ -17838,8 +17841,8 @@ aJacobian_impl(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[22];
-  k_f = 15000000.0;
-  dlnkfdT = 0.0;
+  k_f = pele::physics::pack::splat<R>(15000000.0);
+  dlnkfdT = pele::physics::pack::splat<R>(0.0);
   // reverse
   phi_r = sc[2] * sc[9];
   Kc =
@@ -17885,8 +17888,8 @@ aJacobian_impl(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[5] * sc[22];
-  k_f = 12000000.0;
-  dlnkfdT = 0.0;
+  k_f = pele::physics::pack::splat<R>(12000000.0);
+  dlnkfdT = pele::physics::pack::splat<R>(0.0);
   // reverse
   phi_r = sc[7] * sc[9];
   Kc =
@@ -17932,8 +17935,8 @@ aJacobian_impl(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[2] * sc[22];
-  k_f = 70000000.0;
-  dlnkfdT = 0.0;
+  k_f = pele::physics::pack::splat<R>(70000000.0);
+  dlnkfdT = pele::physics::pack::splat<R>(0.0);
   // reverse
   phi_r = sc[1] * sc[10];
   Kc =
@@ -17979,8 +17982,8 @@ aJacobian_impl(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[22];
-  k_f = 15000000.0;
-  dlnkfdT = 0.0;
+  k_f = pele::physics::pack::splat<R>(15000000.0);
+  dlnkfdT = pele::physics::pack::splat<R>(0.0);
   // reverse
   phi_r = sc[1] * sc[20];
   Kc =
@@ -18055,8 +18058,8 @@ aJacobian_impl(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[4] * sc[22];
-  k_f = 30000000.0;
-  dlnkfdT = 0.0;
+  k_f = pele::physics::pack::splat<R>(30000000.0);
+  dlnkfdT = pele::physics::pack::splat<R>(0.0);
   // reverse
   phi_r = sc[1] * sc[11];
   Kc =
@@ -18225,8 +18228,8 @@ aJacobian_impl(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[10] * sc[19];
-  k_f = 30000000.0;
-  dlnkfdT = 0.0;
+  k_f = pele::physics::pack::splat<R>(30000000.0);
+  dlnkfdT = pele::physics::pack::splat<R>(0.0);
   // reverse
   phi_r = sc[1] * sc[23];
   Kc =
@@ -18272,8 +18275,8 @@ aJacobian_impl(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[10];
-  k_f = 50600000.0;
-  dlnkfdT = 0.0;
+  k_f = pele::physics::pack::splat<R>(50600000.0);
+  dlnkfdT = pele::physics::pack::splat<R>(0.0);
   // reverse
   phi_r = sc[1] * sc[11];
   Kc =
@@ -18319,8 +18322,8 @@ aJacobian_impl(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[10] * sc[18];
-  k_f = 50000000.0;
-  dlnkfdT = 0.0;
+  k_f = pele::physics::pack::splat<R>(50000000.0);
+  dlnkfdT = pele::physics::pack::splat<R>(0.0);
   // reverse
   phi_r = sc[1] * sc[14];
   Kc =
@@ -18544,8 +18547,8 @@ aJacobian_impl(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[8] * sc[10];
-  k_f = 3610000.0;
-  dlnkfdT = 0.0;
+  k_f = pele::physics::pack::splat<R>(3610000.0);
+  dlnkfdT = pele::physics::pack::splat<R>(0.0);
   // reverse
   phi_r = sc[5] * sc[13];
   Kc =
@@ -18591,8 +18594,8 @@ aJacobian_impl(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[10] * sc[21];
-  k_f = 100000000.0;
-  dlnkfdT = 0.0;
+  k_f = pele::physics::pack::splat<R>(100000000.0);
+  dlnkfdT = pele::physics::pack::splat<R>(0.0);
   // reverse
   phi_r = sc[1] * sc[15];
   Kc =
@@ -18638,8 +18641,8 @@ aJacobian_impl(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[10];
-  k_f = 33700000.0;
-  dlnkfdT = 0.0;
+  k_f = pele::physics::pack::splat<R>(33700000.0);
+  dlnkfdT = pele::physics::pack::splat<R>(0.0);
   // rate of progress
   q = k_f * phi_f;
   dqdT = dlnkfdT * k_f * phi_f;
@@ -18671,8 +18674,8 @@ aJacobian_impl(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[13] * sc[19];
-  k_f = 60000000.0;
-  dlnkfdT = 0.0;
+  k_f = pele::physics::pack::splat<R>(60000000.0);
+  dlnkfdT = pele::physics::pack::splat<R>(0.0);
   // reverse
   phi_r = sc[1] * sc[15];
   Kc =
@@ -18933,8 +18936,8 @@ aJacobian_impl(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[9] * sc[22];
-  k_f = 9000000.0;
-  dlnkfdT = 0.0;
+  k_f = pele::physics::pack::splat<R>(9000000.0);
+  dlnkfdT = pele::physics::pack::splat<R>(0.0);
   // reverse
   phi_r = sc[9] * sc[21];
   Kc = (kc_fast ? (ge[21] * inv_ge[22]) : exp(-g_RT[21] + g_RT[22]));
@@ -19151,8 +19154,8 @@ aJacobian_impl(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[1] * sc[20];
-  k_f = 120000000.0;
-  dlnkfdT = 0.0;
+  k_f = pele::physics::pack::splat<R>(120000000.0);
+  dlnkfdT = pele::physics::pack::splat<R>(0.0);
   // reverse
   phi_r = sc[2] * sc[9];
   Kc =
@@ -19198,8 +19201,8 @@ aJacobian_impl(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[10] * sc[20];
-  k_f = 50000000.0;
-  dlnkfdT = 0.0;
+  k_f = pele::physics::pack::splat<R>(50000000.0);
+  dlnkfdT = pele::physics::pack::splat<R>(0.0);
   // reverse
   phi_r = sc[26];
   Kc = refCinv * (kc_fast ? (inv_ge[20] * inv_ge[10] * ge[26])
@@ -19234,8 +19237,8 @@ aJacobian_impl(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[20];
-  k_f = 30000000.0;
-  dlnkfdT = 0.0;
+  k_f = pele::physics::pack::splat<R>(30000000.0);
+  dlnkfdT = pele::physics::pack::splat<R>(0.0);
   // reverse
   phi_r = sc[4] * sc[9];
   Kc =
@@ -19281,8 +19284,8 @@ aJacobian_impl(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[4] * sc[20];
-  k_f = 30200000.0;
-  dlnkfdT = 0.0;
+  k_f = pele::physics::pack::splat<R>(30200000.0);
+  dlnkfdT = pele::physics::pack::splat<R>(0.0);
   // reverse
   phi_r = sc[7] * sc[9];
   Kc =
@@ -19328,8 +19331,8 @@ aJacobian_impl(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[10] * sc[20];
-  k_f = 26500000.0;
-  dlnkfdT = 0.0;
+  k_f = pele::physics::pack::splat<R>(26500000.0);
+  dlnkfdT = pele::physics::pack::splat<R>(0.0);
   // reverse
   phi_r = sc[9] * sc[13];
   Kc =
@@ -19375,8 +19378,8 @@ aJacobian_impl(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[20];
-  k_f = 30000000.0;
-  dlnkfdT = 0.0;
+  k_f = pele::physics::pack::splat<R>(30000000.0);
+  dlnkfdT = pele::physics::pack::splat<R>(0.0);
   // reverse
   phi_r = sc[1] * sc[12];
   Kc =
@@ -19798,8 +19801,8 @@ aJacobian_impl(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[12] * sc[22];
-  k_f = 7000000.0;
-  dlnkfdT = 0.0;
+  k_f = pele::physics::pack::splat<R>(7000000.0);
+  dlnkfdT = pele::physics::pack::splat<R>(0.0);
   // reverse
   phi_r = sc[12] * sc[21];
   Kc = (kc_fast ? (ge[21] * inv_ge[22]) : exp(-g_RT[21] + g_RT[22]));
@@ -19828,8 +19831,8 @@ aJacobian_impl(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[12] * sc[22];
-  k_f = 14000000.0;
-  dlnkfdT = 0.0;
+  k_f = pele::physics::pack::splat<R>(14000000.0);
+  dlnkfdT = pele::physics::pack::splat<R>(0.0);
   // reverse
   phi_r = sc[9] * sc[11];
   Kc =
@@ -20110,8 +20113,8 @@ aJacobian_impl(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[4] * sc[23];
-  k_f = 5000000.0;
-  dlnkfdT = 0.0;
+  k_f = pele::physics::pack::splat<R>(5000000.0);
+  dlnkfdT = pele::physics::pack::splat<R>(0.0);
   // reverse
   phi_r = sc[7] * sc[14];
   Kc =
@@ -20240,8 +20243,8 @@ aJacobian_impl(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[1] * sc[23];
-  k_f = 30000000.0;
-  dlnkfdT = 0.0;
+  k_f = pele::physics::pack::splat<R>(30000000.0);
+  dlnkfdT = pele::physics::pack::splat<R>(0.0);
   // reverse
   phi_r = sc[2] * sc[14];
   Kc =
@@ -20873,8 +20876,8 @@ aJacobian_impl(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[8] * sc[24];
-  k_f = 300000.0;
-  dlnkfdT = 0.0;
+  k_f = pele::physics::pack::splat<R>(300000.0);
+  dlnkfdT = pele::physics::pack::splat<R>(0.0);
   // reverse
   phi_r = sc[6] * sc[15];
   Kc =
@@ -20920,8 +20923,8 @@ aJacobian_impl(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[8] * sc[24];
-  k_f = 31000000.0;
-  dlnkfdT = 0.0;
+  k_f = pele::physics::pack::splat<R>(31000000.0);
+  dlnkfdT = pele::physics::pack::splat<R>(0.0);
   // reverse
   phi_r = sc[4] * sc[28];
   Kc =
@@ -21003,8 +21006,8 @@ aJacobian_impl(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[1] * sc[24];
-  k_f = 2000000.0;
-  dlnkfdT = 0.0;
+  k_f = pele::physics::pack::splat<R>(2000000.0);
+  dlnkfdT = pele::physics::pack::splat<R>(0.0);
   // reverse
   phi_r = sc[2] * sc[15];
   Kc =
@@ -21097,8 +21100,8 @@ aJacobian_impl(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[8] * sc[24];
-  k_f = 300000.0;
-  dlnkfdT = 0.0;
+  k_f = pele::physics::pack::splat<R>(300000.0);
+  dlnkfdT = pele::physics::pack::splat<R>(0.0);
   // reverse
   phi_r = sc[5] * sc[17];
   Kc =
@@ -21521,8 +21524,8 @@ aJacobian_impl(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[3] * sc[25];
-  k_f = 100000000.0;
-  dlnkfdT = 0.0;
+  k_f = pele::physics::pack::splat<R>(100000000.0);
+  dlnkfdT = pele::physics::pack::splat<R>(0.0);
   // reverse
   phi_r = sc[1] * (sc[9] * sc[9]);
   Kc =
@@ -21569,8 +21572,8 @@ aJacobian_impl(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[10] * sc[25];
-  k_f = 50000000.0;
-  dlnkfdT = 0.0;
+  k_f = pele::physics::pack::splat<R>(50000000.0);
+  dlnkfdT = pele::physics::pack::splat<R>(0.0);
   // reverse
   phi_r = sc[9] * sc[15];
   Kc =
@@ -21616,8 +21619,8 @@ aJacobian_impl(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[1] * sc[25];
-  k_f = 100000000.0;
-  dlnkfdT = 0.0;
+  k_f = pele::physics::pack::splat<R>(100000000.0);
+  dlnkfdT = pele::physics::pack::splat<R>(0.0);
   // reverse
   phi_r = sc[9] * sc[22];
   Kc =
@@ -21710,8 +21713,8 @@ aJacobian_impl(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[16] * sc[21];
-  k_f = 1000000.0;
-  dlnkfdT = 0.0;
+  k_f = pele::physics::pack::splat<R>(1000000.0);
+  dlnkfdT = pele::physics::pack::splat<R>(0.0);
   // reverse
   phi_r = sc[9] * sc[15];
   Kc =
@@ -21898,8 +21901,8 @@ aJacobian_impl(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[10] * sc[16];
-  k_f = 90000.0;
-  dlnkfdT = 0.0;
+  k_f = pele::physics::pack::splat<R>(90000.0);
+  dlnkfdT = pele::physics::pack::splat<R>(0.0);
   // reverse
   phi_r = sc[9] * sc[24];
   Kc =
@@ -22169,8 +22172,8 @@ aJacobian_impl(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[4] * sc[27];
-  k_f = 12000000.0;
-  dlnkfdT = 0.0;
+  k_f = pele::physics::pack::splat<R>(12000000.0);
+  dlnkfdT = pele::physics::pack::splat<R>(0.0);
   // reverse
   phi_r = sc[7] * sc[16];
   Kc =
@@ -22216,8 +22219,8 @@ aJacobian_impl(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[1] * sc[27];
-  k_f = 11000000.0;
-  dlnkfdT = 0.0;
+  k_f = pele::physics::pack::splat<R>(11000000.0);
+  dlnkfdT = pele::physics::pack::splat<R>(0.0);
   // reverse
   phi_r = sc[2] * sc[16];
   Kc =
@@ -22263,8 +22266,8 @@ aJacobian_impl(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[5] * sc[27];
-  k_f = 18100.0;
-  dlnkfdT = 0.0;
+  k_f = pele::physics::pack::splat<R>(18100.0);
+  dlnkfdT = pele::physics::pack::splat<R>(0.0);
   // rate of progress
   q = k_f * phi_f;
   dqdT = dlnkfdT * k_f * phi_f;
@@ -22332,8 +22335,8 @@ aJacobian_impl(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[5] * sc[27];
-  k_f = 23500.0;
-  dlnkfdT = 0.0;
+  k_f = pele::physics::pack::splat<R>(23500.0);
+  dlnkfdT = pele::physics::pack::splat<R>(0.0);
   // rate of progress
   q = k_f * phi_f;
   dqdT = dlnkfdT * k_f * phi_f;
@@ -22361,8 +22364,8 @@ aJacobian_impl(
   // a non-third-body and non-pressure-fall-off reaction
   // forward
   phi_f = sc[1] * sc[27];
-  k_f = 22000000.0;
-  dlnkfdT = 0.0;
+  k_f = pele::physics::pack::splat<R>(22000000.0);
+  dlnkfdT = pele::physics::pack::splat<R>(0.0);
   // reverse
   phi_r = sc[10] * sc[20];
   Kc =
@@ -22812,22 +22815,37 @@ aJacobian_impl(
   J[el(at(891, 612, 500, 612, 537))] += dqdT;  // dwdot[TXCH2]/dT
   J[el(at(892, 633, 521, 641, 564))] -= dqdT;  // dwdot[SXCH2]/dT
 
-  amrex::Real c_R[29], dcRdT[29], e_RT[29];
-  amrex::Real* eh_RT;
+  // the thermo of the EOS: outside the fits' range, h or e extrapolated
+  // linearly from Tb, the nearest bound, with c(Tb)
+  const R Tb = pele::physics::pack::select(
+    T > pele::physics::pack::splat<R>(PELE_THERMO_TMAX),
+    pele::physics::pack::splat<R>(PELE_THERMO_TMAX),
+    pele::physics::pack::select(
+      T < pele::physics::pack::splat<R>(PELE_THERMO_TMIN),
+      pele::physics::pack::splat<R>(PELE_THERMO_TMIN), T));
+  R c_R[29], dcRdT[29], eh_RT[29];
   if (consP == 1) {
-    cp_R(c_R, T);
-    dcvpRdT(dcRdT, T);
-    eh_RT = &h_RT[0];
+    cp_R(c_R, Tb);
   } else {
-    cv_R(c_R, T);
-    dcvpRdT(dcRdT, T);
-    for (int k = 0; k < 29; ++k) {
-      e_RT[k] = h_RT[k] - 1.0;
-    }
-    eh_RT = &e_RT[0];
+    cv_R(c_R, Tb);
+  }
+  dcvpRdT(dcRdT, Tb);
+  speciesEnthalpy(eh_RT, Tb);
+  const R dTb = T - Tb;
+  const R Tb_T = Tb * invT;
+  // e/RT = h/RT - 1 for an ideal gas
+  const R eh_shift = pele::physics::pack::splat<R>(consP == 1 ? 0.0 : 1.0);
+  for (int k = 0; k < 29; ++k) {
+    eh_RT[k] = (eh_RT[k] - eh_shift) * Tb_T + c_R[k] * dTb * invT;
+    dcRdT[k] = pele::physics::pack::select(
+      dTb == pele::physics::pack::splat<R>(0.0), dcRdT[k],
+      pele::physics::pack::splat<R>(0.0));
   }
 
-  amrex::Real cmix = 0.0, ehmix = 0.0, dcmixdT = 0.0, dehmixdT = 0.0;
+  R cmix = pele::physics::pack::splat<R>(0.0),
+    ehmix = pele::physics::pack::splat<R>(0.0),
+    dcmixdT = pele::physics::pack::splat<R>(0.0),
+    dehmixdT = pele::physics::pack::splat<R>(0.0);
   if constexpr (Layout != 0) {
     const int* row_ptr = nullptr;
     if constexpr (Layout == 2) {
@@ -22851,13 +22869,13 @@ aJacobian_impl(
                   eh_RT[k] * J[el(row_ptr[k + 1] - 1)];
     }
 
-    const amrex::Real cmixinv = 1.0 / cmix;
-    const amrex::Real tmp1 = ehmix * cmixinv;
-    const amrex::Real tmp3 = cmixinv * T;
-    const amrex::Real tmp2 = tmp1 * tmp3;
+    const R cmixinv = 1.0 / cmix;
+    const R tmp1 = ehmix * cmixinv;
+    const R tmp3 = cmixinv * T;
+    const R tmp2 = tmp1 * tmp3;
     // dTdot/d[X]: sum eh_RT[m]*d(wdot[m])/d[X] into the dTdot row, which is
     // still 0, row by row
-    amrex::Real* AMREX_RESTRICT Jt = J + el(row_ptr[29]);
+    R* AMREX_RESTRICT Jt = J + el(row_ptr[29]);
     for (int m = 0; m < 29; ++m) {
       for (int i = row_ptr[m]; i < row_ptr[m + 1] - 1; ++i) {
         Jt[el(lu_col(col_idx[i]))] += eh_RT[m] * J[el(i)];
@@ -22876,14 +22894,14 @@ aJacobian_impl(
       dehmixdT += invT * (c_R[k] - eh_RT[k]) * wdot[k] + eh_RT[k] * J[870 + k];
     }
 
-    amrex::Real cmixinv = 1.0 / cmix;
-    amrex::Real tmp1 = ehmix * cmixinv;
-    amrex::Real tmp3 = cmixinv * T;
-    amrex::Real tmp2 = tmp1 * tmp3;
-    amrex::Real dehmixdc;
+    R cmixinv = 1.0 / cmix;
+    R tmp1 = ehmix * cmixinv;
+    R tmp3 = cmixinv * T;
+    R tmp2 = tmp1 * tmp3;
+    R dehmixdc;
     // dTdot/d[X]
     for (int k = 0; k < 29; ++k) {
-      dehmixdc = 0.0;
+      dehmixdc = pele::physics::pack::splat<R>(0.0);
       for (int m = 0; m < 29; ++m) {
         dehmixdc += eh_RT[m] * J[k * 30 + m];
       }
@@ -26178,11 +26196,13 @@ struct JacobianLU
   static constexpr bool direct = true;
   // entry s at A[s * stride]: stride 1 for one cell's entries in a row, or the
   // number of cells when they are interleaved
-  template <typename Stride = std::integral_constant<int, 1>>
+  template <
+    typename Stride = std::integral_constant<int, 1>,
+    typename R = amrex::Real>
   AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE static void jacobian_lu(
-    amrex::Real* AMREX_RESTRICT A,
-    const amrex::Real* AMREX_RESTRICT sc,
-    const amrex::Real T,
+    R* AMREX_RESTRICT A,
+    const R* AMREX_RESTRICT sc,
+    const pele::physics::pack::identity_t<R> T,
     const int consP,
     const Stride stride = Stride{}) noexcept
   {
@@ -26429,11 +26449,13 @@ struct JacobianPrecondLU
   static constexpr bool direct = true;
   // entry s at A[s * stride]: stride 1 for one cell's entries in a row, or the
   // number of cells when they are interleaved
-  template <typename Stride = std::integral_constant<int, 1>>
+  template <
+    typename Stride = std::integral_constant<int, 1>,
+    typename R = amrex::Real>
   AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE static void jacobian_lu(
-    amrex::Real* AMREX_RESTRICT A,
-    const amrex::Real* AMREX_RESTRICT sc,
-    const amrex::Real T,
+    R* AMREX_RESTRICT A,
+    const R* AMREX_RESTRICT sc,
+    const pele::physics::pack::identity_t<R> T,
     const int consP,
     const Stride stride = Stride{}) noexcept
   {

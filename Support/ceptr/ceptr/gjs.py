@@ -330,16 +330,17 @@ def write_pattern(fstream, lu, struct, matrix, jac, available, direct, precond):
     )
     cw.writer(
         fstream,
-        "template <typename Stride = std::integral_constant<int, 1>>",
+        "template <typename Stride = std::integral_constant<int, 1>,"
+        " typename R = amrex::Real>",
     )
     cw.writer(fstream, "AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE static void")
     cw.writer(
         fstream,
-        "jacobian_lu(amrex::Real * AMREX_RESTRICT "
+        "jacobian_lu(R * AMREX_RESTRICT "
         + ("A" if direct else "/*A*/")
-        + ", const amrex::Real * AMREX_RESTRICT "
+        + ", const R * AMREX_RESTRICT "
         + ("sc" if direct else "/*sc*/")
-        + ", const amrex::Real "
+        + ", const pele::physics::pack::identity_t<R> "
         + ("T" if direct else "/*T*/")
         + ", const int "
         + ("consP" if direct else "/*consP*/")

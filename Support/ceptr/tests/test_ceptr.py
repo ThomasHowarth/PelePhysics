@@ -637,7 +637,13 @@ def test_collider_floor_everywhere(tmp_path):
         ]
         found += len(corr)
         for var in corr:
-            assert f"{var} = amrex::max({var}, amrex::Real(1e-20));" in block
+            # as written for amrex::Real, or generic in R (packed_body)
+            assert (
+                f"{var} = amrex::max({var}, amrex::Real(1e-20));" in block
+                or f"{var} = pele::physics::pack::max({var},"
+                f" pele::physics::pack::splat<R>(1e-20));"
+                in block
+            )
     # The collider lines were found, so the checks above ran
     assert found
 
@@ -1437,3 +1443,46 @@ def test_ch4_lean_qss(tmp_path):
     assert used == set(range(len(qss)))
     assert "aJacobian" in header
     assert outputs["mechanism.cpp"]
+
+
+def test_sparsified_precond(tmp_path):
+    """jacobian_sparsity.txt leaves entries out of aJacobian_precond only.
+
+    With every off-diagonal species entry left out, the precond pattern keeps
+    the diagonal, the temperature row and the temperature column, and its
+    stores to the others go to jac_dropped; aJacobian is unchanged.
+    """
+
+    def nnz(text, struct):
+        block = text.split(f"struct {struct}")[1]
+        return int(re.search(r"static constexpr int nnz = (\d+);", block)[1])
+
+    source = mechanism_path("LiDryer") / "mechanism.yaml"
+    full = tmp_path / "full"
+    sparse = tmp_path / "sparse"
+    texts = {}
+    for directory in (full, sparse):
+        directory.mkdir()
+        shutil.copy(source, directory / "mechanism.yaml")
+    gas = ct.Solution(sparse / "mechanism.yaml")
+    n = gas.n_species
+    with open(sparse / "jacobian_sparsity.txt", "w") as f:
+        f.write("# col row\n")
+        for k in gas.species_names:
+            for m in gas.species_names:
+                if k != m:
+                    f.write(f"{k} {m}\n")
+    for directory in (full, sparse):
+        conv = converter.Converter(
+            ct.Solution(directory / "mechanism.yaml"), None, "homogeneous"
+        )
+        conv.writer()
+        texts[directory] = (directory / "mechanism.H").read_text()
+    assert "jac_dropped" not in texts[full]
+    assert "(Precond ? jac_dropped : J[" in texts[sparse]
+    assert nnz(texts[sparse], "JacobianPrecondCSR") == 3 * n + 1
+    assert nnz(texts[sparse], "JacobianPrecondCSR") < nnz(
+        texts[full], "JacobianPrecondCSR"
+    )
+    assert nnz(texts[sparse], "JacobianCSR") == nnz(texts[full], "JacobianCSR")
+    assert nnz(texts[sparse], "JacobianLU") == nnz(texts[full], "JacobianLU")

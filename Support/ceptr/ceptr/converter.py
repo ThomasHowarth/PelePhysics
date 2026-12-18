@@ -15,6 +15,7 @@ import ceptr.jacobian as cj
 import ceptr.production as cp
 import ceptr.qssa_converter as cqc
 import ceptr.reaction_info as cri
+import ceptr.sparsify as csy
 import ceptr.sparsity as csp
 import ceptr.species_info as csi
 import ceptr.symbolic_math as csm
@@ -525,6 +526,7 @@ class Converter:
                     self.reaction_info,
                     jacobian=self.jacobian,
                     precond=True,
+                    drop=csy.read_dropped(self.mechpath.parents[0], self.species_info),
                 )
                 cj.dproduction_rate(
                     hdr,

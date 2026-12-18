@@ -2153,11 +2153,13 @@ struct JacobianLU
   static constexpr bool direct = false;
   // entry s at A[s * stride]: stride 1 for one cell's entries in a row, or the
   // number of cells when they are interleaved
-  template <typename Stride = std::integral_constant<int, 1>>
+  template <
+    typename Stride = std::integral_constant<int, 1>,
+    typename R = amrex::Real>
   AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE static void jacobian_lu(
-    amrex::Real* AMREX_RESTRICT /*A*/,
-    const amrex::Real* AMREX_RESTRICT /*sc*/,
-    const amrex::Real /*T*/,
+    R* AMREX_RESTRICT /*A*/,
+    const R* AMREX_RESTRICT /*sc*/,
+    const pele::physics::pack::identity_t<R> /*T*/,
     const int /*consP*/,
     const Stride /*stride*/ = Stride{}) noexcept
   {
@@ -2239,11 +2241,13 @@ struct JacobianPrecondLU
   static constexpr bool direct = false;
   // entry s at A[s * stride]: stride 1 for one cell's entries in a row, or the
   // number of cells when they are interleaved
-  template <typename Stride = std::integral_constant<int, 1>>
+  template <
+    typename Stride = std::integral_constant<int, 1>,
+    typename R = amrex::Real>
   AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE static void jacobian_lu(
-    amrex::Real* AMREX_RESTRICT /*A*/,
-    const amrex::Real* AMREX_RESTRICT /*sc*/,
-    const amrex::Real /*T*/,
+    R* AMREX_RESTRICT /*A*/,
+    const R* AMREX_RESTRICT /*sc*/,
+    const pele::physics::pack::identity_t<R> /*T*/,
     const int /*consP*/,
     const Stride /*stride*/ = Stride{}) noexcept
   {

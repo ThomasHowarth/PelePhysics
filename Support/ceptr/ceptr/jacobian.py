@@ -7,6 +7,7 @@ from collections import OrderedDict
 
 import ceptr.constants as cc
 import ceptr.gjs as cgjs
+import ceptr.production as cprod
 import ceptr.utilities as cu
 import ceptr.writer as cw
 
@@ -18,6 +19,62 @@ def write_internal_energy_from_enthalpy(fstream, n_species):
     """
     cw.writer(fstream, f"for (int k = 0; k < {n_species}; ++k) {{")
     cw.writer(fstream, "e_RT[k] = h_RT[k] - 1.0;")
+    cw.writer(fstream, "}")
+
+
+def write_extrapolated_thermo(fstream, n_species):
+    """Write c_R, dcRdT and eh_RT of the temperature row, as the EOS has them.
+
+    c_R is cp/R (consP) or cv/R, dcRdT its derivative in T, and eh_RT h/RT
+    or e/RT. Outside the fits' range [PELE_THERMO_TMIN, PELE_THERMO_TMAX],
+    the EOS extrapolates the enthalpy or energy linearly in T (GET_T_GIVEN_HY
+    and _EY): c is c(Tb), at Tb the nearest bound, so dcRdT is 0, and h or e
+    is its value at Tb plus c (T - Tb). The right-hand side that the
+    Jacobian is of sees them so, through T: methods that need J exact
+    (RODAS4) lose their order where it differs. Within the range, Tb is T.
+    """
+    cw.writer(
+        fstream,
+        cw.comment(
+            "the thermo of the EOS: outside the fits' range, h or e"
+            " extrapolated linearly from Tb, the nearest bound, with c(Tb)"
+        ),
+    )
+    cw.writer(
+        fstream,
+        "const amrex::Real Tb = pele::physics::pack::select("
+        "T > amrex::Real(PELE_THERMO_TMAX), amrex::Real(PELE_THERMO_TMAX),"
+        " pele::physics::pack::select(T < amrex::Real(PELE_THERMO_TMIN),"
+        " amrex::Real(PELE_THERMO_TMIN), T));",
+    )
+    cw.writer(
+        fstream,
+        f"amrex::Real c_R[{n_species}], dcRdT[{n_species}], eh_RT[{n_species}];",
+    )
+    cw.writer(fstream, "if (consP == 1) {")
+    cw.writer(fstream, "cp_R(c_R, Tb);")
+    cw.writer(fstream, "} else {")
+    cw.writer(fstream, "cv_R(c_R, Tb);")
+    cw.writer(fstream, "}")
+    cw.writer(fstream, "dcvpRdT(dcRdT, Tb);")
+    cw.writer(fstream, "speciesEnthalpy(eh_RT, Tb);")
+    cw.writer(fstream, "const amrex::Real dTb = T - Tb;")
+    cw.writer(fstream, "const amrex::Real Tb_T = Tb * invT;")
+    cw.writer(
+        fstream,
+        cw.comment("e/RT = h/RT - 1 for an ideal gas"),
+    )
+    cw.writer(
+        fstream,
+        "const amrex::Real eh_shift = amrex::Real(consP == 1 ? 0.0 : 1.0);",
+    )
+    cw.writer(fstream, f"for (int k = 0; k < {n_species}; ++k) {{")
+    cw.writer(fstream, "eh_RT[k] = (eh_RT[k] - eh_shift) * Tb_T + c_R[k] * dTb * invT;")
+    cw.writer(
+        fstream,
+        "dcRdT[k] = pele::physics::pack::select(dTb == amrex::Real(0.0),"
+        " dcRdT[k], amrex::Real(0.0));",
+    )
     cw.writer(fstream, "}")
 
 
@@ -44,13 +101,19 @@ class JacobianPattern:
 
     The template writes each position as a placeholder (entry and row_entry),
     which resolve() replaces once every entry is known.
+
+    drop holds species entries (k, m) left out of the precond variant
+    (sparsify.py: they never matter in I - gamma h J): that variant's stores
+    to them go to jac_dropped, a value the compiler discards with the
+    arithmetic that feeds it, and its pattern and LU factors leave them out.
     """
 
     VARIANTS = ("f", "p")
 
-    def __init__(self, n_species, qss=False):
+    def __init__(self, n_species, qss=False, drop=None):
         n = n_species
         self.n_species = n
+        self.drop = set(drop or ())
         base = (
             {(i, i) for i in range(n + 1)}
             | {(n, m) for m in range(n + 1)}
@@ -71,9 +134,15 @@ class JacobianPattern:
 
     def entry(self, k, m, variants="fp"):
         """Return the C++ lvalue of entry (k, m), written by the variants."""
+        dropped = "p" in variants and (k, m) in self.drop
+        if dropped:
+            variants = variants.replace("p", "")
+            if not variants:
+                return "jac_dropped"
         for v in variants:
             self.entries[v].add((k, m))
-        return f"J[el(at(@E{k}_{m}_{variants}@))]"
+        lvalue = f"J[el(at(@E{k}_{m}_{variants}@))]"
+        return f"(Precond ? jac_dropped : {lvalue})" if dropped else lvalue
 
     def row_entry(self, m, variants="fp"):
         """Return the C++ lvalue of entry (k, m) for the loop variable k.
@@ -180,13 +249,15 @@ def ajac(
     precond=False,
     syms=None,
     pattern=None,
+    drop=None,
 ):
     """Write aJacobian, or with precond aJacobian_precond, and their CSR forms.
 
     With reactions, all wrap one template, aJacobian_impl<Precond, Layout>
     (write_ajac_template), which the precond call writes first: the converter
     writes aJacobian_precond before aJacobian. The precond call returns the
-    JacobianPattern, which the other call takes as pattern.
+    JacobianPattern, which the other call takes as pattern. drop: the
+    species entries (k, m) that aJacobian_precond leaves out (sparsify.py).
     """
     n_species = species_info.n_species
     n_reactions = mechanism.n_reactions
@@ -197,7 +268,7 @@ def ajac(
     if precond:
         if n_reactions > 0 and not stub:
             pattern = write_ajac_template(
-                fstream, mechanism, species_info, reaction_info, syms
+                fstream, mechanism, species_info, reaction_info, syms, drop
             )
         else:
             pattern = JacobianPattern(n_species, qss=species_info.n_qssa_species > 0)
@@ -403,7 +474,9 @@ def csr_pattern(fstream, pattern, precond):
     cw.writer(fstream, "}")
 
 
-def write_ajac_template(fstream, mechanism, species_info, reaction_info, syms=None):
+def write_ajac_template(
+    fstream, mechanism, species_info, reaction_info, syms=None, drop=None
+):
     """Write aJacobian_impl<Precond, Layout, LU>, the body of every aJacobian.
 
     The approximation (Precond, for aJacobian_precond) drops the dependence of
@@ -416,10 +489,16 @@ def write_ajac_template(fstream, mechanism, species_info, reaction_info, syms=No
     they are the same, so one body serves all, with the branches resolved at
     compile time.
 
+    Without QSS species, it is generic in the value type R as well
+    (amrex::Real by default), as productionRate: on CPUs, it takes packs of
+    cells (packed_body).
+
+    drop: the entries the precond variant leaves out (JacobianPattern).
+
     Returns the JacobianPattern of the entries the body writes.
     """
     n_species = species_info.n_species
-    pattern = JacobianPattern(n_species)
+    pattern = JacobianPattern(n_species, drop=drop)
     # The positions are known once every entry is: write to a buffer
     out, fstream = fstream, io.StringIO()
 
@@ -507,6 +586,14 @@ def write_ajac_template(fstream, mechanism, species_info, reaction_info, syms=No
     cw.writer(fstream)
 
     cw.writer(fstream, f"amrex::Real wdot[{n_species}];")
+    if pattern.drop:
+        cw.writer(
+            fstream,
+            cw.comment(
+                "where the precond variant stores the entries it leaves out (discarded)"
+            ),
+        )
+        cw.writer(fstream, "[[maybe_unused]] amrex::Real jac_dropped = 0.0;")
     cw.writer(fstream, "for (auto& val : wdot) {")
     cw.writer(fstream, "val = 0.0;")
     cw.writer(fstream, "}")
@@ -640,26 +727,7 @@ def write_ajac_template(fstream, mechanism, species_info, reaction_info, syms=No
         )
         cw.writer(fstream)
 
-    cw.writer(
-        fstream,
-        f"amrex::Real c_R[{n_species}], dcRdT[{n_species}], e_RT[{n_species}];",
-    )
-    cw.writer(fstream, "amrex::Real * eh_RT;")
-    cw.writer(fstream, "if (consP == 1) {")
-
-    cw.writer(fstream, "cp_R(c_R, T);")
-    cw.writer(fstream, "dcvpRdT(dcRdT, T);")
-    cw.writer(fstream, "eh_RT = &h_RT[0];")
-
-    cw.writer(fstream, "}")
-    cw.writer(fstream, "else {")
-
-    cw.writer(fstream, "cv_R(c_R, T);")
-    cw.writer(fstream, "dcvpRdT(dcRdT, T);")
-    write_internal_energy_from_enthalpy(fstream, n_species)
-    cw.writer(fstream, "eh_RT = &e_RT[0];")
-
-    cw.writer(fstream, "}")
+    write_extrapolated_thermo(fstream, n_species)
 
     cw.writer(fstream)
 
@@ -671,6 +739,18 @@ def write_ajac_template(fstream, mechanism, species_info, reaction_info, syms=No
     cw.writer(fstream, "}")
 
     fstream, body = out, fstream.getvalue()
+    if species_info.n_qssa_species == 0:
+        # generic in the value type, as productionRate: packs of cells on CPUs
+        body = cprod.packed_body(body, batch=False)
+        body = body.replace(
+            "typename Stride = std::integral_constant<int, 1>>",
+            "typename Stride = std::integral_constant<int, 1>,"
+            " typename R = amrex::Real>",
+            1,
+        )
+        body = body.replace(
+            "const R T,", "const pele::physics::pack::identity_t<R> T,", 1
+        )
     pattern.has_template = True
     write_csr_structs(fstream, pattern)
     fstream.write(pattern.resolve(body))
@@ -1595,18 +1675,31 @@ def ajac_reaction_d(
                 # would keep the previous reaction's value
                 cw.writer(fstream, f"dqdc[{k}] = 0.0;")
 
-        cw.writer(fstream, f"for (int k=0; k<{n_species}; k++) {{")
         # the approximation runs this loop unless the reaction falls off
         variants = "f" if falloff else "fp"
-        for m in sorted(all_dict.keys()):
-            if all_dict[m][1] != 0:
-                s1 = (
-                    f"{pattern.row_entry(m, variants)} +="
-                    f" {all_dict[m][1]:.15g} * dqdc[k];"
-                )
-                s1 = s1.replace("+= 1 *", "+=").replace("+= -1 *", "-=")
-                cw.writer(fstream, s1)
-        cw.writer(fstream, "}")
+        if pattern.drop and "p" in variants:
+            # column by column, so that the approximation can leave entries
+            # out
+            for k in range(n_species):
+                for m in sorted(all_dict.keys()):
+                    if all_dict[m][1] != 0:
+                        s1 = (
+                            f"{pattern.entry(k, m, variants)} +="
+                            f" {all_dict[m][1]:.15g} * dqdc[{k}];"
+                        )
+                        s1 = s1.replace("+= 1 *", "+=").replace("+= -1 *", "-=")
+                        cw.writer(fstream, s1)
+        else:
+            cw.writer(fstream, f"for (int k=0; k<{n_species}; k++) {{")
+            for m in sorted(all_dict.keys()):
+                if all_dict[m][1] != 0:
+                    s1 = (
+                        f"{pattern.row_entry(m, variants)} +="
+                        f" {all_dict[m][1]:.15g} * dqdc[k];"
+                    )
+                    s1 = s1.replace("+= 1 *", "+=").replace("+= -1 *", "-=")
+                    cw.writer(fstream, s1)
+            cw.writer(fstream, "}")
 
         cw.writer(fstream, "}")
 

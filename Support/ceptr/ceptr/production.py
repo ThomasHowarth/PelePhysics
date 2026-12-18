@@ -555,29 +555,31 @@ def production_rate(
     out.write(packed_body(body) if packed else body)
 
 
-def packed_body(body):
+def packed_body(body, batch=True):
     """Return the code of a function written for amrex::Real, generic in R.
 
     Its values become R, except where the code asks about amrex::Real itself
-    (sizeof); numbers cast or assigned to values, which packs do not convert
-    from, are broadcast with pack::splat; and amrex::max becomes pack::max,
-    lane by lane for packs, with the same result for amrex::Real. On CPUs,
-    the exps of T are batched (batched_exps).
+    (sizeof); numbers cast or assigned to values (named, or an element: x[i],
+    J[el(i)]), which packs do not convert from, are broadcast with
+    pack::splat; and amrex::max becomes pack::max, lane by lane for packs,
+    with the same result for amrex::Real. With batch (productionRate), on
+    CPUs, the exps of T are batched (batched_exps).
     """
     body = body.replace("amrex::Real(", "pele::physics::pack::splat<R>(")
-    # a floating-point number, or its exp or log, assigned to a value
+    # a floating-point number, or its exp or log, assigned to a value (or one
+    # of several declared together)
     number = r"[-+]?[0-9]+(?:\.[0-9]*(?:e[-+]?[0-9]+)?|e[-+]?[0-9]+)"
     body = re.sub(
-        r"(\w(?:\[\w+\])?\s*=\s*)"
-        rf"({number}|(?:exp|log)\({number}\));",
-        r"\1pele::physics::pack::splat<R>(\2);",
+        r"(\w(?:\[[^\]\n;=]+\])?\s*=\s*)"
+        rf"({number}|(?:exp|log)\({number}\))([;,])",
+        r"\1pele::physics::pack::splat<R>(\2)\3",
         body,
     )
     body = body.replace("sizeof(amrex::Real)", "sizeof(@REAL@)")
     body = body.replace("amrex::Real", "R")
     body = body.replace("sizeof(@REAL@)", "sizeof(amrex::Real)")
     body = body.replace("amrex::max(", "pele::physics::pack::max(")
-    return batched_exps(body)
+    return batched_exps(body) if batch else body
 
 
 # An argument of exp that depends on T alone, through T, invT and logT
