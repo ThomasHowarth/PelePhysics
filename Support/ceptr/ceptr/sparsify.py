@@ -2,12 +2,17 @@
 
 The implicit integrators factor I - gamma h J, with J the Jacobian of the
 reactor's variables (rho Y and T). An entry J[m][k], d(wdot[m])/d(rho Y[k]),
-matters only next to the diagonal of its row: a matrix that leaves out every
-entry with
+matters only next to the diagonal of its row, and in the units the
+integrator measures errors in: s_i = atol + rtol |rho Y[i]| (rho Y in g/cm3,
+as Pele's tolerances), the weights of its norm. A matrix that leaves out
+every entry with
 
-    gamma h |J[m][k]| < eps |1 - gamma h J[m][m]|
+    gamma h |J[m][k]| s[k] / s[m] < eps |1 - gamma h J[m][m]|
 
-at every state the integrator meets is close to the full one, row by row.
+at every state the integrator meets is close to the full one, row by row, in
+the scaled variables y[i] / s[i]. An entry from a major species into a trace
+one (s[k] >> s[m]) counts for more than its size; one from a trace species
+into a major one for less.
 Its LU factors are sparser than the full matrix's, which fills in. A
 preconditioner (CVODE's precGMRES) or a W-method (ReactorRodas's ROS34PW2,
 whose order holds with any matrix in place of J) can use it, and the fewer
@@ -96,10 +101,13 @@ def mass_jacobian(gas):
     return jc * mw[:, None] / mw[None, :]
 
 
-def sample(mechanism, fuel, oxidizer, phis, temperatures, pressures, h_factor):
+def sample(
+    mechanism, fuel, oxidizer, phis, temperatures, pressures, h_factor, rtol, atol
+):
     """Return the largest ratio of each entry, over the states, and their count.
 
-    ratio[m][k] = gamma h |J[m][k]| / |1 - gamma h J[m][m]|, gamma 0.5.
+    ratio[m][k] = gamma h |J[m][k]| s[k] / (s[m] |1 - gamma h J[m][m]|), gamma
+    0.5, s = atol + rtol |rho Y| (g/cm3).
     """
     gas = ct.Solution(mechanism)
     gas.derivative_settings = {"skip-falloff": False, "skip-third-bodies": False}
@@ -115,7 +123,12 @@ def sample(mechanism, fuel, oxidizer, phis, temperatures, pressures, h_factor):
                     gh = 0.5 * h_factor * h
                     j = mass_jacobian(gas)
                     diag = np.abs(1.0 - gh * np.diag(j))
-                    ratio = np.maximum(ratio, gh * np.abs(j) / diag[:, None])
+                    # rho Y in g/cm3 (Cantera's kg/m3 / 1000)
+                    s = atol + rtol * np.abs(gas.density * gas.Y) * 1.0e-3
+                    ratio = np.maximum(
+                        ratio,
+                        gh * np.abs(j) * s[None, :] / (s[:, None] * diag[:, None]),
+                    )
                     count += 1
     return gas, ratio, count
 
@@ -156,6 +169,15 @@ def main():
         "--eps", type=float, default=1.0e-3, help="Largest ratio left out"
     )
     parser.add_argument(
+        "--rtol", type=float, default=1.0e-6, help="The integrator's rtol"
+    )
+    parser.add_argument(
+        "--atol",
+        type=float,
+        default=1.0e-10,
+        help="The integrator's atol, on rho Y in g/cm3",
+    )
+    parser.add_argument(
         "--h-factor",
         type=float,
         default=10.0,
@@ -171,6 +193,8 @@ def main():
         args.temperature,
         args.pressure,
         args.h_factor,
+        args.rtol,
+        args.atol,
     )
     n = gas.n_species
     names = gas.species_names
@@ -188,12 +212,14 @@ def main():
         out.write(
             f"# {FILENAME}: the species entries of the Jacobian that"
             " aJacobian_precond leaves out,\n"
-            "# d(wdot[row])/d(rho Y[col]) with gamma h |J| below eps times"
-            " |1 - gamma h J[row][row]|\n"
+            "# d(wdot[row])/d(rho Y[col]) with gamma h |J| s[col] / s[row] below"
+            " eps times |1 - gamma h J[row][row]|,\n"
+            "# s = atol + rtol |rho Y| (g/cm3)\n"
             f"# at {count} states of ignitions (CEPTR's sparsify-jacobian):\n"
             f"#   fuel {args.fuel}, oxidizer {args.oxidizer}, phi {args.phi},\n"
             f"#   T0 {args.temperature} K, p {args.pressure} atm,"
-            f" eps {args.eps:g}, h_factor {args.h_factor:g}\n"
+            f" eps {args.eps:g}, h_factor {args.h_factor:g},"
+            f" rtol {args.rtol:g}, atol {args.atol:g}\n"
             f"# entries with T: {kept_entries} of {full_entries} nonzero at"
             f" the states; LU factors: {kept_lu} of {full_lu}\n"
             "# col row\n"

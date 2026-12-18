@@ -1,9 +1,10 @@
 # jacobian_sparsity.txt: the species entries of the Jacobian that aJacobian_precond leaves out,
-# d(wdot[row])/d(rho Y[col]) with gamma h |J| below eps times |1 - gamma h J[row][row]|
+# d(wdot[row])/d(rho Y[col]) with gamma h |J| s[col] / s[row] below eps times |1 - gamma h J[row][row]|,
+# s = atol + rtol |rho Y| (g/cm3)
 # at 24369 states of ignitions (CEPTR's sparsify-jacobian):
 #   fuel CH4, oxidizer O2:1, N2:3.76, phi [0.5, 1.0, 2.0],
-#   T0 [700.0, 1000.0, 1300.0, 1600.0] K, p [1.0, 10.0] atm, eps 0.001, h_factor 10
-# entries with T: 294 of 440 nonzero at the states; LU factors: 334 of 463
+#   T0 [700.0, 1000.0, 1300.0, 1600.0] K, p [1.0, 10.0] atm, eps 0.001, h_factor 10, rtol 1e-06, atol 1e-10
+# entries with T: 298 of 440 nonzero at the states; LU factors: 339 of 463
 # col row
 H2 CH3O
 H2 N2
@@ -15,7 +16,6 @@ O CH3O
 O N2
 O AR
 O2 CH2(S)
-O2 CH3
 O2 CH4
 O2 HCO
 O2 CH3O
@@ -61,7 +61,6 @@ CH4 CO2
 CH4 HCO
 CH4 CH3O
 CH4 C2H5
-CH4 C2H6
 CH4 N2
 CH4 AR
 CO H2
@@ -137,17 +136,18 @@ C2H4 CH4
 C2H4 CO2
 C2H4 CH2O
 C2H4 CH3O
-C2H4 C2H5
 C2H4 C2H6
 C2H4 N2
 C2H4 AR
 C2H5 CH2
 C2H5 CH2(S)
+C2H5 CO
 C2H5 CO2
 C2H5 HCO
 C2H5 CH3O
 C2H5 N2
 C2H5 AR
+C2H6 O2
 C2H6 HO2
 C2H6 CH2
 C2H6 CH2(S)
@@ -169,11 +169,8 @@ N2 CH3
 N2 CH4
 N2 CO2
 N2 HCO
-N2 CH2O
 N2 CH3O
-N2 C2H4
 N2 C2H5
-N2 C2H6
 N2 AR
 AR H2
 AR H
