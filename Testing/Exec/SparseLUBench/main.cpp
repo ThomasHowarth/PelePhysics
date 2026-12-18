@@ -7,6 +7,7 @@
 //   pack W   W cells at a time: a vector of W values per entry (GCC and
 //            Clang vector extensions), each operation on the W cells
 //   dense    SUNDIALS' pivoted dense LU (denseAJ_direct), for scale
+// Then productionRate, one cell at a time and on packs (Source/PackMath.H).
 // err: the largest difference of a cell's solution from the cell kernel's,
 // relative to the largest unknown of the cell's (the packs do the same
 // operations, lane by lane: 0).
@@ -262,6 +263,77 @@ bench(const char* label, const Real gamma, const int ncell)
   }
 }
 
+// productionRate (CEPTR) one cell at a time and on packs of W cells, at
+// random states: the time per cell, and the largest difference from one
+// cell at a time relative to the cell's largest rate (rounding: the packs'
+// exp and log are within 1 ulp of std::exp and std::log)
+template <int W>
+void
+rates_pack(
+  const std::vector<Real>& sc,
+  const std::vector<Real>& T,
+  const std::vector<Real>& ref,
+  const int ncell,
+  const double tcell)
+{
+  using V = pele::physics::pack::Pack<W>;
+  constexpr int NS = NUM_SPECIES;
+  std::vector<V> scp(static_cast<std::size_t>(ncell / W) * NS);
+  std::vector<V> Tp(ncell / W);
+  std::vector<V> wp(scp.size());
+  for (int c = 0; c < ncell; ++c) {
+    Tp[c / W][c % W] = T[c];
+    for (int k = 0; k < NS; ++k) {
+      scp[(c / W) * NS + k][c % W] = sc[c * NS + k];
+    }
+  }
+  const double t = best([&] {
+    for (int p = 0; p < ncell / W; ++p) {
+      productionRate<V>(&wp[p * NS], &scp[p * NS], Tp[p]);
+    }
+  });
+  double err = 0.0;
+  for (int c = 0; c < ncell; ++c) {
+    err = std::max(
+      err, cell_error(
+             [&](int k) { return wp[(c / W) * NS + k][c % W]; },
+             ref.data() + c * NS, NS));
+  }
+  std::printf(
+    "  pack %d%s %10.3f us %7.2fx  err %.1e\n", W,
+    W == pele::physics::pack::native_lanes ? "*" : " ", t / ncell * 1e6,
+    tcell / t, err);
+}
+
+void
+rates(const int ncell)
+{
+  constexpr int NS = NUM_SPECIES;
+  std::mt19937_64 rng(11);
+  std::uniform_real_distribution<double> uT(300.0, 2800.0);
+  std::uniform_real_distribution<double> ulog(-8.0, 1.0);
+  std::vector<Real> sc(static_cast<std::size_t>(ncell) * NS);
+  std::vector<Real> T(ncell);
+  std::vector<Real> ref(sc.size());
+  for (int c = 0; c < ncell; ++c) {
+    T[c] = uT(rng);
+    for (int k = 0; k < NS; ++k) {
+      sc[c * NS + k] = std::pow(10.0, ulog(rng));
+    }
+  }
+  const double tcell = best([&] {
+    for (int c = 0; c < ncell; ++c) {
+      productionRate(&ref[c * NS], &sc[c * NS], T[c]);
+    }
+  });
+  std::printf(
+    "productionRate, %d species (time per cell; * the native width)\n", NS);
+  std::printf("  cell   %10.3f us\n", tcell / ncell * 1e6);
+  rates_pack<2>(sc, T, ref, ncell, tcell);
+  rates_pack<4>(sc, T, ref, ncell, tcell);
+  rates_pack<8>(sc, T, ref, ncell, tcell);
+}
+
 } // namespace
 
 int
@@ -275,5 +347,6 @@ main(int argc, char* argv[])
   }
   bench<JacobianLU>("JacobianLU", gamma, ncell);
   bench<JacobianPrecondLU>("JacobianPrecondLU", gamma, ncell);
+  rates(ncell);
   return 0;
 }
