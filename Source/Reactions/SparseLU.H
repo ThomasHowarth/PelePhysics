@@ -25,6 +25,7 @@
 #include <AMReX_REAL.H>
 
 #include <type_traits>
+#include <utility>
 
 namespace pele::physics::reactions {
 
@@ -65,6 +66,20 @@ sparse_lu_update_pos() noexcept
 // they are interleaved (entry s of cell c at s * ncells + c), so that
 // neighbouring threads, one cell each, read neighbouring addresses.
 using SparseLUContiguous = std::integral_constant<int, 1>;
+
+// 1 in T's numbers: T's own, or its elements' for a vector type (a vector
+// of floats does not take a double)
+template <typename T>
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE constexpr auto
+sparse_lu_one() noexcept
+{
+  if constexpr (std::is_arithmetic_v<T>) {
+    return T(1);
+  } else {
+    return std::remove_cv_t<
+      std::remove_reference_t<decltype(std::declval<T>()[0])>>(1);
+  }
+}
 
 // Whether x is zero: for a pack of cells (a vector type, T below), whether
 // any of its cells' is
@@ -201,7 +216,7 @@ sparse_lu_factor(T* AMREX_RESTRICT A, const Stride stride = Stride{}) noexcept
     if (sparse_lu_any_zero(A[d])) {
       return 1;
     }
-    A[d] = 1.0 / A[d];
+    A[d] = sparse_lu_one<T>() / A[d];
   }
   return 0;
 }
