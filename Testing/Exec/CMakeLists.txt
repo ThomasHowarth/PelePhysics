@@ -314,10 +314,12 @@ if(PELE_DIM EQUAL 2 AND AMReX_GPU_BACKEND STREQUAL "NONE")
     set_target_properties(${exe} PROPERTIES
       RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/${dir} PELE_TEST_DIR ${dir}
       PELE_TEST_AREAS ceptr)
-    # the mechanism, TestCheck.H and the custom solvers' SparseLU.H
+    # the mechanism, TestCheck.H, the custom solvers' SparseLU.H and the
+    # mechanisms' PackMath.H
     target_include_directories(${exe} SYSTEM PRIVATE ${mdir})
     target_include_directories(${exe} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}
-      ${CMAKE_CURRENT_SOURCE_DIR}/../../Source/Reactions)
+      ${CMAKE_CURRENT_SOURCE_DIR}/../../Source/Reactions
+      ${CMAKE_CURRENT_SOURCE_DIR}/../../Source)
     target_link_libraries(${exe} PRIVATE AMReX::amrex)
     _pele_run_dir(run ${exe} ${name})
     pele_add_test(NAME ${name} COMMAND $<TARGET_FILE:${exe}> WORKING_DIRECTORY ${run}
@@ -332,6 +334,14 @@ if(PELE_DIM EQUAL 2 AND AMReX_GPU_BACKEND STREQUAL "NONE")
   # built the same way as Jacobian.
   foreach(mech LiDryer grimech30 heptane_lu_88sk)
     _pele_mechanism_test(JacobianSparse.${mech} JacobianSparse-${mech} JacobianSparse ${mech})
+  endforeach()
+
+  # Packs: the thermodynamics and productionRate CEPTR generates, on packs
+  # of cells against cell by cell, and the packs' exp and log. The mechanisms
+  # of JacobianSparse, and C3MechLite at 1 atm (PLOG, with pow).
+  foreach(mech LiDryer grimech30 heptane_lu_88sk C3MechLite/1_000atm)
+    string(REPLACE "/" "_" tag ${mech})
+    _pele_mechanism_test(Packs.${tag} Packs-${tag} Packs ${mech})
   endforeach()
 endif()
 
