@@ -6,6 +6,7 @@ import re
 from collections import OrderedDict
 
 import ceptr.constants as cc
+import ceptr.gjs as cgjs
 import ceptr.utilities as cu
 import ceptr.writer as cw
 
@@ -35,6 +36,12 @@ class JacobianPattern:
     Both always hold the diagonal, the temperature row and the temperature
     column, so that I - gamma J has the same pattern as J.
 
+    The LU layout of a variant stores the entries in the pattern of the LU
+    factors of I - gamma J (gjs.SparseLU, JacobianLU and JacobianPrecondLU):
+    row after row, each row's columns in the order of elimination, with zeros
+    where only the factorization fills in. The custom solvers form and factor
+    I - gamma J in place in it.
+
     The template writes each position as a placeholder (entry and row_entry),
     which resolve() replaces once every entry is known.
     """
@@ -58,6 +65,9 @@ class JacobianPattern:
             # functions defined (SPARSITY_* probe it at run time instead)
             self.entries["f"] = {(k, m) for k in range(n + 1) for m in range(n + 1)}
         self._layouts = {}
+        self._lus = {}
+        # whether aJacobian_impl was written: the LU layout exists
+        self.has_template = False
 
     def entry(self, k, m, variants="fp"):
         """Return the C++ lvalue of entry (k, m), written by the variants."""
@@ -94,6 +104,20 @@ class JacobianPattern:
             self._layouts[variant] = (row_ptr, col_idx, slots)
         return self._layouts[variant]
 
+    def lu(self, variant):
+        """Return the symbolic LU factorization (gjs.SparseLU) of a variant."""
+        if variant not in self._lus:
+            self._lus[variant] = cgjs.SparseLU(
+                self.n_species + 1, self.entries[variant]
+            )
+        return self._lus[variant]
+
+    def lu_slot(self, variant, k, m):
+        """Return the position of entry (k, m) in a variant's LU layout."""
+        lu = self.lu(variant)
+        row = lu.col_idx[lu.row_ptr[m] : lu.row_ptr[m + 1]]
+        return lu.row_ptr[m] + row.index(k)
+
     def nnz(self, variant):
         """Return the number of entries of a variant."""
         return len(self.entries[variant])
@@ -103,10 +127,13 @@ class JacobianPattern:
         return self.layout(variant)[2][(k, m)]
 
     def resolve(self, text):
-        """Replace the placeholders by the dense, full and precond positions.
+        """Replace the placeholders by the positions in every layout.
 
-        A position that one variant never writes is only reached in code that
-        variant does not run; it takes the other variant's value.
+        The arguments of at(): dense, then the CSR layouts of full and
+        precond, then their LU layouts. A position that one variant never
+        writes is only reached in code that variant does not run; it takes the
+        other variant's value. A row of row_entry holds every column, so in
+        the LU layout column k is at its step in the order (lu_col).
         """
         n = self.n_species
 
@@ -119,15 +146,26 @@ class JacobianPattern:
         def replace(match):
             kind, a, b = match.group(1), match.group(2), match.group(3)
             if kind == "NNZ":
-                return f"{(n + 1) ** 2}, {self.nnz('f')}, {self.nnz('p')}"
+                return (
+                    f"{(n + 1) ** 2}, {self.nnz('f')}, {self.nnz('p')},"
+                    f" {self.lu('f').nnz()}, {self.lu('p').nnz()}"
+                )
             if kind == "E":
                 k, m = int(a), int(b)
-                return f"{k * (n + 1) + m}, " + positions(
-                    match.group(4), lambda v: self.slot(v, k, m)
+                return (
+                    f"{k * (n + 1) + m}, "
+                    + positions(match.group(4), lambda v: self.slot(v, k, m))
+                    + ", "
+                    + positions(match.group(4), lambda v: self.lu_slot(v, k, m))
                 )
             m = int(a)
-            return f"{n + 1}*k + {m}, " + positions(
-                match.group(4), lambda v: f"{self.layout(v)[0][m]} + k"
+            return (
+                f"{n + 1}*k + {m}, "
+                + positions(match.group(4), lambda v: f"{self.layout(v)[0][m]} + k")
+                + ", "
+                + positions(
+                    match.group(4), lambda v: f"{self.lu(v).row_ptr[m]} + lu_col(k)"
+                )
             )
 
         return re.sub(r"@(NNZ|E|R)(\d*)_?(\d*)_?([fp]*)@", replace, text)
@@ -145,7 +183,7 @@ def ajac(
 ):
     """Write aJacobian, or with precond aJacobian_precond, and their CSR forms.
 
-    With reactions, all wrap one template, aJacobian_impl<Precond, Csr>
+    With reactions, all wrap one template, aJacobian_impl<Precond, Layout>
     (write_ajac_template), which the precond call writes first: the converter
     writes aJacobian_precond before aJacobian. The precond call returns the
     JacobianPattern, which the other call takes as pattern.
@@ -184,7 +222,7 @@ def ajac(
             f" const int {flag})",
         )
         cw.writer(fstream, "{")
-        cw.writer(fstream, f"aJacobian_impl<{p}, false>(J, sc, T, {flag});")
+        cw.writer(fstream, f"aJacobian_impl<{p}, 0>(J, sc, T, {flag});")
         cw.writer(fstream, "}")
         csr_signature(
             fstream,
@@ -193,7 +231,7 @@ def ajac(
             f" sc, const amrex::Real T, const int {flag}",
         )
         cw.writer(fstream, "{")
-        cw.writer(fstream, f"aJacobian_impl<{p}, true>(Jv, sc, T, {flag});")
+        cw.writer(fstream, f"aJacobian_impl<{p}, 1>(Jv, sc, T, {flag});")
         cw.writer(fstream, "}")
         csr_pattern(fstream, pattern, precond)
         return pattern
@@ -366,13 +404,15 @@ def csr_pattern(fstream, pattern, precond):
 
 
 def write_ajac_template(fstream, mechanism, species_info, reaction_info, syms=None):
-    """Write aJacobian_impl<Precond, Csr>, the body of every aJacobian.
+    """Write aJacobian_impl<Precond, Layout, LU>, the body of every aJacobian.
 
     The approximation (Precond, for aJacobian_precond) drops the dependence of
     the falloff blending on the concentrations; its flag, passed as consP, is
-    HP. Csr writes the entries in the CSR layout of the variant (see
-    JacobianPattern) instead of the dense matrix. Otherwise they are the same,
-    so one body serves all, with the branches resolved at compile time.
+    HP. Layout places the entries (see JacobianPattern): 0 the dense matrix, 1
+    the CSR layout of the variant, 2 the pattern of its LU factors, LU
+    (JacobianLU or JacobianPrecondLU, which call it: jacobian_lu). Otherwise
+    they are the same, so one body serves all, with the branches resolved at
+    compile time.
 
     Returns the JacobianPattern of the entries the body writes.
     """
@@ -385,11 +425,13 @@ def write_ajac_template(fstream, mechanism, species_info, reaction_info, syms=No
     cw.writer(
         fstream,
         cw.comment(
-            "the reaction Jacobian, or with Precond an approx to it, dense or"
-            " with Csr in CSR: aJacobian, aJacobian_precond and their _csr forms"
+            "the reaction Jacobian, or with Precond an approx to it, in Layout:"
+            " 0 dense, 1 CSR (aJacobian, aJacobian_precond and their _csr"
+            " forms), 2 the pattern of the LU factors LU (jacobian_lu of"
+            " JacobianLU and JacobianPrecondLU)"
         ),
     )
-    cw.writer(fstream, "template <bool Precond, bool Csr>")
+    cw.writer(fstream, "template <bool Precond, int Layout, typename LU = void>")
     cw.writer(fstream, "AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE")
     cw.writer(
         fstream,
@@ -406,15 +448,37 @@ def write_ajac_template(fstream, mechanism, species_info, reaction_info, syms=No
     cw.writer(
         fstream,
         cw.comment(
-            "the position of an entry: in the dense matrix, or in the CSR"
-            " layout of aJacobian (full) or aJacobian_precond (precond)"
+            "the position of an entry: in the dense matrix, in the CSR layout"
+            " of aJacobian (full) or aJacobian_precond (precond), or in the"
+            " pattern of their LU factors"
         ),
     )
     cw.writer(
         fstream,
-        "constexpr auto at = [](const int dense, const int full, const int precond) {",
+        "constexpr auto at = [](const int dense, const int full, const int precond,"
+        " const int full_lu, const int precond_lu) {",
     )
-    cw.writer(fstream, "return !Csr ? dense : (Precond ? precond : full);")
+    cw.writer(fstream, "if constexpr (Layout == 0) {")
+    cw.writer(fstream, "return dense;")
+    cw.writer(fstream, "} else if constexpr (Layout == 1) {")
+    cw.writer(fstream, "return Precond ? precond : full;")
+    cw.writer(fstream, "} else {")
+    cw.writer(fstream, "return Precond ? precond_lu : full_lu;")
+    cw.writer(fstream, "}")
+    cw.writer(fstream, "};")
+    cw.writer(
+        fstream,
+        cw.comment(
+            "the position of column k in a row that holds every column: k, or"
+            " in the LU layout its step in the order of elimination"
+        ),
+    )
+    cw.writer(fstream, "[[maybe_unused]] constexpr auto lu_col = [](const int k) {")
+    cw.writer(fstream, "if constexpr (Layout == 2) {")
+    cw.writer(fstream, "return static_cast<int>(LU::order_pos()[k]);")
+    cw.writer(fstream, "} else {")
+    cw.writer(fstream, "return k;")
+    cw.writer(fstream, "}")
     cw.writer(fstream, "};")
     cw.writer(fstream, "constexpr int n_entries = at(@NNZ@);")
     cw.writer(fstream, "for (int i=0; i<n_entries; i++) {")
@@ -587,6 +651,7 @@ def write_ajac_template(fstream, mechanism, species_info, reaction_info, syms=No
     cw.writer(fstream, "}")
 
     fstream, body = out, fstream.getvalue()
+    pattern.has_template = True
     write_csr_structs(fstream, pattern)
     fstream.write(pattern.resolve(body))
     return pattern
@@ -598,7 +663,11 @@ def write_temperature_row(fstream, n_species, pattern):
     The dense form loops over the matrix. The CSR forms loop over the pattern
     (JacobianCSR, JacobianPrecondCSR), in which each species row ends with its
     d/dT entry and the dTdot row is complete: they sum the same entries in the
-    same order, which gives the same values.
+    same order, which gives the same values. The LU layout loops over the
+    pattern of the factors in the same way: T is last in the order, so each
+    row still ends with d/dT, and the dTdot row holds every column, column k
+    at lu_col(k); the entries only the factorization fills in are 0, which
+    leaves the sums as they are.
     """
     n = n_species
     dense_t = n * (n + 1)
@@ -618,13 +687,18 @@ def write_temperature_row(fstream, n_species, pattern):
         fstream,
         "amrex::Real cmix = 0.0, ehmix = 0.0, dcmixdT=0.0, dehmixdT=0.0;",
     )
-    cw.writer(fstream, "if constexpr (Csr) {")
+    cw.writer(fstream, "if constexpr (Layout != 0) {")
     for name in ("row_ptr", "col_idx"):
+        cw.writer(fstream, f"const int* {name} = nullptr;")
+        cw.writer(fstream, "if constexpr (Layout == 2) {")
+        cw.writer(fstream, f"{name} = LU::{name}();")
+        cw.writer(fstream, "} else {")
         cw.writer(
             fstream,
-            f"const int* {name} = Precond ? {CSR_STRUCTS['p']}::{name}()"
+            f"{name} = Precond ? {CSR_STRUCTS['p']}::{name}()"
             f" : {CSR_STRUCTS['f']}::{name}();",
         )
+        cw.writer(fstream, "}")
     mixture_sums("row_ptr[k+1]-1")
     cw.writer(fstream)
     cw.writer(fstream, "const amrex::Real cmixinv = 1.0/cmix;")
@@ -641,11 +715,11 @@ def write_temperature_row(fstream, n_species, pattern):
     cw.writer(fstream, f"amrex::Real* AMREX_RESTRICT Jt = J + row_ptr[{n}];")
     cw.writer(fstream, f"for (int m = 0; m < {n}; ++m) {{")
     cw.writer(fstream, "for (int i = row_ptr[m]; i < row_ptr[m+1]-1; ++i) {")
-    cw.writer(fstream, "Jt[col_idx[i]] += eh_RT[m]*J[i];")
+    cw.writer(fstream, "Jt[lu_col(col_idx[i])] += eh_RT[m]*J[i];")
     cw.writer(fstream, "}")
     cw.writer(fstream, "}")
     cw.writer(fstream, f"for (int k = 0; k < {n}; ++k) {{")
-    cw.writer(fstream, "Jt[k] = tmp2*c_R[k] - tmp3*Jt[k];")
+    cw.writer(fstream, "Jt[lu_col(k)] = tmp2*c_R[k] - tmp3*Jt[lu_col(k)];")
     cw.writer(fstream, "}")
     cw.writer(fstream, cw.comment("dTdot/dT"))
     cw.writer(fstream, f"Jt[{n}] = -tmp1 + tmp2*dcmixdT - tmp3*dehmixdT;")

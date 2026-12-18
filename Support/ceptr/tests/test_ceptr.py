@@ -149,10 +149,12 @@ def test_jacobian_pattern_layout():
     assert col_idx == [0, 1, 2, 1, 2, 0, 1, 2]
     assert pattern.slot("f", 1, 0) == 1
     assert pattern.slot("p", 2, 0) == 1
-    # positions: dense (column-major), full, precond; a position only the
-    # full Jacobian writes takes its value for both
+    # positions: dense (column-major), then full and precond in CSR and in
+    # the pattern of their LU factors; a position only the full Jacobian
+    # writes takes its value for both. The order is natural here, so the LU
+    # rows are the CSR rows (precond has no fill-in either).
     text = "@E1_0_f@ @E2_0_fp@ @NNZ@"
-    assert pattern.resolve(text) == "3, 1, 1 6, 2, 1 9, 8, 7"
+    assert pattern.resolve(text) == "3, 1, 1, 1, 1 6, 2, 1, 2, 1 9, 8, 7, 8, 7"
 
 
 def test_jacobian_pattern_rows():
@@ -160,8 +162,33 @@ def test_jacobian_pattern_rows():
     pattern = cj.JacobianPattern(3)
     assert "@R1_fp@" in pattern.row_entry(1)
     assert {(k, 1) for k in range(3)} <= pattern.entries["f"]
-    # row 0 holds the diagonal and the temperature column before row 1
-    assert pattern.resolve("@R1_fp@") == "4*k + 1, 2 + k, 2 + k"
+    # row 0 holds the diagonal and the temperature column before row 1; in
+    # the LU layout, column k of the full row is at its step in the order
+    assert pattern.resolve("@R1_fp@") == (
+        "4*k + 1, 2 + k, 2 + k, 2 + lu_col(k), 2 + lu_col(k)"
+    )
+
+
+def test_jacobian_pattern_lu_slots():
+    """The LU layout puts each entry in its row of the factors' pattern.
+
+    Species 0 is a hub (joined to 1, 2 and 3), so minimum degree does not
+    eliminate it first and the columns of a row are not in natural order. A
+    row that holds every column (row_entry) holds column k at its step in the
+    order, which is what lu_col gives the template.
+    """
+    pattern = cj.JacobianPattern(4)
+    for k in (1, 2, 3):
+        pattern.entry(k, 0, "f")
+        pattern.entry(0, k, "f")
+    pattern.row_entry(2, "f")
+    lu = pattern.lu("f")
+    assert lu.order[0] != 0
+    for k, m in pattern.entries["f"]:
+        assert lu.col_idx[pattern.lu_slot("f", k, m)] == k
+    # row 2 holds every column
+    for k in range(lu.n):
+        assert pattern.lu_slot("f", k, 2) == lu.row_ptr[2] + lu.position[k]
 
 
 def lu_rows(lu):

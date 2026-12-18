@@ -18,11 +18,14 @@ column of the block (zeros where the factors have none), as their last
 dense_n entries. dense_n minimizes a cost model of the factorization (see
 dense_block_size); 0 is no block.
 
-Each struct also says where the reactor finds the matrix's entries: jacobian()
-writes J, in the CSR layout of the matrix's _csr form or, where that aborts
-(QSS mechanisms, whose symbolic aJacobian is dense), in the dense layout; and
-jac_entry() gives, for each entry of the factors, its position in J, or -1
-for the entries that only the factorization fills in.
+Each struct also says where the reactor finds the matrix's entries. With
+direct, jacobian_lu() writes J straight in the pattern of the factors (zeros
+where only the factorization fills in), so that I - gamma J is formed entry by
+entry, in place. Otherwise (QSS mechanisms, whose symbolic aJacobian is dense
+and whose _csr forms abort) jacobian() writes J in the CSR layout of the
+matrix's _csr form or in the dense layout, and jac_entry() gives, for each
+entry of the factors, its position in J, or -1 for the entries that only the
+factorization fills in.
 """
 
 import ceptr.writer as cw
@@ -189,7 +192,6 @@ def sparse_lu(fstream, pattern, available):
     available maps each variant ("f", "p") to whether the mechanism's
     Jacobian of that variant is computed (not a stub that aborts).
     """
-    n = pattern.n_species + 1
     cw.writer(fstream)
     cw.writer(
         fstream,
@@ -201,15 +203,29 @@ def sparse_lu(fstream, pattern, available):
     )
     cw.writer(fstream, "#define PELE_MECHANISM_HAS_SPARSE_LU")
     for variant, struct, matrix in VARIANTS:
-        lu = SparseLU(n, pattern.entries[variant])
+        lu = pattern.lu(variant)
         csr, size, entries = jacobian_entries(lu, pattern, variant)
+        # aJacobian_impl writes the LU layout where it exists and computes
+        direct = pattern.has_template and available[variant]
         write_pattern(
-            fstream, lu, struct, matrix, csr, size, entries, available[variant]
+            fstream,
+            lu,
+            struct,
+            matrix,
+            (csr, size, entries),
+            available[variant],
+            direct,
+            variant == "p",
         )
 
 
-def write_pattern(fstream, lu, struct, matrix, csr, size, entries, available):
-    """Write the struct of the pattern of the factors of I - gamma matrix."""
+def write_pattern(fstream, lu, struct, matrix, jac, available, direct, precond):
+    """Write the struct of the pattern of the factors of I - gamma matrix.
+
+    jac is (csr, size of J, the position in J of each entry of the factors),
+    as jacobian_entries returns it.
+    """
+    csr, size, entries = jac
 
     def array(name, values, ctype="int"):
         cw.writer(
@@ -252,6 +268,14 @@ def write_pattern(fstream, lu, struct, matrix, csr, size, entries, available):
     array("col_idx", lu.col_idx)
     array("diag", lu.diag)
     array("order", lu.order)
+    cw.writer(
+        fstream,
+        cw.comment(
+            "the step of the order at which each unknown is eliminated: column"
+            " k of a row that holds every column is its order_pos[k]-th entry"
+        ),
+    )
+    array("order_pos", [lu.position[i] for i in range(lu.n)])
     positions = lu.update_positions()
     # 16 bits while every position fits, which halves the table
     ctype = "unsigned short" if lu.nnz() <= 65536 else "int"
@@ -286,6 +310,40 @@ def write_pattern(fstream, lu, struct, matrix, csr, size, entries, available):
         f"static constexpr bool available = {'true' if available else 'false'};",
     )
     array("jac_entry", entries)
+    cw.writer(
+        fstream,
+        cw.comment(
+            f"whether jacobian_lu writes {matrix} straight in the pattern of the"
+            " factors (nnz values, 0 where only the factorization fills in);"
+            " otherwise the reactor gathers it from jacobian through jac_entry"
+        ),
+    )
+    cw.writer(
+        fstream, f"static constexpr bool direct = {'true' if direct else 'false'};"
+    )
+    cw.writer(fstream, "AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE static void")
+    cw.writer(
+        fstream,
+        "jacobian_lu(amrex::Real * AMREX_RESTRICT "
+        + ("A" if direct else "/*A*/")
+        + ", const amrex::Real * AMREX_RESTRICT "
+        + ("sc" if direct else "/*sc*/")
+        + ", const amrex::Real "
+        + ("T" if direct else "/*T*/")
+        + ", const int "
+        + ("consP" if direct else "/*consP*/")
+        + ") noexcept {",
+    )
+    if direct:
+        p = "true" if precond else "false"
+        cw.writer(fstream, f"aJacobian_impl<{p}, 2, {struct}>(A, sc, T, consP);")
+    else:
+        cw.writer(
+            fstream,
+            f'amrex::Abort("{struct}::jacobian_lu is not available for this'
+            ' mechanism");',
+        )
+    cw.writer(fstream, "}")
     cw.writer(fstream, "AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE static void")
     cw.writer(
         fstream,
