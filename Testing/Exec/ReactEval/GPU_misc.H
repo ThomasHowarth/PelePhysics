@@ -16,6 +16,8 @@ initialize_data(
   int k,
   int fuel_id,
   int energy_type,
+  const amrex::Real Temp_lo,
+  const amrex::Real Temp_hi,
   amrex::Array4<amrex::Real> const& rhoY,
   amrex::Array4<amrex::Real> const& frcExt,
   amrex::Array4<amrex::Real> const& rhoE,
@@ -26,8 +28,6 @@ initialize_data(
   const amrex::Real* phi = geomdata.ProbHi();
   const amrex::Real* dx = geomdata.CellSize();
 
-  amrex::Real Temp_lo = 2000.0;
-  amrex::Real Temp_hi = 2500.0;
   amrex::Real dTemp = 100.0;
   amrex::Real pressure = 1013250.0;
   amrex::Real density = 0.0;

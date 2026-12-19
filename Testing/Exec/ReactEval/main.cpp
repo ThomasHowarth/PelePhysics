@@ -43,6 +43,11 @@ main(int argc, char* argv[])
     amrex::ParmParse pp;
     std::string fuel_name;
     pp.get("fuel_name", fuel_name);
+    // initial temperature: from temp_lo to temp_hi across y (K)
+    amrex::Real temp_lo = 2000.0;
+    amrex::Real temp_hi = 2500.0;
+    pp.query("temp_lo", temp_lo);
+    pp.query("temp_hi", temp_hi);
 
     std::string chem_integrator;
     pp.get("chem_integrator", chem_integrator);
@@ -128,6 +133,10 @@ main(int argc, char* argv[])
 #ifdef IC8H18_ID
     } else if (fuel_name == "IC8H18") {
       fuel_idx = IC8H18_ID;
+#endif
+#ifdef NH3_ID
+    } else if (fuel_name == "NH3") {
+      fuel_idx = NH3_ID;
 #endif
     }
 
@@ -303,7 +312,8 @@ main(int argc, char* argv[])
           amrex::ParallelFor(
             box, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
               initialize_data(
-                i, j, k, fuel_idx, ode_iE, rY_a, rYs_a, E_a, rE_a, geomdata);
+                i, j, k, fuel_idx, ode_iE, temp_lo, temp_hi, rY_a, rYs_a, E_a,
+                rE_a, geomdata);
             });
         }
       }
