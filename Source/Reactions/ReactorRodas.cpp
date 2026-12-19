@@ -52,12 +52,14 @@ ReactorRodas::init(int reactor_type, int /*ncells*/)
     m_method = Method::rodas4p2;
   } else if (method == "rodas5p") {
     m_method = Method::rodas5p;
+  } else if (method == "rodas6p") {
+    m_method = Method::rodas6p;
   } else if (method == "ros34pw2") {
     m_method = Method::ros34pw2;
   } else {
     amrex::Abort(
-      "ReactorRodas: rodas.method is rodas4, rodas4p, rodas4p2, rodas5p or "
-      "ros34pw2");
+      "ReactorRodas: rodas.method is rodas4, rodas4p, rodas4p2, rodas5p, "
+      "rodas6p or ros34pw2");
   }
   std::string jacobian = "exact";
   pr.query("jacobian", jacobian);
@@ -378,6 +380,7 @@ ReactorRodas::print_stats() const
                      : m_method == Method::rodas4p  ? "RODAS4P"
                      : m_method == Method::rodas4p2 ? "RODAS4P2"
                      : m_method == Method::rodas5p  ? "RODAS5P"
+                     : m_method == Method::rodas6p  ? "RODAS6P"
                                                     : "ROS34PW2")
                  << " statistics over " << m_ncells
                  << " cells (total, mean a cell):\n"
