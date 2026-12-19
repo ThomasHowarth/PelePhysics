@@ -108,18 +108,11 @@ class JacobianPattern:
     arithmetic that feeds it, and its pattern and LU factors leave them out.
     """
 
-    VARIANTS = ("f", "p")
-
     def __init__(self, n_species, qss=False, drop=None):
         n = n_species
         self.n_species = n
         self.drop = set(drop or ())
-        base = (
-            {(i, i) for i in range(n + 1)}
-            | {(n, m) for m in range(n + 1)}
-            | {(k, n) for k in range(n + 1)}
-        )
-        self.entries = {v: set(base) for v in self.VARIANTS}
+        self.entries = {v: cgjs.arrow_entries(n + 1) for v in cgjs.VARIANTS}
         # the CSR forms of aJacobian and aJacobian_precond abort
         self.qss = qss
         if qss:
@@ -157,20 +150,10 @@ class JacobianPattern:
     def layout(self, variant):
         """Return the CSR row pointers, column indices and slots (base 0)."""
         if variant not in self._layouts:
-            n = self.n_species
-            rows = [[] for _ in range(n + 1)]
+            rows = [[] for _ in range(self.n_species + 1)]
             for k, m in self.entries[variant]:
                 rows[m].append(k)
-            row_ptr = [0]
-            col_idx = []
-            for cols in rows:
-                col_idx += sorted(cols)
-                row_ptr.append(len(col_idx))
-            slots = {}
-            for m in range(n + 1):
-                for pos in range(row_ptr[m], row_ptr[m + 1]):
-                    slots[(col_idx[pos], m)] = pos
-            self._layouts[variant] = (row_ptr, col_idx, slots)
+            self._layouts[variant] = cgjs.csr_from_rows(rows)
         return self._layouts[variant]
 
     def lu(self, variant):
@@ -183,9 +166,7 @@ class JacobianPattern:
 
     def lu_slot(self, variant, k, m):
         """Return the position of entry (k, m) in a variant's LU layout."""
-        lu = self.lu(variant)
-        row = lu.col_idx[lu.row_ptr[m] : lu.row_ptr[m + 1]]
-        return lu.row_ptr[m] + row.index(k)
+        return self.lu(variant).slots[(k, m)]
 
     def nnz(self, variant):
         """Return the number of entries of a variant."""
@@ -209,7 +190,7 @@ class JacobianPattern:
         def positions(variants, position):
             values = {v: position(v) for v in variants}
             return ", ".join(
-                str(values.get(v, next(iter(values.values())))) for v in self.VARIANTS
+                str(values.get(v, next(iter(values.values())))) for v in cgjs.VARIANTS
             )
 
         def replace(match):
@@ -282,9 +263,9 @@ def ajac(
     else:
         cw.writer(fstream, cw.comment("compute the reaction Jacobian"))
     cw.writer(fstream, "AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE")
-    function = "aJacobian_precond" if precond else "aJacobian"
+    function = cgjs.VARIANTS["p" if precond else "f"].matrix
     flag = "HP" if precond else "consP"
-    p = "true" if precond else "false"
+    p = cw.cpp_bool(precond)
     if n_reactions > 0 and not stub:
         cw.writer(
             fstream,
@@ -403,9 +384,6 @@ def csr_stub(fstream, function, flag, aborts, nnz=0):
     cw.writer(fstream, "}")
 
 
-CSR_STRUCTS = {"f": "JacobianCSR", "p": "JacobianPrecondCSR"}
-
-
 def write_csr_structs(fstream, pattern):
     """Write the CSR patterns of aJacobian and aJacobian_precond as structs.
 
@@ -413,9 +391,9 @@ def write_csr_structs(fstream, pattern):
     JacobianLU, so that both host and device code read them: the CSR
     temperature row of aJacobian_impl and the *_csr_pattern functions.
     """
-    for variant, name in CSR_STRUCTS.items():
+    for variant, names in cgjs.VARIANTS.items():
         row_ptr, col_idx, _ = pattern.layout(variant)
-        function = "aJacobian_precond" if variant == "p" else "aJacobian"
+        function = names.matrix
         cw.writer(fstream)
         cw.writer(
             fstream,
@@ -424,32 +402,19 @@ def write_csr_structs(fstream, pattern):
                 " then dTdot, columns d/d[k] then d/dT"
             ),
         )
-        cw.writer(fstream, f"struct {name}")
+        cw.writer(fstream, f"struct {names.csr}")
         cw.writer(fstream, "{")
         cw.writer(fstream, f"static constexpr int n = {pattern.n_species + 1};")
         cw.writer(fstream, f"static constexpr int nnz = {pattern.nnz(variant)};")
-        for member, values in (("row_ptr", row_ptr), ("col_idx", col_idx)):
-            cw.writer(
-                fstream,
-                f"AMREX_GPU_HOST_DEVICE static const int* {member}() noexcept",
-            )
-            cw.writer(fstream, "{")
-            cw.writer(
-                fstream,
-                f"static constexpr int a[{len(values)}] = "
-                f"{{{', '.join(map(str, values))}}};",
-            )
-            cw.writer(fstream, "return a;")
-            cw.writer(fstream, "}")
+        cw.array_accessor(fstream, "row_ptr", row_ptr)
+        cw.array_accessor(fstream, "col_idx", col_idx)
         cw.writer(fstream, "};")
 
 
 def csr_pattern(fstream, pattern, precond):
     """Write the number of entries and the CSR pattern of a Jacobian."""
-    variant = "p" if precond else "f"
-    function = "aJacobian_precond" if precond else "aJacobian"
-    struct = CSR_STRUCTS[variant]
-    count = "NUM_PRECOND_JAC_ENTRIES" if precond else "NUM_JAC_ENTRIES"
+    names = cgjs.VARIANTS["p" if precond else "f"]
+    function, struct, count = names.matrix, names.csr, names.count
     cw.writer(fstream)
     for line in (
         f"the compressed sparse row (CSR) pattern of {function}_csr ({struct}),",
@@ -499,12 +464,17 @@ def write_ajac_template(
     """
     n_species = species_info.n_species
     pattern = JacobianPattern(n_species, drop=drop)
-    # The positions are known once every entry is: write to a buffer
-    out, fstream = fstream, io.StringIO()
+    # generic in the value type, as productionRate: packs of cells on CPUs
+    packed = species_info.n_qssa_species == 0
+    real = "R" if packed else "amrex::Real"
+    temperature = cw.PACK_T if packed else real
+    # The positions are known once every entry is: write to a buffer, after
+    # the template's header, which packed_body leaves as it is
+    out, head, fstream = fstream, io.StringIO(), io.StringIO()
 
-    cw.writer(fstream)
+    cw.writer(head)
     cw.writer(
-        fstream,
+        head,
         cw.comment(
             "the reaction Jacobian, or with Precond an approx to it, in Layout:"
             " 0 dense, 1 CSR (aJacobian, aJacobian_precond and their _csr"
@@ -513,15 +483,16 @@ def write_ajac_template(
         ),
     )
     cw.writer(
-        fstream,
+        head,
         "template <bool Precond, int Layout, typename LU = void,"
-        " typename Stride = std::integral_constant<int, 1>>",
+        " typename Stride = std::integral_constant<int, 1>"
+        + (", typename R = amrex::Real>" if packed else ">"),
     )
     cw.writer(fstream, "AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE")
     cw.writer(
         fstream,
-        "void aJacobian_impl(amrex::Real * AMREX_RESTRICT J,"
-        " const amrex::Real * AMREX_RESTRICT sc, const amrex::Real T,"
+        f"void aJacobian_impl({real} * AMREX_RESTRICT J,"
+        f" const {real} * AMREX_RESTRICT sc, const {temperature} T,"
         " const int consP, [[maybe_unused]] const Stride stride = Stride{})",
     )
     cw.writer(fstream, "{")
@@ -739,21 +710,11 @@ def write_ajac_template(
     cw.writer(fstream, "}")
 
     fstream, body = out, fstream.getvalue()
-    if species_info.n_qssa_species == 0:
-        # generic in the value type, as productionRate: packs of cells on CPUs
+    if packed:
         body = cprod.packed_body(body, batch=False)
-        body = body.replace(
-            "typename Stride = std::integral_constant<int, 1>>",
-            "typename Stride = std::integral_constant<int, 1>,"
-            " typename R = amrex::Real>",
-            1,
-        )
-        body = body.replace(
-            "const R T,", "const pele::physics::pack::identity_t<R> T,", 1
-        )
     pattern.has_template = True
     write_csr_structs(fstream, pattern)
-    fstream.write(pattern.resolve(body))
+    fstream.write(head.getvalue() + pattern.resolve(body))
     return pattern
 
 
@@ -795,8 +756,8 @@ def write_temperature_row(fstream, n_species, pattern):
         cw.writer(fstream, "} else {")
         cw.writer(
             fstream,
-            f"{name} = Precond ? {CSR_STRUCTS['p']}::{name}()"
-            f" : {CSR_STRUCTS['f']}::{name}();",
+            f"{name} = Precond ? {cgjs.VARIANTS['p'].csr}::{name}()"
+            f" : {cgjs.VARIANTS['f'].csr}::{name}();",
         )
         cw.writer(fstream, "}")
     mixture_sums("el(row_ptr[k+1]-1)")
@@ -1586,7 +1547,7 @@ def ajac_reaction_d(
                 (sorted_reactants, sorted_products, rea_dict, pro_dict, all_dict),
                 remove_forward,
                 syms,
-                pattern.entry,
+                pattern,
                 "p",
             )
             cw.writer(fstream, "} else if (consP == 1) {")
@@ -1627,11 +1588,9 @@ def ajac_reaction_d(
                 cw.writer(fstream, f"dqdci = {dqdc_s};")
                 for m in sorted(all_dict.keys()):
                     if all_dict[m][1] != 0:
-                        s1 = (
-                            f"{pattern.entry(k, m, 'f')} +="
-                            f" {all_dict[m][1]:.15g} * dqdci;"
+                        s1 = accumulate(
+                            pattern.entry(k, m, "f"), all_dict[m][1], "dqdci"
                         )
-                        s1 = s1.replace("+= 1 *", "+=").replace("+= -1 *", "-=")
                         s2 = cw.comment(f"dwdot[{all_dict[m][0]}]/d[{symb_k}]")
                         cw.writer(fstream, s1.ljust(30) + s2)
 
@@ -1683,35 +1642,35 @@ def ajac_reaction_d(
             for k in range(n_species):
                 for m in sorted(all_dict.keys()):
                     if all_dict[m][1] != 0:
-                        s1 = (
-                            f"{pattern.entry(k, m, variants)} +="
-                            f" {all_dict[m][1]:.15g} * dqdc[{k}];"
+                        cw.writer(
+                            fstream,
+                            accumulate(
+                                pattern.entry(k, m, variants),
+                                all_dict[m][1],
+                                f"dqdc[{k}]",
+                            ),
                         )
-                        s1 = s1.replace("+= 1 *", "+=").replace("+= -1 *", "-=")
-                        cw.writer(fstream, s1)
         else:
             cw.writer(fstream, f"for (int k=0; k<{n_species}; k++) {{")
             for m in sorted(all_dict.keys()):
                 if all_dict[m][1] != 0:
-                    s1 = (
-                        f"{pattern.row_entry(m, variants)} +="
-                        f" {all_dict[m][1]:.15g} * dqdc[k];"
+                    cw.writer(
+                        fstream,
+                        accumulate(
+                            pattern.row_entry(m, variants), all_dict[m][1], "dqdc[k]"
+                        ),
                     )
-                    s1 = s1.replace("+= 1 *", "+=").replace("+= -1 *", "-=")
-                    cw.writer(fstream, s1)
             cw.writer(fstream, "}")
 
         cw.writer(fstream, "}")
 
         for m in sorted(all_dict.keys()):
             if all_dict[m][1] != 0:
-                s1 = (
-                    f"{pattern.entry(n_species, m)} +="
-                    f" {all_dict[m][1]:.15g} * dqdT;"
-                    + cw.comment(f"dwdot[{all_dict[m][0]}]/dT")
+                cw.writer(
+                    fstream,
+                    accumulate(pattern.entry(n_species, m), all_dict[m][1], "dqdT")
+                    + cw.comment(f"dwdot[{all_dict[m][0]}]/dT"),
                 )
-                s1 = s1.replace("+= 1 *", "+=").replace("+= -1 *", "-=")
-                cw.writer(fstream, s1)
 
     else:
         ajac_mass_action_d(
@@ -1722,19 +1681,21 @@ def ajac_reaction_d(
             (sorted_reactants, sorted_products, rea_dict, pro_dict, all_dict),
             remove_forward,
             syms,
-            pattern.entry,
+            pattern,
             "fp",
         )
         for m in sorted(all_dict.keys()):
             if all_dict[m][1] != 0:
-                s1 = f"{pattern.entry(n_species, m)} += {all_dict[m][1]:.15g} * dqdT;"
-                s1 = (
-                    s1.replace("+= 1 *", "+=")
-                    .replace("+= -1 *", "-=")
-                    .replace("+= -1 *", "-=")
-                )
+                s1 = accumulate(pattern.entry(n_species, m), all_dict[m][1], "dqdT")
                 s2 = cw.comment(f"dwdot[{all_dict[m][0]}]/dT")
                 cw.writer(fstream, s1.ljust(30) + s2)
+
+
+def accumulate(lhs, coef, rhs):
+    """Return lhs += coef * rhs, with += and -= for the coefficients 1 and -1."""
+    return f"{lhs} += {coef:.15g} * {rhs};".replace("+= 1 *", "+=").replace(
+        "+= -1 *", "-="
+    )
 
 
 def ajac_mass_action_d(
@@ -1745,7 +1706,7 @@ def ajac_mass_action_d(
     species,
     remove_forward,
     syms,
-    entry,
+    pattern,
     variants,
 ):
     """Write the mass-action part of a reaction's dwdot/d[X].
@@ -1754,8 +1715,8 @@ def ajac_mass_action_d(
     Precond one of a falloff: k_f and k_r already hold the blending, so this
     is the Jacobian without the blending's dependence on the concentrations.
     species are the reaction's sorted_reactants, sorted_products, rea_dict,
-    pro_dict and all_dict (see ajac_reaction_d); entry(k, m, variants) names
-    the entries the variants write (JacobianPattern.entry).
+    pro_dict and all_dict (see ajac_reaction_d); pattern (JacobianPattern)
+    names the entries the variants write.
     """
     sorted_reactants, sorted_products, rea_dict, pro_dict, all_dict = species
     n_species = species_info.n_species
@@ -1781,8 +1742,7 @@ def ajac_mass_action_d(
         cw.writer(fstream, f"dqdci = {dqdc_s};")
         for m in sorted(all_dict.keys()):
             if all_dict[m][1] != 0:
-                s1 = f"{entry(k, m, variants)} += {all_dict[m][1]:.15g} * dqdci;"
-                s1 = s1.replace("+= 1 *", "+=").replace("+= -1 *", "-=")
+                s1 = accumulate(pattern.entry(k, m, variants), all_dict[m][1], "dqdci")
                 s2 = cw.comment(f"dwdot[{all_dict[m][0]}]/d[{symb_k}]")
                 cw.writer(fstream, s1.ljust(30) + s2)
 

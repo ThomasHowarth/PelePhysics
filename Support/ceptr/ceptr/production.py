@@ -269,9 +269,7 @@ def production_rate(
     if packed:
         cw.writer(out, "template <typename R = amrex::Real>")
     real = "R" if packed else "amrex::Real"
-    temperature = (
-        "const pele::physics::pack::identity_t<R>" if packed else f"const {real}"
-    )
+    temperature = f"const {cw.PACK_T}" if packed else f"const {real}"
     if n_reactions > 0:
         cw.writer(
             fstream,
@@ -575,9 +573,7 @@ def packed_body(body, batch=True):
         r"\1pele::physics::pack::splat<R>(\2)\3",
         body,
     )
-    body = body.replace("sizeof(amrex::Real)", "sizeof(@REAL@)")
-    body = body.replace("amrex::Real", "R")
-    body = body.replace("sizeof(@REAL@)", "sizeof(amrex::Real)")
+    body = body.replace("amrex::Real", "R").replace("sizeof(R)", "sizeof(amrex::Real)")
     body = body.replace("amrex::max(", "pele::physics::pack::max(")
     return batched_exps(body) if batch else body
 

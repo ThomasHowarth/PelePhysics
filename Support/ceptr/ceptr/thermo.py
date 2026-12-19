@@ -3,6 +3,7 @@
 import bisect
 import io
 import itertools
+import operator
 import re
 
 import numpy as np
@@ -34,15 +35,14 @@ class Blend:
 
     def __add__(self, other):
         """Add, interval by interval."""
-        return self._map(other, lambda a, b: a + b)
+        return self._map(other, operator.add)
 
-    def __radd__(self, other):
-        """Add, interval by interval."""
-        return self._map(other, lambda a, b: b + a)
+    # the values are floats: a + b and a * b are b + a and b * a
+    __radd__ = __add__
 
     def __sub__(self, other):
         """Subtract, interval by interval."""
-        return self._map(other, lambda a, b: a - b)
+        return self._map(other, operator.sub)
 
     def __rsub__(self, other):
         """Subtract, interval by interval."""
@@ -50,15 +50,13 @@ class Blend:
 
     def __mul__(self, other):
         """Multiply, interval by interval."""
-        return self._map(other, lambda a, b: a * b)
+        return self._map(other, operator.mul)
 
-    def __rmul__(self, other):
-        """Multiply, interval by interval."""
-        return self._map(other, lambda a, b: b * a)
+    __rmul__ = __mul__
 
     def __truediv__(self, other):
         """Divide, interval by interval."""
-        return self._map(other, lambda a, b: a / b)
+        return self._map(other, operator.truediv)
 
     def __neg__(self):
         """Negate each value."""
@@ -311,11 +309,7 @@ def generate_thermo_routine(
             )
         elif shift:
             cw.writer(fstream, "template <int Shift>")
-        temperature = (
-            "const pele::physics::pack::identity_t<R> T"
-            if packed
-            else "const amrex::Real T"
-        )
+        temperature = f"const {cw.PACK_T} T" if packed else "const amrex::Real T"
         cw.writer(
             fstream,
             "AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void"
@@ -411,18 +405,9 @@ def generate_thermo_routine(
 
             for model in [x for x in models if x["interval"] == interval]:
                 species = model["species"]
-                index = (
-                    species_info.ordered_idx_map[species.name] - species_info.n_species
-                    if qss_flag
-                    else species_info.ordered_idx_map[species.name]
-                )
-                cw.writer(fstream, cw.comment(f"species {index}: {species.name}"))
+                index = species_comment(fstream, species_info, species, qss_flag)
                 for oname, result in outputs:
-                    if model["type"] == "nasa7":
-                        expression_generator = expression_map_nasa7(oname)
-                    elif model["type"] == "nasa9":
-                        expression_generator = expression_map_nasa9(oname)
-
+                    expression_generator = expression_map(model, oname)
                     cw.writer(
                         fstream,
                         (
@@ -466,6 +451,25 @@ def generate_thermo_routine(
         cw.writer(fstream, "}")
 
 
+def species_comment(fstream, species_info, species, qss_flag=False):
+    """Write the comment that names a species; return its index.
+
+    The index is among the QSS species with qss_flag, else among the others.
+    """
+    index = species_info.ordered_idx_map[species.name]
+    if qss_flag:
+        index -= species_info.n_species
+    cw.writer(fstream, cw.comment(f"species {index}: {species.name}"))
+    return index
+
+
+def expression_map(model, name):
+    """Return the expression generator of a NASA7 or NASA9 model's name."""
+    if model["type"] == "nasa7":
+        return expression_map_nasa7(name)
+    return expression_map_nasa9(name)
+
+
 def write_packed_thermo(fstream, species_info, name, models, intervals, kwargs):
     """Write the pack form of a thermodynamics routine (see Blend).
 
@@ -481,19 +485,13 @@ def write_packed_thermo(fstream, species_info, name, models, intervals, kwargs):
         for mask, bound in zip(masks, interval, strict=True):
             cw.writer(fstream, f"const auto {mask} = T < {bound:g};")
         for model in [x for x in models if x["interval"] == interval]:
-            species = model["species"]
-            index = species_info.ordered_idx_map[species.name]
-            cw.writer(fstream, cw.comment(f"species {index}: {species.name}"))
+            index = species_comment(fstream, species_info, model["species"])
             coefficients = [
                 Blend((c[i] for c in model["coefficients"]), masks)
                 for i in range(len(model["coefficients"][0]))
             ]
-            if model["type"] == "nasa7":
-                expression_generator = expression_map_nasa7(name)
-            else:
-                expression_generator = expression_map_nasa9(name)
             expression = io.StringIO()
-            expression_generator(expression, coefficients, **kwargs)
+            expression_map(model, name)(expression, coefficients, **kwargs)
             expression = expression.getvalue().strip()
             # an expression without T is a number: broadcast it
             if not re.search(r"\bT\b|invT|logT", expression):
@@ -509,7 +507,7 @@ def write_minus(fstream, name, base, shift):
     cw.writer(
         fstream,
         f"AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void {name}(R"
-        " * species, const pele::physics::pack::identity_t<R> T)",
+        f" * species, const {cw.PACK_T} T)",
     )
     cw.writer(fstream, "{")
     cw.writer(fstream, f"{base}_minus<{shift}, R>(species, T);")

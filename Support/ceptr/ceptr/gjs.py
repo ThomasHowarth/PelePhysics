@@ -28,6 +28,8 @@ entry of the factors, its position in J, or -1 for the entries that only the
 factorization fills in.
 """
 
+from typing import NamedTuple
+
 import ceptr.writer as cw
 
 # The cost of an update through the pattern (an index load and a scattered
@@ -36,11 +38,56 @@ import ceptr.writer as cw
 # heptane_lu_88sk, NUIGalway and isooctane_lu (Apple M3 Pro, one core).
 INDEXED_UPDATE_COST = 2.0
 
-VARIANTS = (
-    # pattern variant, struct, matrix
-    ("f", "JacobianLU", "aJacobian"),
-    ("p", "JacobianPrecondLU", "aJacobian_precond"),
-)
+
+class Variant(NamedTuple):
+    """The names CEPTR writes for one Jacobian variant."""
+
+    matrix: str  # the function that computes it
+    csr: str  # the struct of its CSR pattern
+    lu: str  # the struct of the pattern of the LU factors of I - gamma J
+    count: str  # the number of entries of its CSR pattern
+
+
+# "f" is aJacobian, "p" aJacobian_precond (JacobianPattern)
+VARIANTS = {
+    "f": Variant("aJacobian", "JacobianCSR", "JacobianLU", "NUM_JAC_ENTRIES"),
+    "p": Variant(
+        "aJacobian_precond",
+        "JacobianPrecondCSR",
+        "JacobianPrecondLU",
+        "NUM_PRECOND_JAC_ENTRIES",
+    ),
+}
+
+
+def arrow_entries(n):
+    """Return the diagonal, last row and last column of an n x n pattern.
+
+    The Jacobians always hold them (the last unknown is the temperature), so
+    that I - gamma J has the same pattern as J.
+    """
+    return (
+        {(i, i) for i in range(n)}
+        | {(n - 1, m) for m in range(n)}
+        | {(k, n - 1) for k in range(n)}
+    )
+
+
+def csr_from_rows(rows, key=None):
+    """Return the CSR layout of a pattern, each row's columns sorted by key.
+
+    rows[m] holds the columns of row m. Returns the row pointers, the column
+    indices and the position of each entry (k, m), in the order of storage.
+    """
+    row_ptr = [0]
+    col_idx = []
+    slots = {}
+    for m, columns in enumerate(rows):
+        for k in sorted(columns, key=key):
+            slots[(k, m)] = len(col_idx)
+            col_idx.append(k)
+        row_ptr.append(len(col_idx))
+    return row_ptr, col_idx, slots
 
 
 def elimination_order(n, entries):
@@ -71,8 +118,12 @@ def elimination_order(n, entries):
 
 
 def dense_fmas(b):
-    """Return the multiply-adds of the row-by-row LU of a dense b x b block."""
-    return sum(b - 1 - p for q in range(b) for p in range(q))
+    """Return the multiply-adds of the row-by-row LU of a dense b x b block.
+
+    Row q is updated by each pivot p < q, at b - 1 - p each: the sum of j^2
+    for j < b.
+    """
+    return (b - 1) * b * (2 * b - 1) // 6
 
 
 def dense_block_size(order, position, rows):
@@ -108,6 +159,7 @@ class SparseLU:
     JacobianPattern. rows[m] holds the columns of row m once the
     factorization's fill-in is added and, with dense, the dense block's
     columns in the block's rows (dense_n of them, from step dense_start).
+    slots gives the position of each entry (k, m) in the CSR layout.
     """
 
     def __init__(self, n, entries, dense=True):
@@ -130,14 +182,8 @@ class SparseLU:
             rows[i] |= block
         self.rows = rows
         # each row's columns in the order of elimination
-        self.row_ptr = [0]
-        self.col_idx = []
-        self.diag = []
-        for m in range(n):
-            columns = sorted(rows[m], key=self.position.get)
-            self.diag.append(len(self.col_idx) + columns.index(m))
-            self.col_idx += columns
-            self.row_ptr.append(len(self.col_idx))
+        self.row_ptr, self.col_idx, self.slots = csr_from_rows(rows, self.position.get)
+        self.diag = [self.slots[(m, m)] for m in range(n)]
 
     def nnz(self):
         """Return the number of entries of the factors."""
@@ -155,13 +201,12 @@ class SparseLU:
         """
         positions = []
         for t, i in enumerate(self.order):
-            begin, end = self.row_ptr[i], self.row_ptr[i + 1]
-            where = {self.col_idx[s]: s for s in range(begin, end)}
+            end = self.row_ptr[i + 1]
             lower_end = self.diag[i] if t < self.dense_start else end - self.dense_n
-            for s in range(begin, lower_end):
+            for s in range(self.row_ptr[i], lower_end):
                 k = self.col_idx[s]
                 for u in range(self.diag[k] + 1, self.row_ptr[k + 1]):
-                    positions.append(where[self.col_idx[u]])
+                    positions.append(self.slots[(self.col_idx[u], i)])
         return positions
 
 
@@ -179,10 +224,8 @@ def jacobian_entries(lu, pattern, variant):
     else:
         _, col_idx, position = pattern.layout(variant)
         size = len(col_idx)
-    entries = []
-    for m in range(n):
-        for s in range(lu.row_ptr[m], lu.row_ptr[m + 1]):
-            entries.append(position.get((lu.col_idx[s], m), -1))
+    # lu.slots lists the entries in the order of storage
+    entries = [position.get(entry, -1) for entry in lu.slots]
     return not pattern.qss, size, entries
 
 
@@ -202,43 +245,21 @@ def sparse_lu(fstream, pattern, available):
         ),
     )
     cw.writer(fstream, "#define PELE_MECHANISM_HAS_SPARSE_LU")
-    for variant, struct, matrix in VARIANTS:
-        lu = pattern.lu(variant)
-        csr, size, entries = jacobian_entries(lu, pattern, variant)
-        # aJacobian_impl writes the LU layout where it exists and computes
-        direct = pattern.has_template and available[variant]
-        write_pattern(
-            fstream,
-            lu,
-            struct,
-            matrix,
-            (csr, size, entries),
-            available[variant],
-            direct,
-            variant == "p",
-        )
+    for variant in VARIANTS:
+        write_pattern(fstream, pattern, variant, available[variant])
 
 
-def write_pattern(fstream, lu, struct, matrix, jac, available, direct, precond):
-    """Write the struct of the pattern of the factors of I - gamma matrix.
+def write_pattern(fstream, pattern, variant, available):
+    """Write the struct of the pattern of the factors of I - gamma J.
 
-    jac is (csr, size of J, the position in J of each entry of the factors),
-    as jacobian_entries returns it.
+    J is the variant's matrix. aJacobian_impl writes the LU layout (direct)
+    wherever it was written: then the mechanism has no QSS species and
+    computes both variants.
     """
-    csr, size, entries = jac
-
-    def array(name, values, ctype="int"):
-        cw.writer(
-            fstream,
-            f"AMREX_GPU_HOST_DEVICE static const {ctype} * {name}() noexcept {{",
-        )
-        cw.writer(
-            fstream,
-            f"static constexpr {ctype} a[{max(len(values), 1)}] ="
-            f" {{{', '.join(map(str, values or [0]))}}};",
-        )
-        cw.writer(fstream, "return a;")
-        cw.writer(fstream, "}")
+    lu = pattern.lu(variant)
+    csr, size, entries = jacobian_entries(lu, pattern, variant)
+    direct = pattern.has_template
+    matrix, struct = VARIANTS[variant].matrix, VARIANTS[variant].lu
 
     cw.writer(fstream)
     cw.writer(
@@ -264,10 +285,8 @@ def write_pattern(fstream, lu, struct, matrix, jac, available, direct, precond):
     )
     cw.writer(fstream, f"static constexpr int dense_start = {lu.dense_start};")
     cw.writer(fstream, f"static constexpr int dense_n = {lu.dense_n};")
-    array("row_ptr", lu.row_ptr)
-    array("col_idx", lu.col_idx)
-    array("diag", lu.diag)
-    array("order", lu.order)
+    for name in ("row_ptr", "col_idx", "diag", "order"):
+        cw.array_accessor(fstream, name, getattr(lu, name))
     cw.writer(
         fstream,
         cw.comment(
@@ -275,7 +294,7 @@ def write_pattern(fstream, lu, struct, matrix, jac, available, direct, precond):
             " k of a row that holds every column is its order_pos[k]-th entry"
         ),
     )
-    array("order_pos", [lu.position[i] for i in range(lu.n)])
+    cw.array_accessor(fstream, "order_pos", [lu.position[i] for i in range(lu.n)])
     positions = lu.update_positions()
     # 16 bits while every position fits, which halves the table
     ctype = "unsigned short" if lu.nnz() <= 65536 else "int"
@@ -287,7 +306,7 @@ def write_pattern(fstream, lu, struct, matrix, jac, available, direct, precond):
         ),
     )
     cw.writer(fstream, f"static constexpr int n_update = {len(positions)};")
-    array("update_pos", positions, ctype)
+    cw.array_accessor(fstream, "update_pos", positions, ctype)
     layout = "CSR" if csr else "dense"
     cw.writer(
         fstream,
@@ -296,7 +315,7 @@ def write_pattern(fstream, lu, struct, matrix, jac, available, direct, precond):
             " and the position in J of each entry of the factors (-1: fill-in)"
         ),
     )
-    cw.writer(fstream, f"static constexpr bool csr = {'true' if csr else 'false'};")
+    cw.writer(fstream, f"static constexpr bool csr = {cw.cpp_bool(csr)};")
     cw.writer(fstream, f"static constexpr int njac = {size};")
     cw.writer(
         fstream,
@@ -307,9 +326,9 @@ def write_pattern(fstream, lu, struct, matrix, jac, available, direct, precond):
     )
     cw.writer(
         fstream,
-        f"static constexpr bool available = {'true' if available else 'false'};",
+        f"static constexpr bool available = {cw.cpp_bool(available)};",
     )
-    array("jac_entry", entries)
+    cw.array_accessor(fstream, "jac_entry", entries)
     cw.writer(
         fstream,
         cw.comment(
@@ -318,9 +337,7 @@ def write_pattern(fstream, lu, struct, matrix, jac, available, direct, precond):
             " otherwise the reactor gathers it from jacobian through jac_entry"
         ),
     )
-    cw.writer(
-        fstream, f"static constexpr bool direct = {'true' if direct else 'false'};"
-    )
+    cw.writer(fstream, f"static constexpr bool direct = {cw.cpp_bool(direct)};")
     cw.writer(
         fstream,
         cw.comment(
@@ -334,22 +351,19 @@ def write_pattern(fstream, lu, struct, matrix, jac, available, direct, precond):
         " typename R = amrex::Real>",
     )
     cw.writer(fstream, "AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE static void")
+
+    def arg(name):
+        # the arguments are unused when jacobian_lu aborts
+        return name if direct else f"/*{name}*/"
+
     cw.writer(
         fstream,
-        "jacobian_lu(R * AMREX_RESTRICT "
-        + ("A" if direct else "/*A*/")
-        + ", const R * AMREX_RESTRICT "
-        + ("sc" if direct else "/*sc*/")
-        + ", const pele::physics::pack::identity_t<R> "
-        + ("T" if direct else "/*T*/")
-        + ", const int "
-        + ("consP" if direct else "/*consP*/")
-        + ", const Stride "
-        + ("stride" if direct else "/*stride*/")
-        + " = Stride{}) noexcept {",
+        f"jacobian_lu(R * AMREX_RESTRICT {arg('A')}, const R * AMREX_RESTRICT"
+        f" {arg('sc')}, const {cw.PACK_T} {arg('T')}, const int {arg('consP')},"
+        f" const Stride {arg('stride')} = Stride{{}}) noexcept {{",
     )
     if direct:
-        p = "true" if precond else "false"
+        p = cw.cpp_bool(variant == "p")
         cw.writer(
             fstream, f"aJacobian_impl<{p}, 2, {struct}>(A, sc, T, consP, stride);"
         )

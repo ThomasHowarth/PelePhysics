@@ -143,6 +143,7 @@ def test_jacobian_pattern_layout():
     pattern = cj.JacobianPattern(2)
     # always: the diagonal, the temperature row and the temperature column
     base = {(0, 0), (1, 1), (2, 2), (2, 0), (2, 1), (0, 2), (1, 2)}
+    assert cgjs.arrow_entries(3) == base
     assert pattern.entries["f"] == base
     assert pattern.entries["p"] == base
     assert pattern.entry(1, 0, "f") == "J[el(at(@E1_0_f@))]"
@@ -268,6 +269,19 @@ def test_production_batched_exps():
     assert "ge[i] = exp(-g_RT[i]);" in body
 
 
+def struct_nnz(text, struct):
+    """Return the nnz of a struct of the generated code."""
+    block = text.split(f"struct {struct}")[1]
+    return int(re.search(r"static constexpr int nnz = (\d+);", block)[1])
+
+
+def random_entries(rng, n, count):
+    """Return an arrow pattern (T last) with count random species entries."""
+    entries = cgjs.arrow_entries(n)
+    entries |= {(rng.randrange(n - 1), rng.randrange(n - 1)) for _ in range(count)}
+    return entries
+
+
 def lu_rows(lu):
     """Return the columns of each row of a SparseLU, as stored."""
     return [lu.col_idx[lu.row_ptr[m] : lu.row_ptr[m + 1]] for m in range(lu.n)]
@@ -282,8 +296,7 @@ def test_elimination_order_minimum_degree():
     fills in.
     """
     n = 5
-    entries = {(i, i) for i in range(n)}
-    entries |= {(4, m) for m in range(n)} | {(k, 4) for k in range(n)}
+    entries = cgjs.arrow_entries(n)
     entries |= {(0, m) for m in (1, 2, 3)} | {(k, 0) for k in (1, 2, 3)}
     assert cgjs.elimination_order(n, entries) == [1, 2, 0, 3, 4]
     lu = cgjs.SparseLU(n, entries, dense=False)
@@ -299,9 +312,7 @@ def test_sparse_lu_pattern():
     """
     rng = random.Random(3)
     n = 12
-    entries = {(i, i) for i in range(n)}
-    entries |= {(n - 1, m) for m in range(n)} | {(k, n - 1) for k in range(n)}
-    entries |= {(rng.randrange(n - 1), rng.randrange(n - 1)) for _ in range(25)}
+    entries = random_entries(rng, n, 25)
     lu = cgjs.SparseLU(n, entries)
     assert sorted(lu.order) == list(range(n))
     assert lu.order[-1] == n - 1
@@ -332,9 +343,7 @@ def test_dense_block_size():
     that one update. A full matrix is all block.
     """
     n = 8
-    arrow = {(i, i) for i in range(n)}
-    arrow |= {(n - 1, m) for m in range(n)} | {(k, n - 1) for k in range(n)}
-    lu = cgjs.SparseLU(n, arrow)
+    lu = cgjs.SparseLU(n, cgjs.arrow_entries(n))
     assert lu.dense_n == 2
     assert lu.dense_start == n - 2
     full = {(k, m) for k in range(n) for m in range(n)}
@@ -350,9 +359,7 @@ def test_sparse_lu_dense_block():
     """
     rng = random.Random(7)
     n = 30
-    entries = {(i, i) for i in range(n)}
-    entries |= {(n - 1, m) for m in range(n)} | {(k, n - 1) for k in range(n)}
-    entries |= {(rng.randrange(n - 1), rng.randrange(n - 1)) for _ in range(90)}
+    entries = random_entries(rng, n, 90)
     lu = cgjs.SparseLU(n, entries)
     assert 0 < lu.dense_n < n
     block = lu.order[lu.dense_start :]
@@ -399,9 +406,7 @@ def test_sparse_lu_update_positions(dense):
     """Factoring in place at update_pos gives the dense LU's factors."""
     rng = random.Random(11)
     n = 24
-    entries = {(i, i) for i in range(n)}
-    entries |= {(n - 1, m) for m in range(n)} | {(k, n - 1) for k in range(n)}
-    entries |= {(rng.randrange(n - 1), rng.randrange(n - 1)) for _ in range(70)}
+    entries = random_entries(rng, n, 70)
     lu = cgjs.SparseLU(n, entries, dense=dense)
     assert (lu.dense_n > 0) == dense
     matrix = [[0.0] * n for _ in range(n)]
@@ -506,12 +511,8 @@ def test_csr_jacobian(tmp_path):
     assert "constexpr int NUM_JAC_ENTRIES = JacobianCSR::nnz;" in text
     assert "constexpr int NUM_PRECOND_JAC_ENTRIES = JacobianPrecondCSR::nnz;" in text
 
-    def nnz(struct):
-        pattern = rf"struct {struct}\s*{{\s*static constexpr int n = \d+;"
-        pattern += r"\s*static constexpr int nnz = (\d+);"
-        return int(re.search(pattern, text).group(1))
-
-    full, precond = nnz("JacobianCSR"), nnz("JacobianPrecondCSR")
+    full = struct_nnz(text, "JacobianCSR")
+    precond = struct_nnz(text, "JacobianPrecondCSR")
     n = conv.species_info.n_species + 1
     assert precond < full < n * n
     cpp = (tmp_path / "mechanism.cpp").read_text()
@@ -1452,11 +1453,6 @@ def test_sparsified_precond(tmp_path):
     the diagonal, the temperature row and the temperature column, and its
     stores to the others go to jac_dropped; aJacobian is unchanged.
     """
-
-    def nnz(text, struct):
-        block = text.split(f"struct {struct}")[1]
-        return int(re.search(r"static constexpr int nnz = (\d+);", block)[1])
-
     source = mechanism_path("LiDryer") / "mechanism.yaml"
     full = tmp_path / "full"
     sparse = tmp_path / "sparse"
@@ -1480,9 +1476,13 @@ def test_sparsified_precond(tmp_path):
         texts[directory] = (directory / "mechanism.H").read_text()
     assert "jac_dropped" not in texts[full]
     assert "(Precond ? jac_dropped : J[" in texts[sparse]
-    assert nnz(texts[sparse], "JacobianPrecondCSR") == 3 * n + 1
-    assert nnz(texts[sparse], "JacobianPrecondCSR") < nnz(
+    assert struct_nnz(texts[sparse], "JacobianPrecondCSR") == 3 * n + 1
+    assert struct_nnz(texts[sparse], "JacobianPrecondCSR") < struct_nnz(
         texts[full], "JacobianPrecondCSR"
     )
-    assert nnz(texts[sparse], "JacobianCSR") == nnz(texts[full], "JacobianCSR")
-    assert nnz(texts[sparse], "JacobianLU") == nnz(texts[full], "JacobianLU")
+    assert struct_nnz(texts[sparse], "JacobianCSR") == struct_nnz(
+        texts[full], "JacobianCSR"
+    )
+    assert struct_nnz(texts[sparse], "JacobianLU") == struct_nnz(
+        texts[full], "JacobianLU"
+    )

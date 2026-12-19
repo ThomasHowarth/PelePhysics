@@ -141,12 +141,7 @@ def sample(
 
 def lu_size(n, entries):
     """Return the entries of the LU factors of a species pattern, with T."""
-    full = (
-        set(entries)
-        | {(i, i) for i in range(n + 1)}
-        | {(n, m) for m in range(n + 1)}
-        | {(k, n) for k in range(n + 1)}
-    )
+    full = set(entries) | cgjs.arrow_entries(n + 1)
     return len(full), cgjs.SparseLU(n + 1, full).nnz()
 
 
