@@ -46,12 +46,18 @@ ReactorRodas::init(int reactor_type, int /*ncells*/)
   pr.query("method", method);
   if (method == "rodas4") {
     m_method = Method::rodas4;
+  } else if (method == "rodas4p") {
+    m_method = Method::rodas4p;
+  } else if (method == "rodas4p2") {
+    m_method = Method::rodas4p2;
   } else if (method == "rodas5p") {
     m_method = Method::rodas5p;
   } else if (method == "ros34pw2") {
     m_method = Method::ros34pw2;
   } else {
-    amrex::Abort("ReactorRodas: rodas.method is rodas4, rodas5p or ros34pw2");
+    amrex::Abort(
+      "ReactorRodas: rodas.method is rodas4, rodas4p, rodas4p2, rodas5p or "
+      "ros34pw2");
   }
   std::string jacobian = "exact";
   pr.query("jacobian", jacobian);
@@ -80,12 +86,17 @@ ReactorRodas::init(int reactor_type, int /*ncells*/)
   if (m_jac_reuse < 1) {
     amrex::Abort("ReactorRodas: rodas.jac_reuse is at least 1");
   }
-  if (m_method != Method::ros34pw2 && (m_precond || m_jac_reuse > 1)) {
+  // with an approximate J or one kept between steps, ROS34PW2 keeps its
+  // order 3, Rodas4P2 order 2; the others fall to order 1
+  if (
+    m_method != Method::ros34pw2 && m_method != Method::rodas4p2 &&
+    (m_precond || m_jac_reuse > 1)) {
     amrex::Abort(
       "ReactorRodas: " + method +
       " needs the exact Jacobian of each step: for an "
       "approximate one (rodas.jacobian = precond) or one kept between steps "
-      "(rodas.jac_reuse > 1), choose a W-method (rodas.method = ros34pw2)");
+      "(rodas.jac_reuse > 1), choose ros34pw2 (order 3 with any J) or "
+      "rodas4p2 (order 2)");
   }
   if (m_precond) {
     cvode::check_sparse_lu(true);
@@ -363,9 +374,11 @@ ReactorRodas::print_stats() const
   const auto mean = [this](const long v) {
     return static_cast<double>(v) / static_cast<double>(m_ncells);
   };
-  amrex::Print() << (m_method == Method::rodas4    ? "RODAS4"
-                     : m_method == Method::rodas5p ? "RODAS5P"
-                                                   : "ROS34PW2")
+  amrex::Print() << (m_method == Method::rodas4     ? "RODAS4"
+                     : m_method == Method::rodas4p  ? "RODAS4P"
+                     : m_method == Method::rodas4p2 ? "RODAS4P2"
+                     : m_method == Method::rodas5p  ? "RODAS5P"
+                                                    : "ROS34PW2")
                  << " statistics over " << m_ncells
                  << " cells (total, mean a cell):\n"
                  << "  steps                " << m_steps << "  "

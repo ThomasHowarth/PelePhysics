@@ -138,6 +138,99 @@ struct Rodas4
   static constexpr amrex::Real err_order = 4.0;
 };
 
+// Rodas4P (Steinebach 1995): RODAS4's form (order 4, 6 stages, L-stable,
+// stiffly accurate, the error u_6 of order 3), with the order conditions
+// that keep its order on very stiff (parabolic) problems; J must be exact.
+// Coefficients as OrdinaryDiffEq.jl's (RODAS4PA, RODAS4PC), checked here:
+// orders 4 and 3, and Robertson's problem.
+struct Rodas4p
+{
+  static constexpr int stages = 6;
+  static constexpr amrex::Real gamma = 0.25;
+  static constexpr bool w_method = false;
+  AMREX_GPU_HOST_DEVICE static constexpr amrex::Real
+  a(const int i, const int j) noexcept
+  {
+    constexpr amrex::Real t[stages][stages - 1] = {
+      {},
+      {3.0},
+      {1.831036793486759, 0.4955183967433795},
+      {2.304376582692669, -0.05249275245743001, -1.176798761832782},
+      {-7.170454962423024, -4.741636671481785, -16.31002631330971,
+       -1.062004044111401},
+      {-7.170454962423024, -4.741636671481785, -16.31002631330971,
+       -1.062004044111401, 1.0}};
+    return t[i][j];
+  }
+  AMREX_GPU_HOST_DEVICE static constexpr amrex::Real
+  c(const int i, const int j) noexcept
+  {
+    constexpr amrex::Real t[stages][stages - 1] = {
+      {},
+      {-12.0},
+      {-8.791795173947035, -2.207865586973518},
+      {10.81793056857153, 6.780270611428266, 19.5348594464241},
+      {34.19095006749676, 15.49671153725963, 54.7476087596413,
+       14.16005392148534},
+      {34.62605830930532, 15.30084976114473, 56.99955578662667,
+       18.40807009793095, -5.714285714285717}};
+    return t[i][j];
+  }
+  // the error: u_6 alone
+  AMREX_GPU_HOST_DEVICE static constexpr amrex::Real e(const int i) noexcept
+  {
+    return i == stages - 1 ? 1.0 : 0.0;
+  }
+  static constexpr amrex::Real err_order = 4.0;
+};
+
+// Rodas4P2 (Steinebach, Progress in Differential-Algebraic Equations II,
+// 2020): Rodas4P improved, with more of those conditions met; it also keeps
+// order 2 with an approximate J or one kept between steps (RODAS4 and
+// Rodas4P fall to 1), so that it may take them (rodas.jacobian = precond,
+// rodas.jac_reuse). As Rodas4P otherwise; coefficients as OrdinaryDiffEq.jl's
+// (RODAS4P2A, RODAS4P2C), checked in the same way.
+struct Rodas4p2
+{
+  static constexpr int stages = 6;
+  static constexpr amrex::Real gamma = 0.25;
+  static constexpr bool w_method = false;
+  AMREX_GPU_HOST_DEVICE static constexpr amrex::Real
+  a(const int i, const int j) noexcept
+  {
+    constexpr amrex::Real t[stages][stages - 1] = {
+      {},
+      {3.0},
+      {0.906377755268814, -0.189707390391685},
+      {3.758617027739064, 1.161741776019525, -0.849258085312803},
+      {7.089566927282776, 4.573591406461604, -8.423496976860259,
+       -0.959280113459775},
+      {7.089566927282776, 4.573591406461604, -8.423496976860259,
+       -0.959280113459775, 1.0}};
+    return t[i][j];
+  }
+  AMREX_GPU_HOST_DEVICE static constexpr amrex::Real
+  c(const int i, const int j) noexcept
+  {
+    constexpr amrex::Real t[stages][stages - 1] = {
+      {},
+      {-12.0},
+      {-6.354581592719008, 0.338972550544623},
+      {-8.575016317114033, -7.606483992117508, 12.22499765012482},
+      {-5.888975457523102, -8.15739661784182, 24.805546872612922,
+       12.79040151279698},
+      {-4.408651676063871, -6.692003137674639, 24.625568527593117,
+       16.627521966636085, -5.714285714285718}};
+    return t[i][j];
+  }
+  // the error: u_6 alone
+  AMREX_GPU_HOST_DEVICE static constexpr amrex::Real e(const int i) noexcept
+  {
+    return i == stages - 1 ? 1.0 : 0.0;
+  }
+  static constexpr amrex::Real err_order = 4.0;
+};
+
 // ROS34PW2 (Rang and Angermann, BIT 45, 2005): 3rd order, 4 stages,
 // L-stable, with a 2nd order embedded solution; a W-method, whose order holds
 // with any matrix in place of J (an approximation, or one kept from an
@@ -856,7 +949,7 @@ public:
 #endif
 
 private:
-  enum class Method { rodas4, rodas5p, ros34pw2 };
+  enum class Method { rodas4, rodas4p, rodas4p2, rodas5p, ros34pw2 };
 
   // f(method, matrix, single) for the settings: the method and LU as
   // std::type_identity, single as std::bool_constant
@@ -873,6 +966,15 @@ private:
     if (m_method == Method::rodas4) {
       by_precision(
         std::type_identity<Rodas4>{}, std::type_identity<cvode::SystemLU>{});
+    } else if (m_method == Method::rodas4p) {
+      by_precision(
+        std::type_identity<Rodas4p>{}, std::type_identity<cvode::SystemLU>{});
+    } else if (m_method == Method::rodas4p2 && m_precond) {
+      by_precision(
+        std::type_identity<Rodas4p2>{}, std::type_identity<cvode::PrecondLU>{});
+    } else if (m_method == Method::rodas4p2) {
+      by_precision(
+        std::type_identity<Rodas4p2>{}, std::type_identity<cvode::SystemLU>{});
     } else if (m_method == Method::rodas5p) {
       by_precision(
         std::type_identity<Rodas5p>{}, std::type_identity<cvode::SystemLU>{});
