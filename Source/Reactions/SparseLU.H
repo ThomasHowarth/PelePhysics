@@ -18,7 +18,8 @@
 // of their rows holds every column of the block, as its last dense_n
 // entries. Pivots in the block are eliminated with contiguous row
 // operations on those entries, which need no indices and vectorize; pivots
-// before it, through the pattern. A pattern without dense_n has no block.
+// before it, through the pattern, in place: Pattern::update_pos gives the
+// entry each update changes.
 
 #include <AMReX_Extension.H>
 #include <AMReX_GpuQualifiers.H>
@@ -28,38 +29,6 @@
 #include <utility>
 
 namespace pele::physics::reactions {
-
-// The size of Pattern's dense block (0 for patterns that predate it)
-template <typename Pattern>
-constexpr int
-sparse_lu_dense_n() noexcept
-{
-  if constexpr (requires { Pattern::dense_n; }) {
-    return Pattern::dense_n;
-  } else {
-    return 0;
-  }
-}
-
-// Whether Pattern gives the position of each update (update_pos), and the
-// positions (nullptr if not)
-template <typename Pattern>
-constexpr bool
-sparse_lu_has_update_pos() noexcept
-{
-  return requires { Pattern::update_pos(); };
-}
-
-template <typename Pattern>
-AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE const auto*
-sparse_lu_update_pos() noexcept
-{
-  if constexpr (sparse_lu_has_update_pos<Pattern>()) {
-    return Pattern::update_pos();
-  } else {
-    return static_cast<const int*>(nullptr);
-  }
-}
 
 // The stride between consecutive entries of one cell's values: 1 when each
 // cell's values are contiguous (the CPUs); on GPUs, the number of cells when
@@ -102,9 +71,8 @@ sparse_lu_any_zero(const T& x) noexcept
 // place: the multipliers below the diagonal, the upper factor above it and
 // the inverse of each pivot on it. Returns 0, or 1 when a pivot is zero.
 // Each row is eliminated through the pattern in place, at the positions of
-// Pattern::update_pos (patterns without them: in a dense work row, so that
-// each update indexes once), then, in the dense block, with row operations
-// on its contiguous entries.
+// Pattern::update_pos, then, in the dense block, with row operations on its
+// contiguous entries.
 //
 // T is T, or a pack of cells: a vector type (GCC and Clang vector
 // extensions) of W values, entry s of W cells, so that each operation does
@@ -117,16 +85,14 @@ template <
 AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE int
 sparse_lu_factor(T* AMREX_RESTRICT A, const Stride stride = Stride{}) noexcept
 {
-  constexpr int nb = sparse_lu_dense_n<Pattern>();
+  constexpr int nb = Pattern::dense_n;
   constexpr int start = Pattern::n - nb;
   const int* row_ptr = Pattern::row_ptr();
   const int* col_idx = Pattern::col_idx();
   const int* diag = Pattern::diag();
   const int* order = Pattern::order();
-  // a dense work row, for patterns without update_pos
-  [[maybe_unused]] T w[Pattern::n];
-  [[maybe_unused]] const auto* update_pos = sparse_lu_update_pos<Pattern>();
-  [[maybe_unused]] int next = 0;
+  const auto* update_pos = Pattern::update_pos();
+  int next = 0;
   for (int t = 0; t < Pattern::n; ++t) {
     const int i = order[t];
     const int begin = row_ptr[i];
@@ -134,37 +100,18 @@ sparse_lu_factor(T* AMREX_RESTRICT A, const Stride stride = Stride{}) noexcept
     // the lower entries eliminated through the pattern: those of the pivots
     // before the block
     const int lower_end = t < start ? diag[i] : end - nb;
-    if constexpr (sparse_lu_has_update_pos<Pattern>()) {
-      // in place: update_pos gives the entry of row i each update changes
-      for (int s = begin; s < lower_end; ++s) {
-        const int k = col_idx[s];
-        const T l = A[s * stride] * A[diag[k] * stride];
-        A[s * stride] = l;
-        const int u0 = diag[k] + 1;
-        const int nu = row_ptr[k + 1] - u0;
-        const T* AMREX_RESTRICT ak = A + u0 * stride;
-        for (int u = 0; u < nu; ++u) {
-          A[update_pos[next + u] * stride] -= l * ak[u * stride];
-        }
-        next += nu;
+    // in place: update_pos gives the entry of row i each update changes
+    for (int s = begin; s < lower_end; ++s) {
+      const int k = col_idx[s];
+      const T l = A[s * stride] * A[diag[k] * stride];
+      A[s * stride] = l;
+      const int u0 = diag[k] + 1;
+      const int nu = row_ptr[k + 1] - u0;
+      const T* AMREX_RESTRICT ak = A + u0 * stride;
+      for (int u = 0; u < nu; ++u) {
+        A[update_pos[next + u] * stride] -= l * ak[u * stride];
       }
-    } else if (lower_end > begin) {
-      for (int s = begin; s < end; ++s) {
-        w[col_idx[s]] = A[s * stride];
-      }
-      // in order: each multiplier is final when reached, and its row k is
-      // factored already
-      for (int s = begin; s < lower_end; ++s) {
-        const int k = col_idx[s];
-        const T l = w[k] * A[diag[k] * stride];
-        w[k] = l;
-        for (int u = diag[k] + 1; u < row_ptr[k + 1]; ++u) {
-          w[col_idx[u]] -= l * A[u * stride];
-        }
-      }
-      for (int s = begin; s < end; ++s) {
-        A[s * stride] = w[col_idx[s]];
-      }
+      next += nu;
     }
     if constexpr (nb > 0) {
       if (t >= start) {
@@ -285,7 +232,7 @@ sparse_lu_solve(
   const T* b,
   const Stride stride = Stride{}) noexcept
 {
-  constexpr int nb = sparse_lu_dense_n<Pattern>();
+  constexpr int nb = Pattern::dense_n;
   constexpr int start = Pattern::n - nb;
   const int* row_ptr = Pattern::row_ptr();
   const int* col_idx = Pattern::col_idx();

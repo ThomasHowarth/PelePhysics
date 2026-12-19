@@ -418,8 +418,12 @@ struct NullDenseLU
   static constexpr int nnz = N * N;
   static constexpr bool csr = false;
   static constexpr int njac = N * N;
+  // the whole matrix is the dense block, so that no update goes through
+  // the pattern (update_pos is empty)
+  static constexpr int dense_n = N;
   // no analytical Jacobian: jacobian() aborts
   static constexpr bool available = false;
+  static constexpr bool direct = false;
   struct Arrays
   {
     int row_ptr[N + 1];
@@ -467,6 +471,10 @@ struct NullDenseLU
   {
     static constexpr Arrays a = make();
     return a.jac_entry;
+  }
+  AMREX_GPU_HOST_DEVICE static const int* update_pos() noexcept
+  {
+    return order();
   }
   AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE static void jacobian(
     amrex::Real* /*J*/,

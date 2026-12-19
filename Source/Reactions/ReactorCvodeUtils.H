@@ -9,6 +9,7 @@
 #include <sunmatrix/sunmatrix_dense.h>
 #include <sunmatrix/sunmatrix_sparse.h>
 #include "ReactorUtils.H"
+#include "ReactorCvodeCustomLinSolver.H"
 
 #ifdef AMREX_USE_CUDA
 #include <cusolverSp.h>
@@ -106,10 +107,7 @@ struct CVODEUserData
   int nbThreads;        // GPU kernel launch parameter
   // custom_simplified_AJacobian: each cell's approximate J and the factors of
   // P = I - gamma J (ReactorCvodeCustomLinSolver.H)
-  amrex::Real* precond_jac = nullptr;
-  amrex::Real* precond_lu = nullptr;
-  // GPUs: the cells' factors interleaved (sparse_lu_form_factor_cells)
-  bool precond_interleaved = true;
+  cvode::SparseLUCells<cvode::PrecondLU> precond;
 
 #ifdef AMREX_USE_GPU
   // Matrix data
@@ -137,9 +135,7 @@ struct CVODEUserData
   // Ptrs to CSR/CSC matrix for each submatrices (cells)
   SUNMatrix* PS;
   int** rowVals = nullptr;
-  int** rowPtrs = nullptr;
   int** colPtrs = nullptr;
-  int** colVals = nullptr;
   int* indx = nullptr;
   amrex::Real** JSPSmat = nullptr;
 #ifdef PELE_USE_KLU

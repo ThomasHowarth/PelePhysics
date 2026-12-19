@@ -281,9 +281,7 @@ ReactorCvode::initCvode(
 
   // Analytical Jac. data for direct solver: sparse/magma direct use the same
   // Jacobian function (custom direct forms its linear system itself)
-  if (
-    a_udata->analytical_jacobian == 1 &&
-    a_udata->solve_type != cvode::customDirect) {
+  if (a_udata->analytical_jacobian == 1) {
 #ifdef PELE_CVODE_FORCE_YCORDER
     flag = CVodeSetJacFn(a_cvode_mem, cvode::cJac);
     if (utils::check_flag(&flag, "CVodeSetJacFn", 1)) {
@@ -510,9 +508,7 @@ ReactorCvode::initCvode(
     amrex::Abort(
       "solve_type=sparse_direct not valid without KLU library and YCOrder");
 #endif
-  } else if (
-    a_udata->analytical_jacobian == 1 &&
-    a_udata->solve_type != cvode::customDirect) {
+  } else if (a_udata->analytical_jacobian == 1) {
 #ifdef PELE_CVODE_FORCE_YCORDER
     if (a_udata->solve_type == cvode::denseDirect) {
       // Set the user-supplied Jacobian routine Jac
@@ -559,10 +555,6 @@ ReactorCvode::initCvode(
       "and YCOrder");
 #endif
   } else if (a_udata->precond_type == cvode::customSimpleAJac) {
-#ifndef PELE_CVODE_FORCE_YCORDER
-    amrex::Abort(
-      "precond_type=custom_simplified_AJacobian only available with YCOrder");
-#endif
     // Set the JAcobian-times-vector function
     flag = CVodeSetJacTimes(a_cvode_mem, nullptr, nullptr);
     if (utils::check_flag(&flag, "CVodeSetJacTimes", 1) != 0) {
@@ -660,8 +652,13 @@ ReactorCvode::checkCvodeOptions(
     if (verbose > 0) {
       amrex::Print() << " Using a preconditioned JFNK GMRES linear solve";
     }
+    if (a_precond_type_str == "custom_simplified_AJacobian") {
+      a_precond_type = cvode::customSimpleAJac;
+      if (verbose > 0) {
+        amrex::Print() << " with a custom simplified AJ-based preconditioner\n";
+      }
 #ifdef AMREX_USE_GPU
-    if (a_precond_type_str == "cuSparse_simplified_AJacobian") {
+    } else if (a_precond_type_str == "cuSparse_simplified_AJacobian") {
       a_precond_type = cvode::sparseSimpleAJac;
 #ifdef AMREX_USE_CUDA
       if (verbose > 0) {
@@ -672,18 +669,13 @@ ReactorCvode::checkCvodeOptions(
         "precond_type 'cuSparse_simplified_AJacobian' only available with "
         "CUDA");
 #endif
-    } else if (a_precond_type_str == "custom_simplified_AJacobian") {
-      a_precond_type = cvode::customSimpleAJac;
-      if (verbose > 0) {
-        amrex::Print() << " with a custom simplified AJ-based preconditioner\n";
-      }
     } else {
       amrex::Abort(
         "Wrong precond_type. Options are: 'cuSparse_simplified_AJacobian', "
         "'custom_simplified_AJacobian'");
     }
 #else
-    if (a_precond_type_str == "dense_simplified_AJacobian") {
+    } else if (a_precond_type_str == "dense_simplified_AJacobian") {
       a_precond_type = cvode::denseSimpleAJac;
       if (verbose > 0) {
         amrex::Print() << " with a dense simplified AJ-based preconditioner";
@@ -698,11 +690,6 @@ ReactorCvode::checkCvodeOptions(
       amrex::Abort(
         "precond_type sparse_simplified_AJacobian requires the KLU library");
 #endif
-    } else if (a_precond_type_str == "custom_simplified_AJacobian") {
-      a_precond_type = cvode::customSimpleAJac;
-      if (verbose > 0) {
-        amrex::Print() << " with a custom simplified AJ-based preconditioner\n";
-      }
     } else {
       amrex::Abort(
         "Wrong precond_type. Options are: 'dense_simplified_AJacobian', "
@@ -712,7 +699,6 @@ ReactorCvode::checkCvodeOptions(
 
   } else if (a_solve_type_str == "custom_direct") {
     a_solve_type = cvode::customDirect;
-    a_ajac = 1;
     if (verbose > 0) {
       amrex::Print() << " Using a custom sparse LU direct linear solve with "
                         "analytical Jacobian\n";
@@ -895,17 +881,6 @@ ReactorCvode::checkCvodeOptions(
 #endif
   }
 
-  // The custom solvers' Jacobians are those of ideal gases
-  if (
-    (a_solve_type == cvode::customDirect ||
-     (a_solve_type == cvode::precGMRES &&
-      a_precond_type == cvode::customSimpleAJac)) &&
-    pele::physics::PhysicsType::eos_type::identifier() != "Fuego") {
-    amrex::Abort(
-      "solve_type=custom_direct and precond_type=custom_simplified_AJacobian "
-      "need the Fuego EOS");
-  }
-
 #ifndef AMREX_USE_GPU
   if (a_solve_type == cvode::hackDumpSparsePattern) {
     // This is a diagnostic option -> dump sparsity pattern and abort.
@@ -1007,7 +982,6 @@ ReactorCvode::allocUserData(
   int nspec_tot = (NUM_SPECIES)*a_ncells;
   udata->reactor_type = m_reactor_type;
   udata->ncells = a_ncells;
-  udata->precond_interleaved = m_sparse_lu_interleaved;
   udata->verbose = verbose;
 #ifdef AMREX_USE_GPU
   udata->nbThreads = CVODE_NB_THREADS;
@@ -1073,7 +1047,6 @@ ReactorCvode::allocUserData(
     amrex::Abort("solver_type=sparse_direct is only available with CUDA");
 #endif
   } else if (udata->solve_type == cvode::customDirect) {
-    udata->NNZ = cvode::SystemLU::nnz;
     a_A = cvode::SUNMatrix_SparseLU(
       a_ncells, m_reactor_type, m_sparse_lu_interleaved,
       *amrex::sundials::The_Sundials_Context());
@@ -1112,8 +1085,6 @@ ReactorCvode::allocUserData(
     SPARSITY_PREPROC_CSC(
       udata->rowVals[0], udata->colPtrs[0], &HP, udata->ncells);
 #endif
-  } else if (udata->solve_type == cvode::customDirect) {
-    udata->NNZ = cvode::SystemLU::nnz;
   }
 #endif
 
@@ -1259,13 +1230,7 @@ ReactorCvode::allocUserData(
 
   // The custom preconditioner, on CPUs and GPUs
   if (udata->precond_type == cvode::customSimpleAJac) {
-    udata->NNZ = cvode::PrecondLU::nnz;
-    udata->precond_jac = static_cast<amrex::Real*>(amrex::The_Arena()->alloc(
-      static_cast<std::size_t>(a_ncells) *
-      cvode::sparse_lu_jac_size<cvode::PrecondLU>() * sizeof(amrex::Real)));
-    udata->precond_lu = static_cast<amrex::Real*>(amrex::The_Arena()->alloc(
-      static_cast<std::size_t>(a_ncells) * cvode::PrecondLU::nnz *
-      sizeof(amrex::Real)));
+    udata->precond.define(a_ncells, m_reactor_type, m_sparse_lu_interleaved);
   }
 }
 
@@ -1783,9 +1748,6 @@ ReactorCvode::cF_RHS(
 void
 ReactorCvode::freeUserData(CVODEUserData* data_wk)
 {
-  // The custom preconditioner, on CPUs and GPUs
-  amrex::The_Arena()->free(data_wk->precond_jac);
-  amrex::The_Arena()->free(data_wk->precond_lu);
   amrex::The_Arena()->free(data_wk->rYsrc_ext);
   amrex::The_Arena()->free(data_wk->rhoe_init);
   amrex::The_Arena()->free(data_wk->rhoesrc_ext);

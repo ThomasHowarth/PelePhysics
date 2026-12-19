@@ -466,20 +466,15 @@ Precond_custom(
   void* user_data)
 {
   BL_PROFILE("Pele::ReactorCvode::Precond_custom()");
-  auto* udata = static_cast<CVODEUserData*>(user_data);
-  const int ncells = udata->ncells;
+  auto& cells = static_cast<CVODEUserData*>(user_data)->precond;
   if (jok == SUNFALSE) {
-    sparse_lu_jacobian<PrecondLU>(
-      ncells, udata->reactor_type, vector_data(u), udata->precond_jac,
-      udata->precond_interleaved);
+    cells.evaluate(vector_data(u));
     *jcurPtr = SUNTRUE;
   } else {
     *jcurPtr = SUNFALSE;
   }
   BL_PROFILE_VAR("Pele::ReactorCvode::SparseLUFactor", SparseLUFactor);
-  const bool failed = sparse_lu_form_factor_cells<PrecondLU>(
-    ncells, gamma, udata->precond_jac, udata->precond_lu,
-    udata->precond_interleaved);
+  const bool failed = cells.factor(gamma);
   BL_PROFILE_VAR_STOP(SparseLUFactor);
   return failed ? 1 : 0;
 }
@@ -498,10 +493,8 @@ PSolve_custom(
   void* user_data)
 {
   BL_PROFILE("Pele::ReactorCvode::PSolve_custom()");
-  auto* udata = static_cast<CVODEUserData*>(user_data);
-  sparse_lu_solve_cells<PrecondLU>(
-    udata->ncells, udata->precond_lu, vector_data(z), vector_data(r),
-    udata->precond_interleaved);
+  static_cast<CVODEUserData*>(user_data)->precond.solve(
+    vector_data(z), vector_data(r));
   return (0);
 }
 } // namespace pele::physics::reactions::cvode

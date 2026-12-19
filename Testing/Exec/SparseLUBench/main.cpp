@@ -108,8 +108,7 @@ bench(const char* label, const Real gamma, const int ncell)
   std::printf(
     "\n%s: n %d, nnz %d (%.0f%% of dense), dense block %d, gamma %g, %d "
     "cells\n",
-    label, N, LU::nnz, 100.0 * LU::nnz / (N * N),
-    pele::physics::reactions::sparse_lu_dense_n<LU>(), gamma, ncell);
+    label, N, LU::nnz, 100.0 * LU::nnz / (N * N), LU::dense_n, gamma, ncell);
   std::printf(
     "%-8s %11s %10s %12s %9s\n", "kernel", "factor_us", "solve_us",
     "f+3solves_us", "err");

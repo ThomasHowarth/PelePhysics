@@ -22,7 +22,7 @@ ReactorRodas::init(int reactor_type, int /*ncells*/)
     "ReactorRodas needs the range of the mechanism's thermodynamic fits "
     "(PELE_THERMO_TMIN, PELE_THERMO_TMAX): regenerate it with CEPTR");
 #endif
-  if constexpr (!cvode::SparseLUDirect<cvode::SystemLU>::value) {
+  if constexpr (!cvode::SystemLU::direct) {
     amrex::Abort(
       "ReactorRodas needs J written in the pattern of its LU factors "
       "(JacobianLU::direct): regenerate the mechanism with CEPTR");
@@ -100,7 +100,7 @@ ReactorRodas::init(int reactor_type, int /*ncells*/)
   }
   if (m_precond) {
     cvode::check_sparse_lu(true);
-    if constexpr (!cvode::SparseLUDirect<cvode::PrecondLU>::value) {
+    if constexpr (!cvode::PrecondLU::direct) {
       amrex::Abort(
         "ReactorRodas: rodas.jacobian = precond needs aJacobian_precond "
         "written in the pattern of its LU factors: regenerate the mechanism");

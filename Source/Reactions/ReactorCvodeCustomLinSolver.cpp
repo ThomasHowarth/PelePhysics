@@ -22,10 +22,7 @@ matrix_destroy(SUNMatrix A)
     return;
   }
   if (A->content != nullptr) {
-    auto* content = matrix_content(A);
-    amrex::The_Arena()->free(content->jac);
-    amrex::The_Arena()->free(content->lu);
-    delete content;
+    delete matrix_content(A);
     A->content = nullptr;
   }
   SUNMatFreeEmpty(A);
@@ -51,10 +48,8 @@ solver_setup(SUNLinearSolver /*S*/, SUNMatrix A)
 {
   BL_PROFILE("Pele::ReactorCvode::SparseLUFactor()");
   auto* content = matrix_content(A);
-  const bool failed = sparse_lu_form_factor_cells<SystemLU>(
-    content->ncells, content->gamma, content->jac, content->lu,
-    content->interleaved);
-  return failed ? SUNLS_PACKAGE_FAIL_REC : SUN_SUCCESS;
+  return content->cells.factor(content->gamma) ? SUNLS_PACKAGE_FAIL_REC
+                                               : SUN_SUCCESS;
 }
 
 int
@@ -66,10 +61,7 @@ solver_solve(
   amrex::Real /*tol*/)
 {
   BL_PROFILE("Pele::ReactorCvode::SparseLUSolve()");
-  auto* content = matrix_content(A);
-  sparse_lu_solve_cells<SystemLU>(
-    content->ncells, content->lu, vector_data(x), vector_data(b),
-    content->interleaved);
+  matrix_content(A)->cells.solve(vector_data(x), vector_data(b));
   return SUN_SUCCESS;
 }
 
@@ -95,15 +87,7 @@ SUNMatrix_SparseLU(
   A->ops->getid = matrix_id;
   A->ops->destroy = matrix_destroy;
   auto* content = new SparseLUMatrixContent;
-  content->ncells = ncells;
-  content->reactor_type = reactor_type;
-  content->interleaved = interleaved;
-  content->gamma = 0.0;
-  content->jac = static_cast<amrex::Real*>(amrex::The_Arena()->alloc(
-    static_cast<std::size_t>(ncells) * sparse_lu_jac_size<SystemLU>() *
-    sizeof(amrex::Real)));
-  content->lu = static_cast<amrex::Real*>(amrex::The_Arena()->alloc(
-    static_cast<std::size_t>(ncells) * SystemLU::nnz * sizeof(amrex::Real)));
+  content->cells.define(ncells, reactor_type, interleaved);
   A->content = content;
   return A;
 }
@@ -129,9 +113,7 @@ cLinSys_SparseLU(
   auto* content = matrix_content(A);
   if (jok == SUNFALSE) {
     BL_PROFILE("Pele::ReactorCvode::cJacSparseLU()");
-    sparse_lu_jacobian<SystemLU>(
-      content->ncells, content->reactor_type, vector_data(y), content->jac,
-      content->interleaved);
+    content->cells.evaluate(vector_data(y));
     *jcur = SUNTRUE;
   } else {
     *jcur = SUNFALSE;

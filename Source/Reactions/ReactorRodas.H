@@ -440,7 +440,7 @@ rodas_jacobian(
   R* AMREX_RESTRICT A,
   const Stride stride)
 {
-  if constexpr (cvode::SparseLUDirect<LU>::value) {
+  if constexpr (LU::direct) {
     R c[NUM_SPECIES]; // SI concentrations
     for (int k = 0; k < NUM_SPECIES; ++k) {
       c[k] = y[k] * (imw(k) * 1.0e6);
