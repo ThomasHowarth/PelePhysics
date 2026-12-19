@@ -6709,9 +6709,9 @@ productionRate(
   [[maybe_unused]] const R refCinv = 1 / refC;
 #ifdef PELE_EXP_BATCHES
   // the exps of T, evaluated together (one cell at a time)
-  [[maybe_unused]] R kexp[129];
+  [[maybe_unused]] R kexp[119];
   if constexpr (!pele::physics::pack::is_pack<R>) {
-    R karg[129];
+    R karg[119];
     karg[0] = -T * 2.69905533063428e-05;
     karg[1] = -T * 2.41021932995903e-05;
     karg[2] = -3980.0 * invT;
@@ -6741,107 +6741,97 @@ productionRate(
     karg[26] = -10300.0 * invT;
     karg[27] = -T * 0.000555247084952804;
     karg[28] = -T * 0.0302114803625378;
-    karg[29] = -90000.0 * invT;
-    karg[30] = (-0.018) * logT - (-16.6062446054593) * invT;
-    karg[31] = -T * 0.00641025641025641;
-    karg[32] = -T * 0.000597014925373134;
-    karg[33] = -4530.0 * invT;
-    karg[34] = (1.21) * logT - (12115.0102689828) * invT;
-    karg[35] = -T * 0.0357142857142857;
-    karg[36] = -T * 0.001;
-    karg[37] = -2339.0 * invT;
-    karg[38] = (0.76) * logT;
-    karg[39] = (0.811) * logT - (19917.4291358812) * invT;
-    karg[40] = -T * 0.02;
-    karg[41] = -T * 0.00166666666666667;
-    karg[42] = -2780.0 * invT;
-    karg[43] = (0.96) * logT;
-    karg[44] = -(1222.823466402) * invT;
-    karg[45] = -2.1 * logT - (2767.70743424321) * invT;
-    karg[46] = (-1.4) * logT - (52531.0871019362) * invT;
-    karg[47] = (-1.1) * logT - (52531.0871019362) * invT;
-    karg[48] = (-0.5) * logT;
-    karg[49] = -(-899.756525895793) * invT;
-    karg[50] = (-3.322) * logT - (60788.9196466509) * invT;
-    karg[51] = (-2.44) * logT - (60486.9879265517) * invT;
-    karg[52] = (-1.2) * logT - (8924.09520706711) * invT;
-    karg[53] = -(7704.2910578661) * invT;
-    karg[54] = -(4000.59529131519) * invT;
-    karg[55] = -(9651.75065250633) * invT;
-    karg[56] = (1.51) * logT - (1729.56553663526) * invT;
-    karg[57] = (2.42) * logT - (-970.20726058562) * invT;
-    karg[58] = (2.087) * logT - (-732.184421240704) * invT;
-    karg[59] = -(150.96586004963) * invT;
-    karg[60] = -(-223.932692406951) * invT;
-    karg[61] = -(-550.018950114151) * invT;
-    karg[62] = -(5500.18950114151) * invT;
-    karg[63] = -(24003.5717478911) * invT;
-    karg[64] = (2.053) * logT - (-179.146153925561) * invT;
-    karg[65] = (-0.664) * logT - (167.06888512159) * invT;
-    karg[66] = (2.18) * logT - (9029.77130910185) * invT;
-    karg[67] = (0.521) * logT - (-262.177376952857) * invT;
-    karg[68] = -(1670.6888512159) * invT;
-    karg[69] = -(-444.846067612909) * invT;
-    karg[70] = (1.43) * logT - (603.863440198519) * invT;
-    karg[71] = (1.43) * logT - (603.863440198519) * invT;
-    karg[72] = (1.43) * logT - (603.863440198519) * invT;
-    karg[73] = (1.43) * logT - (603.863440198519) * invT;
-    karg[74] = (1.51) * logT - (-359.801966451618) * invT;
-    karg[75] = (0.12) * logT - (-81.5215644268001) * invT;
-    karg[76] = (2.02) * logT - (3409.81555898764) * invT;
-    karg[77] = -(3638.27722719608) * invT;
-    karg[78] = -(503.219533498766) * invT;
-    karg[79] = -(503.219533498766) * invT;
-    karg[80] = -(503.219533498766) * invT;
-    karg[81] = -(503.219533498766) * invT;
-    karg[82] = -(503.219533498766) * invT;
-    karg[83] = -(237.016400277919) * invT;
-    karg[84] = -(379.930747791568) * invT;
-    karg[85] = -(-216.887618937968) * invT;
-    karg[86] = (-3.134) * logT - (1660.62446054593) * invT;
-    karg[87] = (1.9) * logT - (1379.82796085362) * invT;
-    karg[88] = (0.57) * logT - (1389.89235152359) * invT;
-    karg[89] = (1.63) * logT - (-530.896607841198) * invT;
-    karg[90] = (2.5) * logT - (18347.384191365) * invT;
-    karg[91] = (4.21) * logT - (563.605877518618) * invT;
-    karg[92] = -(-276.770743424321) * invT;
-    karg[93] = (2.57) * logT - (2011.87169492807) * invT;
-    karg[94] = (-0.91) * logT - (274.757865290326) * invT;
-    karg[95] = (0.734) * logT - (-1095.50892442681) * invT;
-    karg[96] = (2.228) * logT - (-1520.72943023327) * invT;
-    karg[97] = -(-296.899524764272) * invT;
-    karg[98] = -(14239.6031394146) * invT;
-    karg[99] = (2.86) * logT - (4915.44840321594) * invT;
-    karg[100] = (3.36) * logT - (2168.87618937968) * invT;
-    karg[101] = (1.82) * logT - (-353.763332049632) * invT;
-    karg[102] = -(299.918841965264) * invT;
-    karg[103] = (-0.264) * logT - (-13.0837078709679) * invT;
-    karg[104] = (0.414) * logT - (122.2823466402) * invT;
-    karg[105] = -(1309.88044569729) * invT;
-    karg[106] = -(5535.41486848642) * invT;
-    karg[107] = (0.198) * logT - (-121.275907573203) * invT;
-    karg[108] = (0.516) * logT - (108.192199702235) * invT;
-    karg[109] = -(1880.02817715139) * invT;
-    karg[110] = (2.5) * logT - (4824.86888718617) * invT;
-    karg[111] = (1.56) * logT - (4269.81774173703) * invT;
-    karg[112] = (2.182) * logT - (1230.87497893798) * invT;
-    karg[113] = -(4161.62554203479) * invT;
-    karg[114] = -(-250.100108148887) * invT;
-    karg[115] = (2.351) * logT - (2975.0338820447) * invT;
-    karg[116] = (2.147) * logT - (5602.84628597526) * invT;
-    karg[117] = -(2670.08284474445) * invT;
-    karg[118] = -(4549.10458282884) * invT;
-    karg[119] = (2.37) * logT - (-485.707493733009) * invT;
-    karg[120] = (2.7) * logT - (26.8216011354842) * invT;
-    karg[121] = (2.27) * logT - (21517.6672524072) * invT;
-    karg[122] = (-1.93) * logT;
-    karg[123] = (3.2) * logT - (3610.60015285364) * invT;
-    karg[124] = (3.1) * logT - (3492.34356248143) * invT;
-    karg[125] = -(-276.770743424321) * invT;
-    karg[126] = -(-276.770743424321) * invT;
-    karg[127] = (3.03) * logT - (4388.07433210924) * invT;
-    karg[128] = (2.27) * logT - (4383.04213677425) * invT;
-    pele::physics::pack::exp_array(karg, kexp, 129);
+    karg[29] = (-0.018) * logT - (-16.6062446054593) * invT;
+    karg[30] = -T * 0.00641025641025641;
+    karg[31] = -T * 0.000597014925373134;
+    karg[32] = -4530.0 * invT;
+    karg[33] = (1.21) * logT - (12115.0102689828) * invT;
+    karg[34] = -T * 0.0357142857142857;
+    karg[35] = -T * 0.001;
+    karg[36] = -2339.0 * invT;
+    karg[37] = (0.76) * logT;
+    karg[38] = (0.811) * logT - (19917.4291358812) * invT;
+    karg[39] = -T * 0.02;
+    karg[40] = -T * 0.00166666666666667;
+    karg[41] = -2780.0 * invT;
+    karg[42] = (0.96) * logT;
+    karg[43] = -(1222.823466402) * invT;
+    karg[44] = -2.1 * logT - (2767.70743424321) * invT;
+    karg[45] = (-1.4) * logT - (52531.0871019362) * invT;
+    karg[46] = (-1.1) * logT - (52531.0871019362) * invT;
+    karg[47] = (-0.5) * logT;
+    karg[48] = -(-899.756525895793) * invT;
+    karg[49] = (-3.322) * logT - (60788.9196466509) * invT;
+    karg[50] = (-2.44) * logT - (60486.9879265517) * invT;
+    karg[51] = (-1.2) * logT - (8924.09520706711) * invT;
+    karg[52] = -(7704.2910578661) * invT;
+    karg[53] = -(4000.59529131519) * invT;
+    karg[54] = -(9651.75065250633) * invT;
+    karg[55] = (1.51) * logT - (1729.56553663526) * invT;
+    karg[56] = (2.42) * logT - (-970.20726058562) * invT;
+    karg[57] = (2.087) * logT - (-732.184421240704) * invT;
+    karg[58] = -(150.96586004963) * invT;
+    karg[59] = -(-223.932692406951) * invT;
+    karg[60] = -(-550.018950114151) * invT;
+    karg[61] = -(5500.18950114151) * invT;
+    karg[62] = -(24003.5717478911) * invT;
+    karg[63] = (2.053) * logT - (-179.146153925561) * invT;
+    karg[64] = (-0.664) * logT - (167.06888512159) * invT;
+    karg[65] = (2.18) * logT - (9029.77130910185) * invT;
+    karg[66] = (0.521) * logT - (-262.177376952857) * invT;
+    karg[67] = -(1670.6888512159) * invT;
+    karg[68] = -(-444.846067612909) * invT;
+    karg[69] = (1.43) * logT - (603.863440198519) * invT;
+    karg[70] = (1.51) * logT - (-359.801966451618) * invT;
+    karg[71] = (0.12) * logT - (-81.5215644268001) * invT;
+    karg[72] = (2.02) * logT - (3409.81555898764) * invT;
+    karg[73] = -(3638.27722719608) * invT;
+    karg[74] = -(503.219533498766) * invT;
+    karg[75] = -(237.016400277919) * invT;
+    karg[76] = -(379.930747791568) * invT;
+    karg[77] = -(-216.887618937968) * invT;
+    karg[78] = (-3.134) * logT - (1660.62446054593) * invT;
+    karg[79] = (1.9) * logT - (1379.82796085362) * invT;
+    karg[80] = (0.57) * logT - (1389.89235152359) * invT;
+    karg[81] = (1.63) * logT - (-530.896607841198) * invT;
+    karg[82] = (2.5) * logT - (18347.384191365) * invT;
+    karg[83] = (4.21) * logT - (563.605877518618) * invT;
+    karg[84] = -(-276.770743424321) * invT;
+    karg[85] = (2.57) * logT - (2011.87169492807) * invT;
+    karg[86] = (-0.91) * logT - (274.757865290326) * invT;
+    karg[87] = (0.734) * logT - (-1095.50892442681) * invT;
+    karg[88] = (2.228) * logT - (-1520.72943023327) * invT;
+    karg[89] = -(-296.899524764272) * invT;
+    karg[90] = -(14239.6031394146) * invT;
+    karg[91] = (2.86) * logT - (4915.44840321594) * invT;
+    karg[92] = (3.36) * logT - (2168.87618937968) * invT;
+    karg[93] = (1.82) * logT - (-353.763332049632) * invT;
+    karg[94] = -(299.918841965264) * invT;
+    karg[95] = (-0.264) * logT - (-13.0837078709679) * invT;
+    karg[96] = (0.414) * logT - (122.2823466402) * invT;
+    karg[97] = -(1309.88044569729) * invT;
+    karg[98] = -(5535.41486848642) * invT;
+    karg[99] = (0.198) * logT - (-121.275907573203) * invT;
+    karg[100] = (0.516) * logT - (108.192199702235) * invT;
+    karg[101] = -(1880.02817715139) * invT;
+    karg[102] = (2.5) * logT - (4824.86888718617) * invT;
+    karg[103] = (1.56) * logT - (4269.81774173703) * invT;
+    karg[104] = (2.182) * logT - (1230.87497893798) * invT;
+    karg[105] = -(4161.62554203479) * invT;
+    karg[106] = -(-250.100108148887) * invT;
+    karg[107] = (2.351) * logT - (2975.0338820447) * invT;
+    karg[108] = (2.147) * logT - (5602.84628597526) * invT;
+    karg[109] = -(2670.08284474445) * invT;
+    karg[110] = -(4549.10458282884) * invT;
+    karg[111] = (2.37) * logT - (-485.707493733009) * invT;
+    karg[112] = (2.7) * logT - (26.8216011354842) * invT;
+    karg[113] = (2.27) * logT - (21517.6672524072) * invT;
+    karg[114] = (-1.93) * logT;
+    karg[115] = (3.2) * logT - (3610.60015285364) * invT;
+    karg[116] = (3.1) * logT - (3492.34356248143) * invT;
+    karg[117] = (3.03) * logT - (4388.07433210924) * invT;
+    karg[118] = (2.27) * logT - (4383.04213677425) * invT;
+    pele::physics::pack::exp_array(karg, kexp, 119);
   }
 #endif
 
@@ -7107,7 +7097,7 @@ productionRate(
       const R lnFcent = log(
         0.876 * PELE_KEXP(27, -T * 0.000555247084952804) +
         0.124 * PELE_KEXP(28, -T * 0.0302114803625378) +
-        PELE_KEXP(29, -90000.0 * invT));
+        PELE_KEXP(6, -90000.0 * invT));
       const R troe_cp = -0.9210340371976184 - 0.67 * lnFcent + lnPred;
       const R troe =
         troe_cp / (1.7269388197455344 - 1.27 * lnFcent - 0.14 * troe_cp);
@@ -7128,7 +7118,7 @@ productionRate(
   {
     // reaction 75:  CH3 + OH (+M) <=> CH3OH (+M)
     const R k_f =
-      62100000.0 * PELE_KEXP(30, (-0.018) * logT - (-16.6062446054593) * invT);
+      62100000.0 * PELE_KEXP(29, (-0.018) * logT - (-16.6062446054593) * invT);
     R Corr;
     {
       const R lnPred = lntb1 + (39.29740689135102) + (-5.982) * logT -
@@ -7136,9 +7126,9 @@ productionRate(
       const R redP = exp(lnPred);
       const R F = redP / (1.0 + redP);
       const R lnFcent = log(
-        0.8145 * PELE_KEXP(31, -T * 0.00641025641025641) +
-        0.1855 * PELE_KEXP(32, -T * 0.000597014925373134) +
-        PELE_KEXP(33, -4530.0 * invT));
+        0.8145 * PELE_KEXP(30, -T * 0.00641025641025641) +
+        0.1855 * PELE_KEXP(31, -T * 0.000597014925373134) +
+        PELE_KEXP(32, -4530.0 * invT));
       const R troe_cp = -0.9210340371976184 - 0.67 * lnFcent + lnPred;
       const R troe =
         troe_cp / (1.7269388197455344 - 1.27 * lnFcent - 0.14 * troe_cp);
@@ -7159,7 +7149,7 @@ productionRate(
   {
     // reaction 85:  CH3O (+M) <=> CH2O + H (+M)
     const R k_f =
-      11300000000.0 * PELE_KEXP(34, (1.21) * logT - (12115.0102689828) * invT);
+      11300000000.0 * PELE_KEXP(33, (1.21) * logT - (12115.0102689828) * invT);
     R Corr = mixture + sc[1] + (5) * sc[6] + (0.5) * sc[8] + sc[9] + sc[14] +
              (1.5) * sc[16] + (2) * sc[19] + (-0.33) * sc[20];
     {
@@ -7171,8 +7161,8 @@ productionRate(
       const R redP = exp(lnPred);
       const R F = redP / (1.0 + redP);
       const R lnFcent = log(
-        0.659 * PELE_KEXP(35, -T * 0.0357142857142857) +
-        0.341 * PELE_KEXP(36, -T * 0.001) + PELE_KEXP(37, -2339.0 * invT));
+        0.659 * PELE_KEXP(34, -T * 0.0357142857142857) +
+        0.341 * PELE_KEXP(35, -T * 0.001) + PELE_KEXP(36, -2339.0 * invT));
       const R troe_cp = -0.9210340371976184 - 0.67 * lnFcent + lnPred;
       const R troe =
         troe_cp / (1.7269388197455344 - 1.27 * lnFcent - 0.14 * troe_cp);
@@ -7192,7 +7182,7 @@ productionRate(
 
   {
     // reaction 86:  CH3O + H (+M) <=> CH3OH (+M)
-    const R k_f = 244000.0 * PELE_KEXP(38, (0.76) * logT);
+    const R k_f = 244000.0 * PELE_KEXP(37, (0.76) * logT);
     R Corr;
     {
       const R lnPred = lntb1 + (53.96956662595486) + (-8.14) * logT -
@@ -7220,7 +7210,7 @@ productionRate(
   {
     // reaction 96:  CH2OH (+M) <=> CH2O + H (+M)
     const R k_f =
-      73700000000.0 * PELE_KEXP(39, (0.811) * logT - (19917.4291358812) * invT);
+      73700000000.0 * PELE_KEXP(38, (0.811) * logT - (19917.4291358812) * invT);
     R Corr = mixture + sc[1] + (4.97) * sc[6] + (0.5) * sc[8] + sc[9] + sc[14] +
              (1.5) * sc[16] + (2) * sc[19] + (-0.33) * sc[20];
     {
@@ -7232,9 +7222,9 @@ productionRate(
       const R redP = exp(lnPred);
       const R F = redP / (1.0 + redP);
       const R lnFcent = log(
-        0.999 * PELE_KEXP(40, -T * 0.02) +
-        0.001 * PELE_KEXP(41, -T * 0.00166666666666667) +
-        PELE_KEXP(42, -2780.0 * invT));
+        0.999 * PELE_KEXP(39, -T * 0.02) +
+        0.001 * PELE_KEXP(40, -T * 0.00166666666666667) +
+        PELE_KEXP(41, -2780.0 * invT));
       const R troe_cp = -0.9210340371976184 - 0.67 * lnFcent + lnPred;
       const R troe =
         troe_cp / (1.7269388197455344 - 1.27 * lnFcent - 0.14 * troe_cp);
@@ -7254,7 +7244,7 @@ productionRate(
 
   {
     // reaction 97:  CH2OH + H (+M) <=> CH3OH (+M)
-    const R k_f = 66700.0 * PELE_KEXP(43, (0.96) * logT);
+    const R k_f = 66700.0 * PELE_KEXP(42, (0.96) * logT);
     R Corr;
     {
       const R lnPred = lntb0 + (55.95967707888643) + (-8.34) * logT -
@@ -7281,12 +7271,12 @@ productionRate(
 
   {
     // reaction 19:  CO + O (+M) <=> CO2 (+M)
-    const R k_f = 188000.0 * PELE_KEXP(44, -(1222.823466402) * invT);
+    const R k_f = 188000.0 * PELE_KEXP(43, -(1222.823466402) * invT);
     R Corr = mixture + (1.5) * sc[1] + (11) * sc[6] + (0.9) * sc[8] +
              (2.8) * sc[9] + sc[14] + (1.5) * sc[16] + (2) * sc[19];
     {
       const R redP = Corr / k_f * 1400000000.0 *
-                     PELE_KEXP(45, -2.1 * logT - (2767.70743424321) * invT);
+                     PELE_KEXP(44, -2.1 * logT - (2767.70743424321) * invT);
       Corr = redP / (1.0 + redP);
     }
     const R qf = Corr * k_f * (sc[3] * sc[8]);
@@ -7303,7 +7293,7 @@ productionRate(
   {
     // reaction 5:  H2 + M <=> 2 H + M
     const R k_f = 45800000000000.0 *
-                  PELE_KEXP(46, (-1.4) * logT - (52531.0871019362) * invT);
+                  PELE_KEXP(45, (-1.4) * logT - (52531.0871019362) * invT);
     const R Corr = mixture + (0.01) * sc[0] + (1.55) * sc[1] + (11.02) * sc[6] +
                    (0.95) * sc[8] + (2.83) * sc[9] + sc[14] + (1.5) * sc[16] +
                    (2) * sc[19] + (-1) * sc[20];
@@ -7320,7 +7310,7 @@ productionRate(
   {
     // reaction 6:  H2 + HE <=> 2 H + HE
     const R k_f = 5840000000000.0 *
-                  PELE_KEXP(47, (-1.1) * logT - (52531.0871019362) * invT);
+                  PELE_KEXP(46, (-1.1) * logT - (52531.0871019362) * invT);
     const R qf = k_f * (sc[1] * sc[20]);
     const R qr = k_f *
                  (kc_fast ? (ge[1] * inv_ge[2] * inv_ge[2])
@@ -7333,7 +7323,7 @@ productionRate(
 
   {
     // reaction 7:  2 O + M <=> O2 + M
-    const R k_f = 6160.0 * PELE_KEXP(48, (-0.5) * logT);
+    const R k_f = 6160.0 * PELE_KEXP(47, (-0.5) * logT);
     const R Corr = mixture + (1.5) * sc[1] + (11) * sc[6] + (0.9) * sc[8] +
                    (2.8) * sc[9] + sc[14] + (1.5) * sc[16] + (2) * sc[19] +
                    (-1) * sc[20];
@@ -7349,7 +7339,7 @@ productionRate(
 
   {
     // reaction 8:  2 O + HE <=> O2 + HE
-    const R k_f = 18.9 * PELE_KEXP(49, -(-899.756525895793) * invT);
+    const R k_f = 18.9 * PELE_KEXP(48, -(-899.756525895793) * invT);
     const R qf = k_f * ((sc[3] * sc[3]) * sc[20]);
     const R qr = k_f *
                  (kc_fast ? (inv_ge[4] * ge[3] * ge[3])
@@ -7380,7 +7370,7 @@ productionRate(
   {
     // reaction 10:  H2O + M <=> H + OH + M
     const R k_f =
-      6.06e+21 * PELE_KEXP(50, (-3.322) * logT - (60788.9196466509) * invT);
+      6.06e+21 * PELE_KEXP(49, (-3.322) * logT - (60788.9196466509) * invT);
     const R Corr = mixture + (1.46) * sc[0] + (2.77) * sc[1] + (0.5) * sc[4] +
                    (-1) * sc[6] + (1.4) * sc[8] + (3.67) * sc[9] + sc[14] +
                    (1.5) * sc[16] + (2) * sc[19] + (0.33) * sc[20];
@@ -7398,7 +7388,7 @@ productionRate(
   {
     // reaction 11:  H2O + H2O <=> H + OH + H2O
     const R k_f =
-      7.528e+19 * PELE_KEXP(51, (-2.44) * logT - (60486.9879265517) * invT);
+      7.528e+19 * PELE_KEXP(50, (-2.44) * logT - (60486.9879265517) * invT);
     const R qf = k_f * ((sc[6] * sc[6]));
     const R qr = k_f *
                  (kc_fast ? (inv_ge[5] * inv_ge[2] * ge[6])
@@ -7413,7 +7403,7 @@ productionRate(
   {
     // reaction 24:  HCO + M <=> CO + H + M
     const R k_f =
-      480000000000.0 * PELE_KEXP(52, (-1.2) * logT - (8924.09520706711) * invT);
+      480000000000.0 * PELE_KEXP(51, (-1.2) * logT - (8924.09520706711) * invT);
     const R Corr = mixture + (0.31) * sc[0] + (0.31) * sc[1] + (0.32) * sc[4] +
                    (14.31) * sc[6] + (1.04) * sc[8] + sc[9] + (1.6) * sc[14] +
                    (2.29) * sc[16] + (2) * sc[19] + (0.31) * sc[20];
@@ -7430,7 +7420,7 @@ productionRate(
 
   {
     // reaction 0:  H + O2 <=> O + OH
-    const R k_f = 98410000.0 * PELE_KEXP(53, -(7704.2910578661) * invT);
+    const R k_f = 98410000.0 * PELE_KEXP(52, -(7704.2910578661) * invT);
     const R qf = k_f * (sc[2] * sc[4]);
     const R qr = k_f *
                  (kc_fast ? (inv_ge[5] * ge[4] * ge[2] * inv_ge[3])
@@ -7445,7 +7435,7 @@ productionRate(
 
   {
     // reaction 1:  H2 + O <=> H + OH
-    const R k_f = 3848000.0 * PELE_KEXP(54, -(4000.59529131519) * invT);
+    const R k_f = 3848000.0 * PELE_KEXP(53, -(4000.59529131519) * invT);
     const R qf = k_f * (sc[1] * sc[3]);
     const R qr = k_f *
                  (kc_fast ? (ge[1] * inv_ge[5] * ge[3] * inv_ge[2])
@@ -7460,7 +7450,7 @@ productionRate(
 
   {
     // reaction 2:  H2 + O <=> H + OH
-    const R k_f = 668700000.0 * PELE_KEXP(55, -(9651.75065250633) * invT);
+    const R k_f = 668700000.0 * PELE_KEXP(54, -(9651.75065250633) * invT);
     const R qf = k_f * (sc[1] * sc[3]);
     const R qr = k_f *
                  (kc_fast ? (ge[1] * inv_ge[5] * ge[3] * inv_ge[2])
@@ -7476,7 +7466,7 @@ productionRate(
   {
     // reaction 3:  H2 + OH <=> H + H2O
     const R k_f =
-      225.6 * PELE_KEXP(56, (1.51) * logT - (1729.56553663526) * invT);
+      225.6 * PELE_KEXP(55, (1.51) * logT - (1729.56553663526) * invT);
     const R qf = k_f * (sc[1] * sc[5]);
     const R qr = k_f *
                  (kc_fast ? (ge[1] * ge[5] * inv_ge[2] * inv_ge[6])
@@ -7492,7 +7482,7 @@ productionRate(
   {
     // reaction 4:  2 OH <=> H2O + O
     const R k_f =
-      0.03161 * PELE_KEXP(57, (2.42) * logT - (-970.20726058562) * invT);
+      0.03161 * PELE_KEXP(56, (2.42) * logT - (-970.20726058562) * invT);
     const R qf = k_f * ((sc[5] * sc[5]));
     const R qr = k_f *
                  (kc_fast ? (ge[5] * ge[5] * inv_ge[3] * inv_ge[6])
@@ -7507,7 +7497,7 @@ productionRate(
   {
     // reaction 13:  H + HO2 <=> H2 + O2
     const R k_f =
-      2.945 * PELE_KEXP(58, (2.087) * logT - (-732.184421240704) * invT);
+      2.945 * PELE_KEXP(57, (2.087) * logT - (-732.184421240704) * invT);
     const R qf = k_f * (sc[2] * sc[7]);
     const R qr = k_f *
                  (kc_fast ? (inv_ge[1] * ge[7] * inv_ge[4] * ge[2])
@@ -7522,7 +7512,7 @@ productionRate(
 
   {
     // reaction 14:  H + HO2 <=> 2 OH
-    const R k_f = 58880000.0 * PELE_KEXP(59, -(150.96586004963) * invT);
+    const R k_f = 58880000.0 * PELE_KEXP(58, -(150.96586004963) * invT);
     const R qf = k_f * (sc[2] * sc[7]);
     const R qr = k_f *
                  (kc_fast ? (inv_ge[5] * ge[7] * inv_ge[5] * ge[2])
@@ -7551,7 +7541,7 @@ productionRate(
 
   {
     // reaction 16:  HO2 + O <=> O2 + OH
-    const R k_f = 16090000.0 * PELE_KEXP(60, -(-223.932692406951) * invT);
+    const R k_f = 16090000.0 * PELE_KEXP(59, -(-223.932692406951) * invT);
     const R qf = k_f * (sc[3] * sc[7]);
     const R qr = k_f *
                  (kc_fast ? (inv_ge[5] * ge[7] * inv_ge[4] * ge[3])
@@ -7566,7 +7556,7 @@ productionRate(
 
   {
     // reaction 17:  HO2 + OH <=> H2O + O2
-    const R k_f = 7347000.0 * PELE_KEXP(61, -(-550.018950114151) * invT);
+    const R k_f = 7347000.0 * PELE_KEXP(60, -(-550.018950114151) * invT);
     const R qf = k_f * (sc[5] * sc[7]);
     const R qr = k_f *
                  (kc_fast ? (ge[5] * inv_ge[4] * ge[7] * inv_ge[6])
@@ -7581,7 +7571,7 @@ productionRate(
 
   {
     // reaction 18:  HO2 + OH <=> H2O + O2
-    const R k_f = 453400000.0 * PELE_KEXP(62, -(5500.18950114151) * invT);
+    const R k_f = 453400000.0 * PELE_KEXP(61, -(5500.18950114151) * invT);
     const R qf = k_f * (sc[5] * sc[7]);
     const R qr = k_f *
                  (kc_fast ? (ge[5] * inv_ge[4] * ge[7] * inv_ge[6])
@@ -7596,7 +7586,7 @@ productionRate(
 
   {
     // reaction 20:  CO + O2 <=> CO2 + O
-    const R k_f = 1533000.0 * PELE_KEXP(63, -(24003.5717478911) * invT);
+    const R k_f = 1533000.0 * PELE_KEXP(62, -(24003.5717478911) * invT);
     const R qf = k_f * (sc[4] * sc[8]);
     const R qr = k_f *
                  (kc_fast ? (ge[4] * ge[8] * inv_ge[9] * inv_ge[3])
@@ -7612,7 +7602,7 @@ productionRate(
   {
     // reaction 21:  CO + OH <=> CO2 + H
     const R k_f =
-      0.06187 * PELE_KEXP(64, (2.053) * logT - (-179.146153925561) * invT);
+      0.06187 * PELE_KEXP(63, (2.053) * logT - (-179.146153925561) * invT);
     const R qf = k_f * (sc[5] * sc[8]);
     const R qr = k_f *
                  (kc_fast ? (ge[5] * ge[8] * inv_ge[9] * inv_ge[2])
@@ -7628,7 +7618,7 @@ productionRate(
   {
     // reaction 22:  CO + OH <=> CO2 + H
     const R k_f =
-      5017000.0 * PELE_KEXP(65, (-0.664) * logT - (167.06888512159) * invT);
+      5017000.0 * PELE_KEXP(64, (-0.664) * logT - (167.06888512159) * invT);
     const R qf = k_f * (sc[5] * sc[8]);
     const R qr = k_f *
                  (kc_fast ? (ge[5] * ge[8] * inv_ge[9] * inv_ge[2])
@@ -7644,7 +7634,7 @@ productionRate(
   {
     // reaction 23:  CO + HO2 <=> CO2 + OH
     const R k_f =
-      0.157 * PELE_KEXP(66, (2.18) * logT - (9029.77130910185) * invT);
+      0.157 * PELE_KEXP(65, (2.18) * logT - (9029.77130910185) * invT);
     const R qf = k_f * (sc[7] * sc[8]);
     const R qr = k_f *
                  (kc_fast ? (inv_ge[5] * ge[7] * ge[8] * inv_ge[9])
@@ -7720,7 +7710,7 @@ productionRate(
   {
     // reaction 29:  HCO + O2 <=> CO + HO2
     const R k_f =
-      75620.0 * PELE_KEXP(67, (0.521) * logT - (-262.177376952857) * invT);
+      75620.0 * PELE_KEXP(66, (0.521) * logT - (-262.177376952857) * invT);
     const R qf = k_f * (sc[4] * sc[15]);
     const R qr = k_f *
                  (kc_fast ? (ge[4] * inv_ge[7] * ge[15] * inv_ge[8])
@@ -7765,7 +7755,7 @@ productionRate(
 
   {
     // reaction 32:  CH + H2 <=> CH2 + H
-    const R k_f = 161200000.0 * PELE_KEXP(68, -(1670.6888512159) * invT);
+    const R k_f = 161200000.0 * PELE_KEXP(67, -(1670.6888512159) * invT);
     const R qf = k_f * (sc[1] * sc[10]);
     const R qr = k_f *
                  (kc_fast ? (ge[1] * inv_ge[2] * ge[10] * inv_ge[11])
@@ -7780,7 +7770,7 @@ productionRate(
 
   {
     // reaction 34:  CH + H2O <=> CH2O + H
-    const R k_f = 3430000.0 * PELE_KEXP(69, -(-444.846067612909) * invT);
+    const R k_f = 3430000.0 * PELE_KEXP(68, -(-444.846067612909) * invT);
     const R qf = k_f * (sc[6] * sc[10]);
     const R qr = k_f *
                  (kc_fast ? (inv_ge[16] * inv_ge[2] * ge[6] * ge[10])
@@ -7796,7 +7786,7 @@ productionRate(
   {
     // reaction 35:  CH + O2 <=> HCO + O
     const R k_f =
-      184.0 * PELE_KEXP(70, (1.43) * logT - (603.863440198519) * invT);
+      184.0 * PELE_KEXP(69, (1.43) * logT - (603.863440198519) * invT);
     const R qf = k_f * (sc[4] * sc[10]);
     const R qr = k_f *
                  (kc_fast ? (ge[4] * inv_ge[15] * inv_ge[3] * ge[10])
@@ -7812,7 +7802,7 @@ productionRate(
   {
     // reaction 36:  CH + O2 <=> CO2 + H
     const R k_f =
-      278.1 * PELE_KEXP(71, (1.43) * logT - (603.863440198519) * invT);
+      278.1 * PELE_KEXP(69, (1.43) * logT - (603.863440198519) * invT);
     const R qf = k_f * (sc[4] * sc[10]);
     const R qr = k_f *
                  (kc_fast ? (ge[4] * inv_ge[2] * inv_ge[9] * ge[10])
@@ -7828,7 +7818,7 @@ productionRate(
   {
     // reaction 37:  CH + O2 <=> CO + OH
     const R k_f =
-      184.0 * PELE_KEXP(72, (1.43) * logT - (603.863440198519) * invT);
+      184.0 * PELE_KEXP(69, (1.43) * logT - (603.863440198519) * invT);
     const R qf = k_f * (sc[4] * sc[10]);
     const R qr = k_f *
                  (kc_fast ? (inv_ge[5] * ge[4] * inv_ge[8] * ge[10])
@@ -7844,7 +7834,7 @@ productionRate(
   {
     // reaction 38:  CH + O2 => CO + H + O
     const R k_f =
-      278.9 * PELE_KEXP(73, (1.43) * logT - (603.863440198519) * invT);
+      278.9 * PELE_KEXP(69, (1.43) * logT - (603.863440198519) * invT);
     const R qf = k_f * (sc[4] * sc[10]);
     const R qr = pele::physics::pack::splat<R>(0.0);
     const R qdot = qf - qr;
@@ -7858,7 +7848,7 @@ productionRate(
   {
     // reaction 39:  CH + CO2 <=> CO + HCO
     const R k_f =
-      63.8 * PELE_KEXP(74, (1.51) * logT - (-359.801966451618) * invT);
+      63.8 * PELE_KEXP(70, (1.51) * logT - (-359.801966451618) * invT);
     const R qf = k_f * (sc[9] * sc[10]);
     const R qr = k_f *
                  (kc_fast ? (inv_ge[15] * inv_ge[8] * ge[9] * ge[10])
@@ -7886,7 +7876,7 @@ productionRate(
   {
     // reaction 42:  CH2 + OH <=> CH2O + H
     const R k_f =
-      28990000.0 * PELE_KEXP(75, (0.12) * logT - (-81.5215644268001) * invT);
+      28990000.0 * PELE_KEXP(71, (0.12) * logT - (-81.5215644268001) * invT);
     const R qf = k_f * (sc[5] * sc[11]);
     const R qr = k_f *
                  (kc_fast ? (ge[5] * inv_ge[16] * inv_ge[2] * ge[11])
@@ -7902,7 +7892,7 @@ productionRate(
   {
     // reaction 43:  CH2 + OH <=> CH + H2O
     const R k_f =
-      0.863 * PELE_KEXP(76, (2.02) * logT - (3409.81555898764) * invT);
+      0.863 * PELE_KEXP(72, (2.02) * logT - (3409.81555898764) * invT);
     const R qf = k_f * (sc[5] * sc[11]);
     const R qr = k_f *
                  (kc_fast ? (ge[5] * inv_ge[6] * inv_ge[10] * ge[11])
@@ -7932,7 +7922,7 @@ productionRate(
 
   {
     // reaction 45:  CH2 + H2 <=> CH3 + H
-    const R k_f = 1.265 * (T * T) * PELE_KEXP(77, -(3638.27722719608) * invT);
+    const R k_f = 1.265 * (T * T) * PELE_KEXP(73, -(3638.27722719608) * invT);
     const R qf = k_f * (sc[1] * sc[11]);
     const R qr = k_f *
                  (kc_fast ? (ge[1] * inv_ge[13] * ge[11] * inv_ge[2])
@@ -7947,7 +7937,7 @@ productionRate(
 
   {
     // reaction 46:  CH2 + O2 => CO + H + OH
-    const R k_f = 2643000.0 * PELE_KEXP(78, -(503.219533498766) * invT);
+    const R k_f = 2643000.0 * PELE_KEXP(74, -(503.219533498766) * invT);
     const R qf = k_f * (sc[4] * sc[11]);
     const R qr = pele::physics::pack::splat<R>(0.0);
     const R qdot = qf - qr;
@@ -7960,7 +7950,7 @@ productionRate(
 
   {
     // reaction 47:  CH2 + O2 => CO2 + 2 H
-    const R k_f = 1844000.0 * PELE_KEXP(79, -(503.219533498766) * invT);
+    const R k_f = 1844000.0 * PELE_KEXP(74, -(503.219533498766) * invT);
     const R qf = k_f * (sc[4] * sc[11]);
     const R qr = pele::physics::pack::splat<R>(0.0);
     const R qdot = qf - qr;
@@ -7972,7 +7962,7 @@ productionRate(
 
   {
     // reaction 48:  CH2 + O2 <=> CH2O + O
-    const R k_f = 1600000.0 * PELE_KEXP(80, -(503.219533498766) * invT);
+    const R k_f = 1600000.0 * PELE_KEXP(74, -(503.219533498766) * invT);
     const R qf = k_f * (sc[4] * sc[11]);
     const R qr = k_f *
                  (kc_fast ? (ge[4] * inv_ge[16] * inv_ge[3] * ge[11])
@@ -7987,7 +7977,7 @@ productionRate(
 
   {
     // reaction 49:  CH2 + O2 <=> CO2 + H2
-    const R k_f = 1836000.0 * PELE_KEXP(81, -(503.219533498766) * invT);
+    const R k_f = 1836000.0 * PELE_KEXP(74, -(503.219533498766) * invT);
     const R qf = k_f * (sc[4] * sc[11]);
     const R qr = k_f *
                  (kc_fast ? (inv_ge[1] * ge[4] * ge[11] * inv_ge[9])
@@ -8002,7 +7992,7 @@ productionRate(
 
   {
     // reaction 50:  CH2 + O2 <=> CO + H2O
-    const R k_f = 520000.0 * PELE_KEXP(82, -(503.219533498766) * invT);
+    const R k_f = 520000.0 * PELE_KEXP(74, -(503.219533498766) * invT);
     const R qf = k_f * (sc[4] * sc[11]);
     const R qr = k_f *
                  (kc_fast ? (ge[4] * inv_ge[8] * inv_ge[6] * ge[11])
@@ -8017,7 +8007,7 @@ productionRate(
 
   {
     // reaction 51:  CH2(S) + N2 <=> CH2 + N2
-    const R k_f = 12000000.0 * PELE_KEXP(83, -(237.016400277919) * invT);
+    const R k_f = 12000000.0 * PELE_KEXP(75, -(237.016400277919) * invT);
     const R qf = k_f * (sc[0] * sc[12]);
     const R qr =
       k_f * (kc_fast ? (inv_ge[11] * ge[12]) : exp(-(-g_RT[11] + g_RT[12]))) *
@@ -8031,7 +8021,7 @@ productionRate(
 
   {
     // reaction 52:  CH2(S) + HE <=> CH2 + HE
-    const R k_f = 6620000.0 * PELE_KEXP(84, -(379.930747791568) * invT);
+    const R k_f = 6620000.0 * PELE_KEXP(76, -(379.930747791568) * invT);
     const R qf = k_f * (sc[12] * sc[20]);
     const R qr =
       k_f * (kc_fast ? (inv_ge[11] * ge[12]) : exp(-(-g_RT[11] + g_RT[12]))) *
@@ -8116,7 +8106,7 @@ productionRate(
 
   {
     // reaction 59:  CH2(S) + H2O <=> CH2 + H2O
-    const R k_f = 15100000.0 * PELE_KEXP(85, -(-216.887618937968) * invT);
+    const R k_f = 15100000.0 * PELE_KEXP(77, -(-216.887618937968) * invT);
     const R qf = k_f * (sc[6] * sc[12]);
     const R qr =
       k_f * (kc_fast ? (inv_ge[11] * ge[12]) : exp(-(-g_RT[11] + g_RT[12]))) *
@@ -8131,7 +8121,7 @@ productionRate(
   {
     // reaction 60:  CH2(S) + H2O <=> CH2O + H2
     const R k_f =
-      6.67e+15 * PELE_KEXP(86, (-3.134) * logT - (1660.62446054593) * invT);
+      6.67e+15 * PELE_KEXP(78, (-3.134) * logT - (1660.62446054593) * invT);
     const R qf = k_f * (sc[6] * sc[12]);
     const R qr = k_f *
                  (kc_fast ? (inv_ge[1] * inv_ge[16] * ge[6] * ge[12])
@@ -8190,7 +8180,7 @@ productionRate(
   {
     // reaction 66:  CH2O + H <=> H2 + HCO
     const R k_f =
-      71.49 * PELE_KEXP(87, (1.9) * logT - (1379.82796085362) * invT);
+      71.49 * PELE_KEXP(79, (1.9) * logT - (1379.82796085362) * invT);
     const R qf = k_f * (sc[2] * sc[16]);
     const R qr = k_f *
                  (kc_fast ? (inv_ge[1] * inv_ge[15] * ge[16] * ge[2])
@@ -8206,7 +8196,7 @@ productionRate(
   {
     // reaction 67:  CH2O + O <=> HCO + OH
     const R k_f =
-      424400.0 * PELE_KEXP(88, (0.57) * logT - (1389.89235152359) * invT);
+      424400.0 * PELE_KEXP(80, (0.57) * logT - (1389.89235152359) * invT);
     const R qf = k_f * (sc[3] * sc[16]);
     const R qr = k_f *
                  (kc_fast ? (inv_ge[5] * inv_ge[15] * ge[16] * ge[3])
@@ -8222,7 +8212,7 @@ productionRate(
   {
     // reaction 68:  CH2O + OH <=> H2O + HCO
     const R k_f =
-      83.38 * PELE_KEXP(89, (1.63) * logT - (-530.896607841198) * invT);
+      83.38 * PELE_KEXP(81, (1.63) * logT - (-530.896607841198) * invT);
     const R qf = k_f * (sc[5] * sc[16]);
     const R qr = k_f *
                  (kc_fast ? (ge[5] * inv_ge[15] * ge[16] * inv_ge[6])
@@ -8238,7 +8228,7 @@ productionRate(
   {
     // reaction 69:  CH2O + O2 <=> HCO + HO2
     const R k_f =
-      0.3297 * PELE_KEXP(90, (2.5) * logT - (18347.384191365) * invT);
+      0.3297 * PELE_KEXP(82, (2.5) * logT - (18347.384191365) * invT);
     const R qf = k_f * (sc[4] * sc[16]);
     const R qr = k_f *
                  (kc_fast ? (ge[4] * inv_ge[7] * inv_ge[15] * ge[16])
@@ -8254,7 +8244,7 @@ productionRate(
   {
     // reaction 70:  CH2 + CH2O <=> CH3 + HCO
     const R k_f =
-      7.4e-08 * PELE_KEXP(91, (4.21) * logT - (563.605877518618) * invT);
+      7.4e-08 * PELE_KEXP(83, (4.21) * logT - (563.605877518618) * invT);
     const R qf = k_f * (sc[11] * sc[16]);
     const R qr = k_f *
                  (kc_fast ? (inv_ge[15] * inv_ge[13] * ge[11] * ge[16])
@@ -8269,7 +8259,7 @@ productionRate(
 
   {
     // reaction 71:  CH2(S) + CH2O <=> CH3 + HCO
-    const R k_f = 13300000.0 * PELE_KEXP(92, -(-276.770743424321) * invT);
+    const R k_f = 13300000.0 * PELE_KEXP(84, -(-276.770743424321) * invT);
     const R qf = k_f * (sc[12] * sc[16]);
     const R qr = k_f *
                  (kc_fast ? (inv_ge[15] * inv_ge[13] * ge[16] * ge[12])
@@ -8313,7 +8303,7 @@ productionRate(
   {
     // reaction 76:  CH3 + OH <=> CH2 + H2O
     const R k_f =
-      0.04464 * PELE_KEXP(93, (2.57) * logT - (2011.87169492807) * invT);
+      0.04464 * PELE_KEXP(85, (2.57) * logT - (2011.87169492807) * invT);
     const R qf = k_f * (sc[5] * sc[13]);
     const R qr = k_f *
                  (kc_fast ? (ge[5] * ge[13] * inv_ge[11] * inv_ge[6])
@@ -8329,7 +8319,7 @@ productionRate(
   {
     // reaction 77:  CH3 + OH <=> CH2(S) + H2O
     const R k_f =
-      7810000000.0 * PELE_KEXP(94, (-0.91) * logT - (274.757865290326) * invT);
+      7810000000.0 * PELE_KEXP(86, (-0.91) * logT - (274.757865290326) * invT);
     const R qf = k_f * (sc[5] * sc[13]);
     const R qr = k_f *
                  (kc_fast ? (ge[5] * ge[13] * inv_ge[12] * inv_ge[6])
@@ -8345,7 +8335,7 @@ productionRate(
   {
     // reaction 78:  CH3 + OH <=> CH2O + H2
     const R k_f =
-      2735.0 * PELE_KEXP(95, (0.734) * logT - (-1095.50892442681) * invT);
+      2735.0 * PELE_KEXP(87, (0.734) * logT - (-1095.50892442681) * invT);
     const R qf = k_f * (sc[5] * sc[13]);
     const R qr = k_f *
                  (kc_fast ? (inv_ge[1] * ge[5] * ge[13] * inv_ge[16])
@@ -8361,7 +8351,7 @@ productionRate(
   {
     // reaction 79:  CH3 + HO2 <=> CH4 + O2
     const R k_f =
-      0.1269 * PELE_KEXP(96, (2.228) * logT - (-1520.72943023327) * invT);
+      0.1269 * PELE_KEXP(88, (2.228) * logT - (-1520.72943023327) * invT);
     const R qf = k_f * (sc[7] * sc[13]);
     const R qr = k_f *
                  (kc_fast ? (inv_ge[4] * ge[7] * ge[13] * inv_ge[14])
@@ -8376,7 +8366,7 @@ productionRate(
 
   {
     // reaction 80:  CH3 + HO2 <=> CH3O + OH
-    const R k_f = 8821000.0 * PELE_KEXP(97, -(-296.899524764272) * invT);
+    const R k_f = 8821000.0 * PELE_KEXP(89, -(-296.899524764272) * invT);
     const R qf = k_f * (sc[7] * sc[13]);
     const R qr = k_f *
                  (kc_fast ? (inv_ge[5] * ge[7] * inv_ge[18] * ge[13])
@@ -8391,7 +8381,7 @@ productionRate(
 
   {
     // reaction 81:  CH3 + O2 <=> CH3O + O
-    const R k_f = 8104000.0 * PELE_KEXP(98, -(14239.6031394146) * invT);
+    const R k_f = 8104000.0 * PELE_KEXP(90, -(14239.6031394146) * invT);
     const R qf = k_f * (sc[4] * sc[13]);
     const R qr = k_f *
                  (kc_fast ? (ge[4] * inv_ge[18] * ge[13] * inv_ge[3])
@@ -8407,7 +8397,7 @@ productionRate(
   {
     // reaction 82:  CH3 + O2 <=> CH2O + OH
     const R k_f =
-      9.977e-05 * PELE_KEXP(99, (2.86) * logT - (4915.44840321594) * invT);
+      9.977e-05 * PELE_KEXP(91, (2.86) * logT - (4915.44840321594) * invT);
     const R qf = k_f * (sc[4] * sc[13]);
     const R qr = k_f *
                  (kc_fast ? (inv_ge[5] * ge[4] * ge[13] * inv_ge[16])
@@ -8438,7 +8428,7 @@ productionRate(
   {
     // reaction 84:  CH2O + CH3 <=> CH4 + HCO
     const R k_f =
-      3.213e-05 * PELE_KEXP(100, (3.36) * logT - (2168.87618937968) * invT);
+      3.213e-05 * PELE_KEXP(92, (3.36) * logT - (2168.87618937968) * invT);
     const R qf = k_f * (sc[13] * sc[16]);
     const R qr = k_f *
                  (kc_fast ? (inv_ge[15] * ge[13] * ge[16] * inv_ge[14])
@@ -8454,7 +8444,7 @@ productionRate(
   {
     // reaction 87:  CH3O + H <=> CH2OH + H
     const R k_f =
-      12.9 * PELE_KEXP(101, (1.82) * logT - (-353.763332049632) * invT);
+      12.9 * PELE_KEXP(93, (1.82) * logT - (-353.763332049632) * invT);
     const R qf = k_f * (sc[2] * sc[18]);
     const R qr =
       k_f * (kc_fast ? (ge[18] * inv_ge[17]) : exp(-(-g_RT[17] + g_RT[18]))) *
@@ -8468,7 +8458,7 @@ productionRate(
 
   {
     // reaction 88:  CH3O + H <=> CH2O + H2
-    const R k_f = 37900000.0 * PELE_KEXP(102, -(299.918841965264) * invT);
+    const R k_f = 37900000.0 * PELE_KEXP(94, -(299.918841965264) * invT);
     const R qf = k_f * (sc[2] * sc[18]);
     const R qr = k_f *
                  (kc_fast ? (inv_ge[1] * ge[18] * inv_ge[16] * ge[2])
@@ -8483,8 +8473,8 @@ productionRate(
 
   {
     // reaction 89:  CH3O + H <=> CH3 + OH
-    const R k_f = 388000000.0 *
-                  PELE_KEXP(103, (-0.264) * logT - (-13.0837078709679) * invT);
+    const R k_f =
+      388000000.0 * PELE_KEXP(95, (-0.264) * logT - (-13.0837078709679) * invT);
     const R qf = k_f * (sc[2] * sc[18]);
     const R qr = k_f *
                  (kc_fast ? (inv_ge[5] * ge[18] * inv_ge[13] * ge[2])
@@ -8500,7 +8490,7 @@ productionRate(
   {
     // reaction 90:  CH3O + H <=> CH2(S) + H2O
     const R k_f =
-      197000.0 * PELE_KEXP(104, (0.414) * logT - (122.2823466402) * invT);
+      197000.0 * PELE_KEXP(96, (0.414) * logT - (122.2823466402) * invT);
     const R qf = k_f * (sc[2] * sc[18]);
     const R qr = k_f *
                  (kc_fast ? (ge[18] * ge[2] * inv_ge[12] * inv_ge[6])
@@ -8545,7 +8535,7 @@ productionRate(
 
   {
     // reaction 93:  CH3O + O2 <=> CH2O + HO2
-    const R k_f = 63200.0 * PELE_KEXP(105, -(1309.88044569729) * invT);
+    const R k_f = 63200.0 * PELE_KEXP(97, -(1309.88044569729) * invT);
     const R qf = k_f * (sc[4] * sc[18]);
     const R qr = k_f *
                  (kc_fast ? (ge[4] * inv_ge[7] * ge[18] * inv_ge[16])
@@ -8575,7 +8565,7 @@ productionRate(
 
   {
     // reaction 95:  CH3O + CO <=> CH3 + CO2
-    const R k_f = 6000000.0 * PELE_KEXP(106, -(5535.41486848642) * invT);
+    const R k_f = 6000000.0 * PELE_KEXP(98, -(5535.41486848642) * invT);
     const R qf = k_f * (sc[8] * sc[18]);
     const R qr = k_f *
                  (kc_fast ? (ge[18] * inv_ge[13] * ge[8] * inv_ge[9])
@@ -8606,7 +8596,7 @@ productionRate(
   {
     // reaction 99:  CH2OH + H <=> CH3 + OH
     const R k_f =
-      20060000.0 * PELE_KEXP(107, (0.198) * logT - (-121.275907573203) * invT);
+      20060000.0 * PELE_KEXP(99, (0.198) * logT - (-121.275907573203) * invT);
     const R qf = k_f * (sc[2] * sc[17]);
     const R qr = k_f *
                  (kc_fast ? (inv_ge[5] * ge[17] * ge[2] * inv_ge[13])
@@ -8622,7 +8612,7 @@ productionRate(
   {
     // reaction 100:  CH2OH + H <=> CH2(S) + H2O
     const R k_f =
-      128000.0 * PELE_KEXP(108, (0.516) * logT - (108.192199702235) * invT);
+      128000.0 * PELE_KEXP(100, (0.516) * logT - (108.192199702235) * invT);
     const R qf = k_f * (sc[2] * sc[17]);
     const R qr = k_f *
                  (kc_fast ? (ge[17] * ge[2] * inv_ge[12] * inv_ge[6])
@@ -8667,7 +8657,7 @@ productionRate(
 
   {
     // reaction 103:  CH2OH + O2 <=> CH2O + HO2
-    const R k_f = 72980000.0 * PELE_KEXP(109, -(1880.02817715139) * invT);
+    const R k_f = 72980000.0 * PELE_KEXP(101, -(1880.02817715139) * invT);
     const R qf = k_f * (sc[4] * sc[17]);
     const R qr = k_f *
                  (kc_fast ? (ge[4] * inv_ge[7] * ge[17] * inv_ge[16])
@@ -8698,7 +8688,7 @@ productionRate(
   {
     // reaction 105:  CH4 + H <=> CH3 + H2
     const R k_f =
-      0.4781 * PELE_KEXP(110, (2.5) * logT - (4824.86888718617) * invT);
+      0.4781 * PELE_KEXP(102, (2.5) * logT - (4824.86888718617) * invT);
     const R qf = k_f * (sc[2] * sc[14]);
     const R qr = k_f *
                  (kc_fast ? (inv_ge[1] * ge[14] * ge[2] * inv_ge[13])
@@ -8714,7 +8704,7 @@ productionRate(
   {
     // reaction 106:  CH4 + O <=> CH3 + OH
     const R k_f =
-      678.6 * PELE_KEXP(111, (1.56) * logT - (4269.81774173703) * invT);
+      678.6 * PELE_KEXP(103, (1.56) * logT - (4269.81774173703) * invT);
     const R qf = k_f * (sc[3] * sc[14]);
     const R qr = k_f *
                  (kc_fast ? (inv_ge[5] * ge[14] * ge[3] * inv_ge[13])
@@ -8730,7 +8720,7 @@ productionRate(
   {
     // reaction 107:  CH4 + OH <=> CH3 + H2O
     const R k_f =
-      0.9839 * PELE_KEXP(112, (2.182) * logT - (1230.87497893798) * invT);
+      0.9839 * PELE_KEXP(104, (2.182) * logT - (1230.87497893798) * invT);
     const R qf = k_f * (sc[5] * sc[14]);
     const R qr = k_f *
                  (kc_fast ? (ge[5] * inv_ge[13] * inv_ge[6] * ge[14])
@@ -8745,7 +8735,7 @@ productionRate(
 
   {
     // reaction 108:  CH2 + CH4 <=> 2 CH3
-    const R k_f = 2.483 * (T * T) * PELE_KEXP(113, -(4161.62554203479) * invT);
+    const R k_f = 2.483 * (T * T) * PELE_KEXP(105, -(4161.62554203479) * invT);
     const R qf = k_f * (sc[11] * sc[14]);
     const R qr = k_f *
                  (kc_fast ? (inv_ge[13] * inv_ge[13] * ge[11] * ge[14])
@@ -8759,7 +8749,7 @@ productionRate(
 
   {
     // reaction 109:  CH2(S) + CH4 <=> 2 CH3
-    const R k_f = 18670000.0 * PELE_KEXP(114, -(-250.100108148887) * invT);
+    const R k_f = 18670000.0 * PELE_KEXP(106, -(-250.100108148887) * invT);
     const R qf = k_f * (sc[12] * sc[14]);
     const R qr = k_f *
                  (kc_fast ? (inv_ge[13] * inv_ge[13] * ge[12] * ge[14])
@@ -8774,7 +8764,7 @@ productionRate(
   {
     // reaction 110:  CH3OH + H <=> CH2OH + H2
     const R k_f =
-      1.55 * PELE_KEXP(115, (2.351) * logT - (2975.0338820447) * invT);
+      1.55 * PELE_KEXP(107, (2.351) * logT - (2975.0338820447) * invT);
     const R qf = k_f * (sc[2] * sc[19]);
     const R qr = k_f *
                  (kc_fast ? (inv_ge[1] * inv_ge[17] * ge[19] * ge[2])
@@ -8790,7 +8780,7 @@ productionRate(
   {
     // reaction 111:  CH3OH + H <=> CH3O + H2
     const R k_f =
-      5.49 * PELE_KEXP(116, (2.147) * logT - (5602.84628597526) * invT);
+      5.49 * PELE_KEXP(108, (2.147) * logT - (5602.84628597526) * invT);
     const R qf = k_f * (sc[2] * sc[19]);
     const R qr = k_f *
                  (kc_fast ? (inv_ge[1] * inv_ge[18] * ge[19] * ge[2])
@@ -8805,7 +8795,7 @@ productionRate(
 
   {
     // reaction 112:  CH3OH + O <=> CH2OH + OH
-    const R k_f = 24700000.0 * PELE_KEXP(117, -(2670.08284474445) * invT);
+    const R k_f = 24700000.0 * PELE_KEXP(109, -(2670.08284474445) * invT);
     const R qf = k_f * (sc[3] * sc[19]);
     const R qr = k_f *
                  (kc_fast ? (inv_ge[5] * inv_ge[17] * ge[19] * ge[3])
@@ -8820,7 +8810,7 @@ productionRate(
 
   {
     // reaction 113:  CH3OH + O <=> CH3O + OH
-    const R k_f = 8200000.0 * PELE_KEXP(118, -(4549.10458282884) * invT);
+    const R k_f = 8200000.0 * PELE_KEXP(110, -(4549.10458282884) * invT);
     const R qf = k_f * (sc[3] * sc[19]);
     const R qr = k_f *
                  (kc_fast ? (inv_ge[5] * inv_ge[18] * ge[19] * ge[3])
@@ -8836,7 +8826,7 @@ productionRate(
   {
     // reaction 114:  CH3OH + OH <=> CH2OH + H2O
     const R k_f =
-      0.142 * PELE_KEXP(119, (2.37) * logT - (-485.707493733009) * invT);
+      0.142 * PELE_KEXP(111, (2.37) * logT - (-485.707493733009) * invT);
     const R qf = k_f * (sc[5] * sc[19]);
     const R qr = k_f *
                  (kc_fast ? (ge[5] * inv_ge[17] * ge[19] * inv_ge[6])
@@ -8852,7 +8842,7 @@ productionRate(
   {
     // reaction 115:  CH3OH + OH <=> CH3O + H2O
     const R k_f =
-      0.016 * PELE_KEXP(120, (2.7) * logT - (26.8216011354842) * invT);
+      0.016 * PELE_KEXP(112, (2.7) * logT - (26.8216011354842) * invT);
     const R qf = k_f * (sc[5] * sc[19]);
     const R qr = k_f *
                  (kc_fast ? (ge[5] * inv_ge[18] * ge[19] * inv_ge[6])
@@ -8868,7 +8858,7 @@ productionRate(
   {
     // reaction 116:  CH3OH + O2 <=> CH2OH + HO2
     const R k_f =
-      0.358 * PELE_KEXP(121, (2.27) * logT - (21517.6672524072) * invT);
+      0.358 * PELE_KEXP(113, (2.27) * logT - (21517.6672524072) * invT);
     const R qf = k_f * (sc[4] * sc[19]);
     const R qr = k_f *
                  (kc_fast ? (ge[4] * inv_ge[7] * inv_ge[17] * ge[19])
@@ -8883,7 +8873,7 @@ productionRate(
 
   {
     // reaction 117:  CH + CH3OH <=> CH2O + CH3
-    const R k_f = 9040000000000.0 * PELE_KEXP(122, (-1.93) * logT);
+    const R k_f = 9040000000000.0 * PELE_KEXP(114, (-1.93) * logT);
     const R qf = k_f * (sc[10] * sc[19]);
     const R qr = k_f *
                  (kc_fast ? (inv_ge[13] * inv_ge[16] * ge[19] * ge[10])
@@ -8899,7 +8889,7 @@ productionRate(
   {
     // reaction 118:  CH2 + CH3OH <=> CH2OH + CH3
     const R k_f =
-      3.2e-05 * PELE_KEXP(123, (3.2) * logT - (3610.60015285364) * invT);
+      3.2e-05 * PELE_KEXP(115, (3.2) * logT - (3610.60015285364) * invT);
     const R qf = k_f * (sc[11] * sc[19]);
     const R qr = k_f *
                  (kc_fast ? (inv_ge[17] * inv_ge[13] * ge[19] * ge[11])
@@ -8915,7 +8905,7 @@ productionRate(
   {
     // reaction 119:  CH2 + CH3OH <=> CH3 + CH3O
     const R k_f =
-      1.45e-05 * PELE_KEXP(124, (3.1) * logT - (3492.34356248143) * invT);
+      1.45e-05 * PELE_KEXP(116, (3.1) * logT - (3492.34356248143) * invT);
     const R qf = k_f * (sc[11] * sc[19]);
     const R qr = k_f *
                  (kc_fast ? (inv_ge[18] * inv_ge[13] * ge[11] * ge[19])
@@ -8930,7 +8920,7 @@ productionRate(
 
   {
     // reaction 120:  CH2(S) + CH3OH <=> CH3 + CH3O
-    const R k_f = 7000000.0 * PELE_KEXP(125, -(-276.770743424321) * invT);
+    const R k_f = 7000000.0 * PELE_KEXP(84, -(-276.770743424321) * invT);
     const R qf = k_f * (sc[12] * sc[19]);
     const R qr = k_f *
                  (kc_fast ? (inv_ge[18] * inv_ge[13] * ge[12] * ge[19])
@@ -8945,7 +8935,7 @@ productionRate(
 
   {
     // reaction 121:  CH2(S) + CH3OH <=> CH2OH + CH3
-    const R k_f = 20000000.0 * PELE_KEXP(126, -(-276.770743424321) * invT);
+    const R k_f = 20000000.0 * PELE_KEXP(84, -(-276.770743424321) * invT);
     const R qf = k_f * (sc[12] * sc[19]);
     const R qr = k_f *
                  (kc_fast ? (inv_ge[17] * inv_ge[13] * ge[19] * ge[12])
@@ -8961,7 +8951,7 @@ productionRate(
   {
     // reaction 122:  CH3 + CH3OH <=> CH2OH + CH4
     const R k_f =
-      0.000665 * PELE_KEXP(127, (3.03) * logT - (4388.07433210924) * invT);
+      0.000665 * PELE_KEXP(117, (3.03) * logT - (4388.07433210924) * invT);
     const R qf = k_f * (sc[13] * sc[19]);
     const R qr = k_f *
                  (kc_fast ? (inv_ge[17] * ge[13] * ge[19] * inv_ge[14])
@@ -8977,7 +8967,7 @@ productionRate(
   {
     // reaction 123:  CH3 + CH3OH <=> CH3O + CH4
     const R k_f =
-      0.0215 * PELE_KEXP(128, (2.27) * logT - (4383.04213677425) * invT);
+      0.0215 * PELE_KEXP(118, (2.27) * logT - (4383.04213677425) * invT);
     const R qf = k_f * (sc[13] * sc[19]);
     const R qr = k_f *
                  (kc_fast ? (inv_ge[18] * ge[13] * ge[19] * inv_ge[14])
@@ -16492,7 +16482,13 @@ aJacobian_impl(
     cv_R(c_R, Tb);
   }
   dcvpRdT(dcRdT, Tb);
-  speciesEnthalpy(eh_RT, Tb);
+  if (pele::physics::pack::all(Tb == T)) {
+    for (int k = 0; k < 21; ++k) {
+      eh_RT[k] = h_RT[k];
+    }
+  } else {
+    speciesEnthalpy(eh_RT, Tb);
+  }
   const R dTb = T - Tb;
   const R Tb_T = Tb * invT;
   // e/RT = h/RT - 1 for an ideal gas

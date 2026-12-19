@@ -419,8 +419,15 @@ def kc_exp(mechanism, species_info, reaction, sign):
     return f"(kc_fast ? ({product}) : {exp_form})"
 
 
-def write_gibbs_exp(fstream, mechanism, species_info, g_rt="g_RT", g_rt_qss="g_RT_qss"):
-    """Write kc_fast and the per-species exp(-g/RT) factors used by kc_exp."""
+def write_gibbs_exp(
+    fstream, mechanism, species_info, g_rt="g_RT", g_rt_qss="g_RT_qss", batched=False
+):
+    """Write kc_fast and the per-species exp(-g/RT) factors used by kc_exp.
+
+    batched (productionRate's template, with R its value type): with
+    PELE_EXP_BATCHES, one cell at a time, the species' factors are evaluated
+    together by pack::exp_array (production.batched_exps).
+    """
     t_low, t_high, _ = kc_product_plan(mechanism, species_info)
     if t_low is None:
         cw.writer(fstream, "constexpr bool kc_fast = false;")
@@ -450,10 +457,27 @@ def write_gibbs_exp(fstream, mechanism, species_info, g_rt="g_RT", g_rt_qss="g_R
             f"[[maybe_unused]] amrex::Real ge{sfx}[{n}] = {{}}, inv_ge{sfx}[{n}] = {{}};",
         )
         cw.writer(fstream, "if (kc_fast) {")
+        batch = batched and sfx == ""
+        if batch:
+            cw.writer(fstream, "#ifdef PELE_EXP_BATCHES")
+            cw.writer(fstream, "if constexpr (!pele::physics::pack::is_pack<R>) {")
+            cw.writer(fstream, f"R mg[{n}];")
+            cw.writer(fstream, f"for (int i = 0; i < {n}; ++i) {{")
+            cw.writer(fstream, f"mg[i] = -{src}[i];")
+            cw.writer(fstream, "}")
+            cw.writer(fstream, f"pele::physics::pack::exp_array(mg, ge, {n});")
+            cw.writer(fstream, f"for (int i = 0; i < {n}; ++i) {{")
+            cw.writer(fstream, "inv_ge[i] = 1.0 / ge[i];")
+            cw.writer(fstream, "}")
+            cw.writer(fstream, "} else")
+            cw.writer(fstream, "#endif")
+            cw.writer(fstream, "{")
         cw.writer(fstream, f"for (int i = 0; i < {n}; ++i) {{")
         cw.writer(fstream, f"ge{sfx}[i] = exp(-{src}[i]);")
         cw.writer(fstream, f"inv_ge{sfx}[i] = 1.0 / ge{sfx}[i];")
         cw.writer(fstream, "}")
+        if batch:
+            cw.writer(fstream, "}")
         cw.writer(fstream, "}")
 
 

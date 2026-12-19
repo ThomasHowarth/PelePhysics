@@ -244,8 +244,7 @@ def test_production_batched_exps():
 
     The exp of a T expression is read from kexp, filled after refCinv; one
     of the concentrations (falloff) or of g/RT (Kc) is not; an identifier
-    ending in exp is not an exp; the Gibbs factors' loop has its batched form
-    for one cell at a time.
+    ending in exp is not an exp; an argument met again reads the same value.
     """
     body = cprod.batched_exps(
         "[[maybe_unused]] const R refCinv = 1 / refC;\n"
@@ -253,10 +252,7 @@ def test_production_batched_exps():
         "const R F = exp(-T * 0.0128) + kexp(lnPred);\n"
         "const R redP = exp(lnPred);\n"
         "const R qr = exp(-(g_RT[1] - g_RT[3]));\n"
-        "for (int i = 0; i < 4; ++i) {\n"
-        "ge[i] = exp(-g_RT[i]);\n"
-        "inv_ge[i] = 1.0 / ge[i];\n"
-        "}\n"
+        "const R k_f2 = 3.0 * exp((-0.8)  * logT - (192.7) * invT);\n"
     )
     assert "PELE_KEXP(0, (-0.8) * logT - (192.7) * invT)" in body
     assert "PELE_KEXP(1, -T * 0.0128) + kexp(lnPred)" in body
@@ -264,9 +260,23 @@ def test_production_batched_exps():
     assert "const R qr = exp(-(g_RT[1] - g_RT[3]));" in body
     assert "karg[0] = (-0.8) * logT - (192.7) * invT;" in body
     assert "pele::physics::pack::exp_array(karg, kexp, 2);" in body
-    assert "pele::physics::pack::exp_array(mg, ge, 4);" in body
-    # the in-place form of the Gibbs factors stays, for packs and GPUs
-    assert "ge[i] = exp(-g_RT[i]);" in body
+    assert "k_f2 = 3.0 * PELE_KEXP(0, (-0.8) * logT - (192.7) * invT)" in body
+
+
+def test_gibbs_exp_batched():
+    """The Gibbs factors of productionRate are batched, one cell at a time.
+
+    The in-place form stays besides, for packs and GPUs.
+    """
+    mechanism = ct.Solution("h2o2.yaml")
+    conv = converter.Converter(mechanism, None, "homogeneous")
+    plain, batched = io.StringIO(), io.StringIO()
+    cu.write_gibbs_exp(plain, mechanism, conv.species_info)
+    cu.write_gibbs_exp(batched, mechanism, conv.species_info, batched=True)
+    n = conv.species_info.n_species
+    assert "exp_array" not in plain.getvalue()
+    assert f"pele::physics::pack::exp_array(mg, ge, {n});" in batched.getvalue()
+    assert "ge[i] = exp(-g_RT[i]);" in batched.getvalue()
 
 
 def struct_nnz(text, struct):

@@ -338,7 +338,7 @@ def production_rate(
                 f"amrex::Real g_RT_qss[{species_info.n_qssa_species}];",
             )
             cw.writer(fstream, "gibbs_qss(g_RT_qss, T);")
-        cu.write_gibbs_exp(fstream, mechanism, species_info)
+        cu.write_gibbs_exp(fstream, mechanism, species_info, batched=packed)
         cw.writer(fstream)
 
         if species_info.n_qssa_species > 0:
@@ -594,9 +594,11 @@ def batched_exps(body):
     (PELE_KEXP). On packs of cells, whose arrays would outgrow the L1 cache,
     and on GPUs, where they would be in a thread's local memory, each
     reaction's exp is evaluated where it is, as before; and so without
-    PELE_BATCHED_EXP.
+    PELE_BATCHED_EXP. An argument met more than once is evaluated once. The
+    exp(-g/RT) factors of Kc are batched by write_gibbs_exp.
     """
     args = []
+    index = {}  # each argument's position in args: the same exp once
     out = []
     i = 0
     while True:
@@ -621,8 +623,10 @@ def batched_exps(body):
         arg = " ".join(body[j + 4 : k].split())
         out.append(body[i:j])
         if T_ONLY.match(arg):
-            out.append(f"PELE_KEXP({len(args)}, {arg})")
-            args.append(arg)
+            if arg not in index:
+                index[arg] = len(args)
+                args.append(arg)
+            out.append(f"PELE_KEXP({index[arg]}, {arg})")
         else:
             out.append(body[j : k + 1])
         i = k + 1
@@ -644,26 +648,7 @@ def batched_exps(body):
             "#endif",
         ]
         body = body.replace(anchor, anchor + "\n".join(fill) + "\n")
-    # the exp(-g/RT) factors of Kc
-    gibbs = re.compile(
-        r"for \(int i = 0; i < (\d+); \+\+i\) \{\n"
-        r"ge\[i\] = exp\(-g_RT\[i\]\);\n"
-        r"inv_ge\[i\] = 1\.0 / ge\[i\];\n\}\n"
-    )
-    return gibbs.sub(
-        lambda m: (
-            "#ifdef PELE_EXP_BATCHES\n"
-            "if constexpr (!pele::physics::pack::is_pack<R>) {\n"
-            f"R mg[{m[1]}];\n"
-            f"for (int i = 0; i < {m[1]}; ++i) {{\nmg[i] = -g_RT[i];\n}}\n"
-            f"pele::physics::pack::exp_array(mg, ge, {m[1]});\n"
-            f"for (int i = 0; i < {m[1]}; ++i) {{\ninv_ge[i] = 1.0 / ge[i];\n}}\n"
-            "} else\n"
-            "#endif\n"
-            "{\n" + m[0] + "}\n"
-        ),
-        body,
-    )
+    return body
 
 
 def production_rate_light(fstream, mechanism, species_info, reaction_info):

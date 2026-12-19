@@ -2449,13 +2449,12 @@ productionRate(
   [[maybe_unused]] const R refCinv = 1 / refC;
 #ifdef PELE_EXP_BATCHES
   // the exps of T, evaluated together (one cell at a time)
-  [[maybe_unused]] R kexp[3];
+  [[maybe_unused]] R kexp[2];
   if constexpr (!pele::physics::pack::is_pack<R>) {
-    R karg[3];
+    R karg[2];
     karg[0] = (0.5) * logT - (20075.9432889333) * invT;
     karg[1] = -(20128.7813399506) * invT;
-    karg[2] = -(20128.7813399506) * invT;
-    pele::physics::pack::exp_array(karg, kexp, 3);
+    pele::physics::pack::exp_array(karg, kexp, 2);
   }
 #endif
 
@@ -2532,7 +2531,7 @@ productionRate(
 
   {
     // reaction 2:  2 CO2 => 2 CO + O2
-    const R k_f = 250000000.0 * PELE_KEXP(2, -(20128.7813399506) * invT);
+    const R k_f = 250000000.0 * PELE_KEXP(1, -(20128.7813399506) * invT);
     const R qf = k_f * (sc[4]);
     const R qr = pele::physics::pack::splat<R>(0.0);
     const R qdot = qf - qr;
@@ -2976,7 +2975,13 @@ aJacobian_impl(
     cv_R(c_R, Tb);
   }
   dcvpRdT(dcRdT, Tb);
-  speciesEnthalpy(eh_RT, Tb);
+  if (pele::physics::pack::all(Tb == T)) {
+    for (int k = 0; k < 6; ++k) {
+      eh_RT[k] = h_RT[k];
+    }
+  } else {
+    speciesEnthalpy(eh_RT, Tb);
+  }
   const R dTb = T - Tb;
   const R Tb_T = Tb * invT;
   // e/RT = h/RT - 1 for an ideal gas

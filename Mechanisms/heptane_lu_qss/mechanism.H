@@ -61898,19 +61898,34 @@ aJacobian(
   for (int k = 0; k < 55; k++) {
     J[3080 + k] = (wdot_pert1[k] - wdot[k]) / (pertT);
   }
-  amrex::Real c_R[55], dcRdT[55], e_RT[55];
-  amrex::Real* eh_RT;
+  // the thermo of the EOS: outside the fits' range, h or e extrapolated
+  // linearly from Tb, the nearest bound, with c(Tb)
+  const amrex::Real Tb = pele::physics::pack::select(
+    T > amrex::Real(PELE_THERMO_TMAX), amrex::Real(PELE_THERMO_TMAX),
+    pele::physics::pack::select(
+      T < amrex::Real(PELE_THERMO_TMIN), amrex::Real(PELE_THERMO_TMIN), T));
+  amrex::Real c_R[55], dcRdT[55], eh_RT[55];
   if (consP == 1) {
-    cp_R(c_R, T);
-    dcvpRdT(dcRdT, T);
-    eh_RT = &h_RT[0];
+    cp_R(c_R, Tb);
   } else {
-    cv_R(c_R, T);
-    dcvpRdT(dcRdT, T);
+    cv_R(c_R, Tb);
+  }
+  dcvpRdT(dcRdT, Tb);
+  if (pele::physics::pack::all(Tb == T)) {
     for (int k = 0; k < 55; ++k) {
-      e_RT[k] = h_RT[k] - 1.0;
+      eh_RT[k] = h_RT[k];
     }
-    eh_RT = &e_RT[0];
+  } else {
+    speciesEnthalpy(eh_RT, Tb);
+  }
+  const amrex::Real dTb = T - Tb;
+  const amrex::Real Tb_T = Tb * invT;
+  // e/RT = h/RT - 1 for an ideal gas
+  const amrex::Real eh_shift = amrex::Real(consP == 1 ? 0.0 : 1.0);
+  for (int k = 0; k < 55; ++k) {
+    eh_RT[k] = (eh_RT[k] - eh_shift) * Tb_T + c_R[k] * dTb * invT;
+    dcRdT[k] = pele::physics::pack::select(
+      dTb == amrex::Real(0.0), dcRdT[k], amrex::Real(0.0));
   }
 
   amrex::Real cmix = 0.0, ehmix = 0.0, dcmixdT = 0.0, dehmixdT = 0.0;

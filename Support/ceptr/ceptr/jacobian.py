@@ -12,17 +12,7 @@ import ceptr.utilities as cu
 import ceptr.writer as cw
 
 
-def write_internal_energy_from_enthalpy(fstream, n_species):
-    """Write e_RT from h_RT: e/RT = h/RT - 1 for an ideal gas.
-
-    This saves evaluating the thermodynamic polynomials a second time.
-    """
-    cw.writer(fstream, f"for (int k = 0; k < {n_species}; ++k) {{")
-    cw.writer(fstream, "e_RT[k] = h_RT[k] - 1.0;")
-    cw.writer(fstream, "}")
-
-
-def write_extrapolated_thermo(fstream, n_species):
+def write_extrapolated_thermo(fstream, n_species, have_h_rt=True):
     """Write c_R, dcRdT and eh_RT of the temperature row, as the EOS has them.
 
     c_R is cp/R (consP) or cv/R, dcRdT its derivative in T, and eh_RT h/RT
@@ -32,6 +22,10 @@ def write_extrapolated_thermo(fstream, n_species):
     is its value at Tb plus c (T - Tb). The right-hand side that the
     Jacobian is of sees them so, through T: methods that need J exact
     (RODAS4) lose their order where it differs. Within the range, Tb is T.
+
+    have_h_rt: whether h_RT, h/RT at T, is computed already: then, where T is
+    within the range (in every lane), eh_RT copies it instead of evaluating
+    the enthalpy again.
     """
     cw.writer(
         fstream,
@@ -57,7 +51,16 @@ def write_extrapolated_thermo(fstream, n_species):
     cw.writer(fstream, "cv_R(c_R, Tb);")
     cw.writer(fstream, "}")
     cw.writer(fstream, "dcvpRdT(dcRdT, Tb);")
-    cw.writer(fstream, "speciesEnthalpy(eh_RT, Tb);")
+    if have_h_rt:
+        cw.writer(fstream, "if (pele::physics::pack::all(Tb == T)) {")
+        cw.writer(fstream, f"for (int k = 0; k < {n_species}; ++k) {{")
+        cw.writer(fstream, "eh_RT[k] = h_RT[k];")
+        cw.writer(fstream, "}")
+        cw.writer(fstream, "} else {")
+        cw.writer(fstream, "speciesEnthalpy(eh_RT, Tb);")
+        cw.writer(fstream, "}")
+    else:
+        cw.writer(fstream, "speciesEnthalpy(eh_RT, Tb);")
     cw.writer(fstream, "const amrex::Real dTb = T - Tb;")
     cw.writer(fstream, "const amrex::Real Tb_T = Tb * invT;")
     cw.writer(
@@ -112,6 +115,8 @@ class JacobianPattern:
         n = n_species
         self.n_species = n
         self.drop = set(drop or ())
+        # the rows (m) with an entry left out
+        self.dropped_rows = {m for _, m in self.drop}
         self.entries = {v: cgjs.arrow_entries(n + 1) for v in cgjs.VARIANTS}
         # the CSR forms of aJacobian and aJacobian_precond abort
         self.qss = qss
@@ -989,35 +994,7 @@ def ajac_symbolic(
     cw.writer(fstream, "}")
 
     # depends on dwdotdT and dwdotdsc
-    cw.writer(
-        fstream,
-        f"amrex::Real c_R[{n_species}], dcRdT[{n_species}], e_RT[{n_species}];",
-    )
-    cw.writer(fstream, "amrex::Real * eh_RT;")
-    # if precond:
-    #    cw.writer(fstream, "if (HP) {")
-    # else:
-    #    cw.writer(fstream, "if (consP) {")
-
-    cw.writer(fstream, "if (consP == 1) {")
-
-    cw.writer(fstream, "cp_R(c_R, T);")
-    cw.writer(fstream, "dcvpRdT(dcRdT, T);")
-    cw.writer(fstream, "eh_RT = &h_RT[0];")
-
-    cw.writer(fstream, "}")
-    cw.writer(fstream, "else {")
-
-    cw.writer(fstream, "cv_R(c_R, T);")
-    cw.writer(fstream, "dcvpRdT(dcRdT, T);")
-    if n_reactions > 0:
-        # h_RT is computed only then
-        write_internal_energy_from_enthalpy(fstream, n_species)
-    else:
-        cw.writer(fstream, "speciesInternalEnergy(e_RT, T);")
-    cw.writer(fstream, "eh_RT = &e_RT[0];")
-
-    cw.writer(fstream, "}")
+    write_extrapolated_thermo(fstream, n_species, have_h_rt=n_reactions > 0)
 
     cw.writer(fstream)
 
@@ -1636,31 +1613,31 @@ def ajac_reaction_d(
 
         # the approximation runs this loop unless the reaction falls off
         variants = "f" if falloff else "fp"
-        if pattern.drop and "p" in variants:
-            # column by column, so that the approximation can leave entries
-            # out
-            for k in range(n_species):
-                for m in sorted(all_dict.keys()):
-                    if all_dict[m][1] != 0:
-                        cw.writer(
-                            fstream,
-                            accumulate(
-                                pattern.entry(k, m, variants),
-                                all_dict[m][1],
-                                f"dqdc[{k}]",
-                            ),
-                        )
-        else:
+        rows = [m for m in sorted(all_dict.keys()) if all_dict[m][1] != 0]
+        # rows with entries the approximation leaves out are written column
+        # by column, so that it can; the others in a loop over the columns
+        unrolled = (
+            [m for m in rows if m in pattern.dropped_rows] if "p" in variants else []
+        )
+        looped = [m for m in rows if m not in unrolled]
+        if looped:
             cw.writer(fstream, f"for (int k=0; k<{n_species}; k++) {{")
-            for m in sorted(all_dict.keys()):
-                if all_dict[m][1] != 0:
-                    cw.writer(
-                        fstream,
-                        accumulate(
-                            pattern.row_entry(m, variants), all_dict[m][1], "dqdc[k]"
-                        ),
-                    )
+            for m in looped:
+                cw.writer(
+                    fstream,
+                    accumulate(
+                        pattern.row_entry(m, variants), all_dict[m][1], "dqdc[k]"
+                    ),
+                )
             cw.writer(fstream, "}")
+        for k in range(n_species):
+            for m in unrolled:
+                cw.writer(
+                    fstream,
+                    accumulate(
+                        pattern.entry(k, m, variants), all_dict[m][1], f"dqdc[{k}]"
+                    ),
+                )
 
         cw.writer(fstream, "}")
 
