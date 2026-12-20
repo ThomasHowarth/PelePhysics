@@ -5217,7 +5217,8 @@ aJacobian_impl(
   const R* AMREX_RESTRICT sc,
   const pele::physics::pack::identity_t<R> T,
   const int consP,
-  [[maybe_unused]] const Stride stride = Stride{})
+  [[maybe_unused]] const Stride stride = Stride{},
+  [[maybe_unused]] R* AMREX_RESTRICT jac_u = nullptr)
 {
 
 #if defined(PELE_COMPILE_AJACOBIAN) || !defined(AMREX_USE_HIP)
@@ -5253,9 +5254,18 @@ aJacobian_impl(
       return i;
     }
   };
-  constexpr int n_entries = at(225, 186, 171, 197, 177);
+  constexpr int n_entries = at(225, 186, 171, 181, 177);
   for (int i = 0; i < n_entries; i++) {
     J[el(i)] = pele::physics::pack::splat<R>(0.0);
+  }
+  // the LU layout of the full Jacobian, at constant volume: the rank-1 rest of
+  // J, u 1^T over the species columns, u in jac_u (n+1 values, stride apart)
+  if constexpr (Layout == 2 && !Precond) {
+    if (consP == 0 && jac_u != nullptr) {
+      for (int i = 0; i < 15; i++) {
+        jac_u[el(i)] = pele::physics::pack::splat<R>(0.0);
+      }
+    }
   }
 
   R wdot[14];
@@ -5382,43 +5392,51 @@ aJacobian_impl(
     J[el(at(166, 26, 26, 27, 27))] -= dqdci;     // dwdot[H]/d[O2]
     J[el(at(173, 89, 89, 90, 90))] += dqdci;     // dwdot[HO2]/d[O2]
     J[el(at(176, 134, 134, 135, 135))] -= dqdci; // dwdot[O2]/d[O2]
-  } else if (consP == 1) {
+  } else if (consP == 1 || Layout == 2) {
     dqdci = (-0.25) * dcdc_fac;
-    J[el(at(1, 15, 15, 17, 17))] -= dqdci;      // dwdot[H]/d[H2]
-    J[el(at(8, 81, 81, 94, 94))] += dqdci;      // dwdot[HO2]/d[H2]
-    J[el(at(11, 126, 126, 139, 139))] -= dqdci; // dwdot[O2]/d[H2]
+    J[el(at(1, 15, 15, 16, 16))] -= dqdci;      // dwdot[H]/d[H2]
+    J[el(at(8, 81, 81, 85, 85))] += dqdci;      // dwdot[HO2]/d[H2]
+    J[el(at(11, 126, 126, 127, 127))] -= dqdci; // dwdot[O2]/d[H2]
     dqdci = +k_f * sc[11];
-    J[el(at(16, 16, 16, 18, 18))] -= dqdci;     // dwdot[H]/d[H]
-    J[el(at(23, 82, 82, 95, 95))] += dqdci;     // dwdot[HO2]/d[H]
-    J[el(at(26, 127, 127, 140, 140))] -= dqdci; // dwdot[O2]/d[H]
+    J[el(at(16, 16, 16, 17, 17))] -= dqdci;     // dwdot[H]/d[H]
+    J[el(at(23, 82, 82, 86, 86))] += dqdci;     // dwdot[HO2]/d[H]
+    J[el(at(26, 127, 127, 128, 128))] -= dqdci; // dwdot[O2]/d[H]
     dqdci = (-0.6) * dcdc_fac;
     J[el(at(31, 17, 17, 15, 15))] -= dqdci;     // dwdot[H]/d[AR]
-    J[el(at(38, 83, 83, 92, 92))] += dqdci;     // dwdot[HO2]/d[AR]
-    J[el(at(41, 128, 128, 137, 137))] -= dqdci; // dwdot[O2]/d[AR]
+    J[el(at(38, 83, 83, 84, 84))] += dqdci;     // dwdot[HO2]/d[AR]
+    J[el(at(41, 128, 128, 126, 126))] -= dqdci; // dwdot[O2]/d[AR]
     dqdci = (-0.54) * dcdc_fac;
-    J[el(at(61, 19, 19, 19, 19))] -= dqdci;     // dwdot[H]/d[HE]
-    J[el(at(68, 85, 85, 96, 96))] += dqdci;     // dwdot[HO2]/d[HE]
-    J[el(at(71, 130, 130, 141, 141))] -= dqdci; // dwdot[O2]/d[HE]
+    J[el(at(61, 19, 19, 18, 18))] -= dqdci;     // dwdot[H]/d[HE]
+    J[el(at(68, 85, 85, 87, 87))] += dqdci;     // dwdot[HO2]/d[HE]
+    J[el(at(71, 130, 130, 129, 129))] -= dqdci; // dwdot[O2]/d[HE]
     dqdci = -k_r;
-    J[el(at(121, 23, 23, 23, 23))] -= dqdci;     // dwdot[H]/d[HO2]
-    J[el(at(128, 89, 89, 100, 100))] += dqdci;   // dwdot[HO2]/d[HO2]
-    J[el(at(131, 134, 134, 145, 145))] -= dqdci; // dwdot[O2]/d[HO2]
+    J[el(at(121, 23, 23, 21, 21))] -= dqdci;     // dwdot[H]/d[HO2]
+    J[el(at(128, 89, 89, 90, 90))] += dqdci;     // dwdot[HO2]/d[HO2]
+    J[el(at(131, 134, 134, 132, 132))] -= dqdci; // dwdot[O2]/d[HO2]
     dqdci = 10.89 * dcdc_fac;
-    J[el(at(136, 24, 24, 24, 24))] -= dqdci;     // dwdot[H]/d[H2O]
-    J[el(at(143, 90, 90, 101, 101))] += dqdci;   // dwdot[HO2]/d[H2O]
-    J[el(at(146, 135, 135, 146, 146))] -= dqdci; // dwdot[O2]/d[H2O]
+    J[el(at(136, 24, 24, 22, 22))] -= dqdci;     // dwdot[H]/d[H2O]
+    J[el(at(143, 90, 90, 91, 91))] += dqdci;     // dwdot[HO2]/d[H2O]
+    J[el(at(146, 135, 135, 133, 133))] -= dqdci; // dwdot[O2]/d[H2O]
     dqdci = 0.0900000000000001 * dcdc_fac;
-    J[el(at(151, 25, 25, 25, 25))] -= dqdci;     // dwdot[H]/d[CO]
-    J[el(at(158, 91, 91, 102, 102))] += dqdci;   // dwdot[HO2]/d[CO]
-    J[el(at(161, 136, 136, 147, 147))] -= dqdci; // dwdot[O2]/d[CO]
+    J[el(at(151, 25, 25, 23, 23))] -= dqdci;     // dwdot[H]/d[CO]
+    J[el(at(158, 91, 91, 92, 92))] += dqdci;     // dwdot[HO2]/d[CO]
+    J[el(at(161, 136, 136, 134, 134))] -= dqdci; // dwdot[O2]/d[CO]
     dqdci = (-0.15) * dcdc_fac + k_f * sc[1];
-    J[el(at(166, 26, 26, 26, 26))] -= dqdci;     // dwdot[H]/d[O2]
-    J[el(at(173, 92, 92, 103, 103))] += dqdci;   // dwdot[HO2]/d[O2]
-    J[el(at(176, 137, 137, 148, 148))] -= dqdci; // dwdot[O2]/d[O2]
+    J[el(at(166, 26, 26, 24, 24))] -= dqdci;     // dwdot[H]/d[O2]
+    J[el(at(173, 92, 92, 93, 93))] += dqdci;     // dwdot[HO2]/d[O2]
+    J[el(at(176, 137, 137, 135, 135))] -= dqdci; // dwdot[O2]/d[O2]
     dqdci = 1.18 * dcdc_fac;
-    J[el(at(196, 28, 28, 28, 28))] -= dqdci;     // dwdot[H]/d[CO2]
-    J[el(at(203, 94, 94, 105, 105))] += dqdci;   // dwdot[HO2]/d[CO2]
-    J[el(at(206, 139, 139, 150, 150))] -= dqdci; // dwdot[O2]/d[CO2]
+    J[el(at(196, 28, 28, 26, 26))] -= dqdci;     // dwdot[H]/d[CO2]
+    J[el(at(203, 94, 94, 95, 95))] += dqdci;     // dwdot[HO2]/d[CO2]
+    J[el(at(206, 139, 139, 137, 137))] -= dqdci; // dwdot[O2]/d[CO2]
+    if constexpr (Layout == 2 && !Precond) {
+      if (consP == 0) {
+        dqdci = 1 * dcdc_fac;
+        jac_u[el(1)] -= dqdci;
+        jac_u[el(8)] += dqdci;
+        jac_u[el(11)] -= dqdci;
+      }
+    }
   } else {
     dqdc[0] = 0.75 * dcdc_fac;
     dqdc[1] = dcdc_fac + k_f * sc[11];
@@ -5435,18 +5453,14 @@ aJacobian_impl(
     dqdc[12] = dcdc_fac;
     dqdc[13] = 2.18 * dcdc_fac;
     for (int k = 0; k < 14; k++) {
-      J[el(at(15 * k + 1, 15 + k, 15 + k, 15 + lu_col(k), 15 + lu_col(k)))] -=
-        dqdc[k];
-      J[el(at(15 * k + 8, 81 + k, 81 + k, 92 + lu_col(k), 92 + lu_col(k)))] +=
-        dqdc[k];
-      J[el(
-        at(15 * k + 11, 126 + k, 126 + k, 137 + lu_col(k), 137 + lu_col(k)))] -=
-        dqdc[k];
+      J[el(at(15 * k + 1, 15 + k, 15 + k, 0, 0))] -= dqdc[k];
+      J[el(at(15 * k + 8, 81 + k, 81 + k, 0, 0))] += dqdc[k];
+      J[el(at(15 * k + 11, 126 + k, 126 + k, 0, 0))] -= dqdc[k];
     }
   }
-  J[el(at(211, 29, 29, 29, 29))] -= dqdT;     // dwdot[H]/dT
-  J[el(at(218, 95, 92, 106, 92))] += dqdT;    // dwdot[HO2]/dT
-  J[el(at(221, 140, 137, 151, 137))] -= dqdT; // dwdot[O2]/dT
+  J[el(at(211, 29, 29, 27, 29))] -= dqdT;     // dwdot[H]/dT
+  J[el(at(218, 95, 92, 96, 92))] += dqdT;     // dwdot[HO2]/dT
+  J[el(at(221, 140, 137, 138, 137))] -= dqdT; // dwdot[O2]/dT
 
   // reaction 13: 2 OH (+M) <=> H2O2 (+M)
   // a third-body and pressure-fall-off reaction
@@ -5514,31 +5528,38 @@ aJacobian_impl(
     dqdci = -k_r;
     J[el(at(186, 63, 63, 54, 54))] += -2 * dqdci; // dwdot[OH]/d[H2O2]
     J[el(at(192, 145, 145, 138, 138))] += dqdci;  // dwdot[H2O2]/d[H2O2]
-  } else if (consP == 1) {
+  } else if (consP == 1 || Layout == 2) {
     dqdci = dcdc_fac;
-    J[el(at(6, 51, 51, 64, 64))] += -2 * dqdci; // dwdot[OH]/d[H2]
-    J[el(at(12, 141, 141, 154, 154))] += dqdci; // dwdot[H2O2]/d[H2]
+    J[el(at(6, 51, 51, 60, 60))] += -2 * dqdci; // dwdot[OH]/d[H2]
+    J[el(at(12, 141, 141, 140, 140))] += dqdci; // dwdot[H2O2]/d[H2]
     dqdci = (-0.3) * dcdc_fac;
-    J[el(at(36, 53, 53, 62, 62))] += -2 * dqdci; // dwdot[OH]/d[AR]
-    J[el(at(42, 143, 143, 152, 152))] += dqdci;  // dwdot[H2O2]/d[AR]
+    J[el(at(36, 53, 53, 59, 59))] += -2 * dqdci; // dwdot[OH]/d[AR]
+    J[el(at(42, 143, 143, 139, 139))] += dqdci;  // dwdot[H2O2]/d[AR]
     dqdci = (-0.3) * dcdc_fac;
-    J[el(at(66, 55, 55, 66, 66))] += -2 * dqdci; // dwdot[OH]/d[HE]
-    J[el(at(72, 145, 145, 156, 156))] += dqdci;  // dwdot[H2O2]/d[HE]
+    J[el(at(66, 55, 55, 62, 62))] += -2 * dqdci; // dwdot[OH]/d[HE]
+    J[el(at(72, 145, 145, 142, 142))] += dqdci;  // dwdot[H2O2]/d[HE]
     dqdci = +k_f * 2.000000 * sc[6];
-    J[el(at(96, 57, 57, 68, 68))] += -2 * dqdci; // dwdot[OH]/d[OH]
-    J[el(at(102, 147, 147, 158, 158))] += dqdci; // dwdot[H2O2]/d[OH]
+    J[el(at(96, 57, 57, 64, 64))] += -2 * dqdci; // dwdot[OH]/d[OH]
+    J[el(at(102, 147, 147, 144, 144))] += dqdci; // dwdot[H2O2]/d[OH]
     dqdci = 5 * dcdc_fac;
-    J[el(at(141, 60, 60, 71, 71))] += -2 * dqdci; // dwdot[OH]/d[H2O]
-    J[el(at(147, 150, 150, 161, 161))] += dqdci;  // dwdot[H2O2]/d[H2O]
+    J[el(at(141, 60, 60, 66, 66))] += -2 * dqdci; // dwdot[OH]/d[H2O]
+    J[el(at(147, 150, 150, 146, 146))] += dqdci;  // dwdot[H2O2]/d[H2O]
     dqdci = 0.75 * dcdc_fac;
-    J[el(at(156, 61, 61, 72, 72))] += -2 * dqdci; // dwdot[OH]/d[CO]
-    J[el(at(162, 151, 151, 162, 162))] += dqdci;  // dwdot[H2O2]/d[CO]
+    J[el(at(156, 61, 61, 67, 67))] += -2 * dqdci; // dwdot[OH]/d[CO]
+    J[el(at(162, 151, 151, 147, 147))] += dqdci;  // dwdot[H2O2]/d[CO]
     dqdci = -k_r;
-    J[el(at(186, 63, 63, 74, 74))] += -2 * dqdci; // dwdot[OH]/d[H2O2]
-    J[el(at(192, 153, 153, 164, 164))] += dqdci;  // dwdot[H2O2]/d[H2O2]
+    J[el(at(186, 63, 63, 69, 69))] += -2 * dqdci; // dwdot[OH]/d[H2O2]
+    J[el(at(192, 153, 153, 149, 149))] += dqdci;  // dwdot[H2O2]/d[H2O2]
     dqdci = 2.6 * dcdc_fac;
-    J[el(at(201, 64, 64, 75, 75))] += -2 * dqdci; // dwdot[OH]/d[CO2]
-    J[el(at(207, 154, 154, 165, 165))] += dqdci;  // dwdot[H2O2]/d[CO2]
+    J[el(at(201, 64, 64, 70, 70))] += -2 * dqdci; // dwdot[OH]/d[CO2]
+    J[el(at(207, 154, 154, 150, 150))] += dqdci;  // dwdot[H2O2]/d[CO2]
+    if constexpr (Layout == 2 && !Precond) {
+      if (consP == 0) {
+        dqdci = 1 * dcdc_fac;
+        jac_u[el(6)] += -2 * dqdci;
+        jac_u[el(12)] += dqdci;
+      }
+    }
   } else {
     dqdc[0] = 2 * dcdc_fac;
     dqdc[1] = dcdc_fac;
@@ -5555,15 +5576,12 @@ aJacobian_impl(
     dqdc[12] = dcdc_fac - k_r;
     dqdc[13] = 3.6 * dcdc_fac;
     for (int k = 0; k < 14; k++) {
-      J[el(at(15 * k + 6, 51 + k, 51 + k, 62 + lu_col(k), 62 + lu_col(k)))] +=
-        -2 * dqdc[k];
-      J[el(
-        at(15 * k + 12, 141 + k, 141 + k, 152 + lu_col(k), 152 + lu_col(k)))] +=
-        dqdc[k];
+      J[el(at(15 * k + 6, 51 + k, 51 + k, 0, 0))] += -2 * dqdc[k];
+      J[el(at(15 * k + 12, 141 + k, 141 + k, 0, 0))] += dqdc[k];
     }
   }
-  J[el(at(216, 65, 65, 76, 65))] += -2 * dqdT; // dwdot[OH]/dT
-  J[el(at(222, 155, 146, 166, 149))] += dqdT;  // dwdot[H2O2]/dT
+  J[el(at(216, 65, 65, 71, 65))] += -2 * dqdT; // dwdot[OH]/dT
+  J[el(at(222, 155, 146, 151, 149))] += dqdT;  // dwdot[H2O2]/dT
 
   // reaction 26: CO + O (+M) <=> CO2 (+M)
   // a third-body and pressure-fall-off reaction
@@ -5618,35 +5636,43 @@ aJacobian_impl(
     J[el(at(200, 49, 49, 49, 49))] -= dqdci;     // dwdot[O]/d[CO2]
     J[el(at(205, 121, 121, 121, 121))] -= dqdci; // dwdot[CO]/d[CO2]
     J[el(at(208, 154, 154, 160, 160))] += dqdci; // dwdot[CO2]/d[CO2]
-  } else if (consP == 1) {
+  } else if (consP == 1 || Layout == 2) {
     dqdci = dcdc_fac;
-    J[el(at(5, 36, 36, 49, 49))] -= dqdci;      // dwdot[O]/d[H2]
-    J[el(at(10, 111, 111, 124, 124))] -= dqdci; // dwdot[CO]/d[H2]
-    J[el(at(13, 156, 156, 169, 169))] += dqdci; // dwdot[CO2]/d[H2]
+    J[el(at(5, 36, 36, 46, 46))] -= dqdci;      // dwdot[O]/d[H2]
+    J[el(at(10, 111, 111, 113, 113))] -= dqdci; // dwdot[CO]/d[H2]
+    J[el(at(13, 156, 156, 154, 154))] += dqdci; // dwdot[CO2]/d[H2]
     dqdci = (-0.3) * dcdc_fac;
-    J[el(at(35, 38, 38, 47, 47))] -= dqdci;     // dwdot[O]/d[AR]
-    J[el(at(40, 113, 113, 122, 122))] -= dqdci; // dwdot[CO]/d[AR]
-    J[el(at(43, 158, 158, 167, 167))] += dqdci; // dwdot[CO2]/d[AR]
+    J[el(at(35, 38, 38, 45, 45))] -= dqdci;     // dwdot[O]/d[AR]
+    J[el(at(40, 113, 113, 112, 112))] -= dqdci; // dwdot[CO]/d[AR]
+    J[el(at(43, 158, 158, 153, 153))] += dqdci; // dwdot[CO2]/d[AR]
     dqdci = (-0.3) * dcdc_fac;
-    J[el(at(65, 40, 40, 51, 51))] -= dqdci;     // dwdot[O]/d[HE]
-    J[el(at(70, 115, 115, 126, 126))] -= dqdci; // dwdot[CO]/d[HE]
-    J[el(at(73, 160, 160, 171, 171))] += dqdci; // dwdot[CO2]/d[HE]
+    J[el(at(65, 40, 40, 48, 48))] -= dqdci;     // dwdot[O]/d[HE]
+    J[el(at(70, 115, 115, 115, 115))] -= dqdci; // dwdot[CO]/d[HE]
+    J[el(at(73, 160, 160, 156, 156))] += dqdci; // dwdot[CO2]/d[HE]
     dqdci = +k_f * sc[10];
-    J[el(at(80, 41, 41, 52, 52))] -= dqdci;     // dwdot[O]/d[O]
-    J[el(at(85, 116, 116, 127, 127))] -= dqdci; // dwdot[CO]/d[O]
-    J[el(at(88, 161, 161, 172, 172))] += dqdci; // dwdot[CO2]/d[O]
+    J[el(at(80, 41, 41, 49, 49))] -= dqdci;     // dwdot[O]/d[O]
+    J[el(at(85, 116, 116, 116, 116))] -= dqdci; // dwdot[CO]/d[O]
+    J[el(at(88, 161, 161, 157, 157))] += dqdci; // dwdot[CO2]/d[O]
     dqdci = 11 * dcdc_fac;
-    J[el(at(140, 45, 45, 56, 56))] -= dqdci;     // dwdot[O]/d[H2O]
-    J[el(at(145, 120, 120, 131, 131))] -= dqdci; // dwdot[CO]/d[H2O]
-    J[el(at(148, 165, 165, 176, 176))] += dqdci; // dwdot[CO2]/d[H2O]
+    J[el(at(140, 45, 45, 52, 52))] -= dqdci;     // dwdot[O]/d[H2O]
+    J[el(at(145, 120, 120, 119, 119))] -= dqdci; // dwdot[CO]/d[H2O]
+    J[el(at(148, 165, 165, 160, 160))] += dqdci; // dwdot[CO2]/d[H2O]
     dqdci = 0.75 * dcdc_fac + k_f * sc[5];
-    J[el(at(155, 46, 46, 57, 57))] -= dqdci;     // dwdot[O]/d[CO]
-    J[el(at(160, 121, 121, 132, 132))] -= dqdci; // dwdot[CO]/d[CO]
-    J[el(at(163, 166, 166, 177, 177))] += dqdci; // dwdot[CO2]/d[CO]
+    J[el(at(155, 46, 46, 53, 53))] -= dqdci;     // dwdot[O]/d[CO]
+    J[el(at(160, 121, 121, 120, 120))] -= dqdci; // dwdot[CO]/d[CO]
+    J[el(at(163, 166, 166, 161, 161))] += dqdci; // dwdot[CO2]/d[CO]
     dqdci = 2.6 * dcdc_fac - k_r;
-    J[el(at(200, 49, 49, 60, 60))] -= dqdci;     // dwdot[O]/d[CO2]
-    J[el(at(205, 124, 124, 135, 135))] -= dqdci; // dwdot[CO]/d[CO2]
-    J[el(at(208, 169, 169, 180, 180))] += dqdci; // dwdot[CO2]/d[CO2]
+    J[el(at(200, 49, 49, 56, 56))] -= dqdci;     // dwdot[O]/d[CO2]
+    J[el(at(205, 124, 124, 123, 123))] -= dqdci; // dwdot[CO]/d[CO2]
+    J[el(at(208, 169, 169, 164, 164))] += dqdci; // dwdot[CO2]/d[CO2]
+    if constexpr (Layout == 2 && !Precond) {
+      if (consP == 0) {
+        dqdci = 1 * dcdc_fac;
+        jac_u[el(5)] -= dqdci;
+        jac_u[el(10)] -= dqdci;
+        jac_u[el(13)] += dqdci;
+      }
+    }
   } else {
     dqdc[0] = 2 * dcdc_fac;
     dqdc[1] = dcdc_fac;
@@ -5663,19 +5689,14 @@ aJacobian_impl(
     dqdc[12] = dcdc_fac;
     dqdc[13] = 3.6 * dcdc_fac - k_r;
     for (int k = 0; k < 14; k++) {
-      J[el(at(15 * k + 5, 36 + k, 36 + k, 47 + lu_col(k), 47 + lu_col(k)))] -=
-        dqdc[k];
-      J[el(
-        at(15 * k + 10, 111 + k, 111 + k, 122 + lu_col(k), 122 + lu_col(k)))] -=
-        dqdc[k];
-      J[el(
-        at(15 * k + 13, 156 + k, 156 + k, 167 + lu_col(k), 167 + lu_col(k)))] +=
-        dqdc[k];
+      J[el(at(15 * k + 5, 36 + k, 36 + k, 0, 0))] -= dqdc[k];
+      J[el(at(15 * k + 10, 111 + k, 111 + k, 0, 0))] -= dqdc[k];
+      J[el(at(15 * k + 13, 156 + k, 156 + k, 0, 0))] += dqdc[k];
     }
   }
-  J[el(at(215, 50, 50, 61, 50))] -= dqdT;     // dwdot[O]/dT
-  J[el(at(220, 125, 122, 136, 122))] -= dqdT; // dwdot[CO]/dT
-  J[el(at(223, 170, 155, 181, 161))] += dqdT; // dwdot[CO2]/dT
+  J[el(at(215, 50, 50, 57, 50))] -= dqdT;     // dwdot[O]/dT
+  J[el(at(220, 125, 122, 124, 122))] -= dqdT; // dwdot[CO]/dT
+  J[el(at(223, 170, 155, 165, 161))] += dqdT; // dwdot[CO2]/dT
 
   // reaction 4: 2 H + M <=> H2 + M
   // a third-body and non-pressure-fall-off reaction
@@ -5703,25 +5724,32 @@ aJacobian_impl(
   // for convenience
   k_f *= alpha;
   k_r *= alpha;
-  if (!Precond && consP == 1) {
+  if (!Precond && (consP == 1 || Layout == 2)) {
     dqdci = (-1) * q_nocor - k_r;
     J[el(at(0, 0, 0, 2, 2))] += dqdci;          // dwdot[H2]/d[H2]
-    J[el(at(1, 15, 15, 17, 17))] += -2 * dqdci; // dwdot[H]/d[H2]
+    J[el(at(1, 15, 15, 16, 16))] += -2 * dqdci; // dwdot[H]/d[H2]
     dqdci = +k_f * 2.000000 * sc[1];
     J[el(at(15, 1, 1, 3, 3))] += dqdci;          // dwdot[H2]/d[H]
-    J[el(at(16, 16, 16, 18, 18))] += -2 * dqdci; // dwdot[H]/d[H]
+    J[el(at(16, 16, 16, 17, 17))] += -2 * dqdci; // dwdot[H]/d[H]
     dqdci = (-0.37) * q_nocor;
-    J[el(at(30, 2, 2, 0, 0))] += dqdci;          // dwdot[H2]/d[AR]
+    J[el(at(30, 2, 2, 1, 1))] += dqdci;          // dwdot[H2]/d[AR]
     J[el(at(31, 17, 17, 15, 15))] += -2 * dqdci; // dwdot[H]/d[AR]
     dqdci = (-0.37) * q_nocor;
     J[el(at(60, 4, 4, 4, 4))] += dqdci;          // dwdot[H2]/d[HE]
-    J[el(at(61, 19, 19, 19, 19))] += -2 * dqdci; // dwdot[H]/d[HE]
+    J[el(at(61, 19, 19, 18, 18))] += -2 * dqdci; // dwdot[H]/d[HE]
     dqdci = (-1) * q_nocor;
-    J[el(at(135, 9, 9, 9, 9))] += dqdci;          // dwdot[H2]/d[H2O]
-    J[el(at(136, 24, 24, 24, 24))] += -2 * dqdci; // dwdot[H]/d[H2O]
+    J[el(at(135, 9, 9, 8, 8))] += dqdci;          // dwdot[H2]/d[H2O]
+    J[el(at(136, 24, 24, 22, 22))] += -2 * dqdci; // dwdot[H]/d[H2O]
     dqdci = (-1) * q_nocor;
-    J[el(at(195, 13, 13, 13, 13))] += dqdci;      // dwdot[H2]/d[CO2]
-    J[el(at(196, 28, 28, 28, 28))] += -2 * dqdci; // dwdot[H]/d[CO2]
+    J[el(at(195, 13, 13, 12, 12))] += dqdci;      // dwdot[H2]/d[CO2]
+    J[el(at(196, 28, 28, 26, 26))] += -2 * dqdci; // dwdot[H]/d[CO2]
+    if constexpr (Layout == 2 && !Precond) {
+      if (consP == 0) {
+        dqdci = 1 * q_nocor;
+        jac_u[el(0)] += dqdci;
+        jac_u[el(1)] += -2 * dqdci;
+      }
+    }
   } else {
     dqdc[0] = -k_r;
     dqdc[1] = q_nocor + k_f * 2.000000 * sc[1];
@@ -5744,8 +5772,8 @@ aJacobian_impl(
         -2 * dqdc[k];
     }
   }
-  J[el(at(210, 14, 14, 14, 14))] += dqdT;      // dwdot[H2]/dT
-  J[el(at(211, 29, 29, 29, 29))] += -2 * dqdT; // dwdot[H]/dT
+  J[el(at(210, 14, 14, 13, 14))] += dqdT;      // dwdot[H2]/dT
+  J[el(at(211, 29, 29, 27, 29))] += -2 * dqdT; // dwdot[H]/dT
 
   // reaction 5: 2 H + H2 <=> H2 + H2
   // a third-body and non-pressure-fall-off reaction
@@ -5769,12 +5797,12 @@ aJacobian_impl(
   wdot[1] -= 2 * q; // H
   dqdci = +k_f * sc[1] * sc[1] - k_r * 2.000000 * sc[0];
   J[el(at(0, 0, 0, 2, 4))] += dqdci;          // dwdot[H2]/d[H2]
-  J[el(at(1, 15, 15, 17, 19))] += -2 * dqdci; // dwdot[H]/d[H2]
+  J[el(at(1, 15, 15, 16, 19))] += -2 * dqdci; // dwdot[H]/d[H2]
   dqdci = +k_f * sc[0] * 2.000000 * sc[1];
   J[el(at(15, 1, 1, 3, 5))] += dqdci;          // dwdot[H2]/d[H]
-  J[el(at(16, 16, 16, 18, 20))] += -2 * dqdci; // dwdot[H]/d[H]
-  J[el(at(210, 14, 14, 14, 14))] += dqdT;      // dwdot[H2]/dT
-  J[el(at(211, 29, 29, 29, 29))] += -2 * dqdT; // dwdot[H]/dT
+  J[el(at(16, 16, 16, 17, 20))] += -2 * dqdci; // dwdot[H]/d[H]
+  J[el(at(210, 14, 14, 13, 14))] += dqdT;      // dwdot[H2]/dT
+  J[el(at(211, 29, 29, 27, 29))] += -2 * dqdT; // dwdot[H]/dT
 
   // reaction 6: 2 H + H2O <=> H2 + H2O
   // a third-body and non-pressure-fall-off reaction
@@ -5798,15 +5826,15 @@ aJacobian_impl(
   wdot[1] -= 2 * q; // H
   dqdci = -k_r * sc[9];
   J[el(at(0, 0, 0, 2, 4))] += dqdci;          // dwdot[H2]/d[H2]
-  J[el(at(1, 15, 15, 17, 19))] += -2 * dqdci; // dwdot[H]/d[H2]
+  J[el(at(1, 15, 15, 16, 19))] += -2 * dqdci; // dwdot[H]/d[H2]
   dqdci = +k_f * 2.000000 * sc[1] * sc[9];
   J[el(at(15, 1, 1, 3, 5))] += dqdci;          // dwdot[H2]/d[H]
-  J[el(at(16, 16, 16, 18, 20))] += -2 * dqdci; // dwdot[H]/d[H]
+  J[el(at(16, 16, 16, 17, 20))] += -2 * dqdci; // dwdot[H]/d[H]
   dqdci = +k_f * sc[1] * sc[1] - k_r * sc[0];
-  J[el(at(135, 9, 9, 9, 10))] += dqdci;         // dwdot[H2]/d[H2O]
-  J[el(at(136, 24, 24, 24, 25))] += -2 * dqdci; // dwdot[H]/d[H2O]
-  J[el(at(210, 14, 14, 14, 14))] += dqdT;       // dwdot[H2]/dT
-  J[el(at(211, 29, 29, 29, 29))] += -2 * dqdT;  // dwdot[H]/dT
+  J[el(at(135, 9, 9, 8, 10))] += dqdci;         // dwdot[H2]/d[H2O]
+  J[el(at(136, 24, 24, 22, 25))] += -2 * dqdci; // dwdot[H]/d[H2O]
+  J[el(at(210, 14, 14, 13, 14))] += dqdT;       // dwdot[H2]/dT
+  J[el(at(211, 29, 29, 27, 29))] += -2 * dqdT;  // dwdot[H]/dT
 
   // reaction 7: 2 H + CO2 <=> H2 + CO2
   // a third-body and non-pressure-fall-off reaction
@@ -5830,15 +5858,15 @@ aJacobian_impl(
   wdot[1] -= 2 * q; // H
   dqdci = -k_r * sc[13];
   J[el(at(0, 0, 0, 2, 4))] += dqdci;          // dwdot[H2]/d[H2]
-  J[el(at(1, 15, 15, 17, 19))] += -2 * dqdci; // dwdot[H]/d[H2]
+  J[el(at(1, 15, 15, 16, 19))] += -2 * dqdci; // dwdot[H]/d[H2]
   dqdci = +k_f * 2.000000 * sc[1] * sc[13];
   J[el(at(15, 1, 1, 3, 5))] += dqdci;          // dwdot[H2]/d[H]
-  J[el(at(16, 16, 16, 18, 20))] += -2 * dqdci; // dwdot[H]/d[H]
+  J[el(at(16, 16, 16, 17, 20))] += -2 * dqdci; // dwdot[H]/d[H]
   dqdci = +k_f * sc[1] * sc[1] - k_r * sc[0];
-  J[el(at(195, 13, 13, 13, 13))] += dqdci;      // dwdot[H2]/d[CO2]
-  J[el(at(196, 28, 28, 28, 28))] += -2 * dqdci; // dwdot[H]/d[CO2]
-  J[el(at(210, 14, 14, 14, 14))] += dqdT;       // dwdot[H2]/dT
-  J[el(at(211, 29, 29, 29, 29))] += -2 * dqdT;  // dwdot[H]/dT
+  J[el(at(195, 13, 13, 12, 13))] += dqdci;      // dwdot[H2]/d[CO2]
+  J[el(at(196, 28, 28, 26, 28))] += -2 * dqdci; // dwdot[H]/d[CO2]
+  J[el(at(210, 14, 14, 13, 14))] += dqdT;       // dwdot[H2]/dT
+  J[el(at(211, 29, 29, 27, 29))] += -2 * dqdT;  // dwdot[H]/dT
 
   // reaction 8: H + OH + M <=> H2O + M
   // a third-body and non-pressure-fall-off reaction
@@ -5867,39 +5895,47 @@ aJacobian_impl(
   // for convenience
   k_f *= alpha;
   k_r *= alpha;
-  if (!Precond && consP == 1) {
+  if (!Precond && (consP == 1 || Layout == 2)) {
     dqdci = q_nocor;
-    J[el(at(1, 15, 15, 17, 17))] -= dqdci;   // dwdot[H]/d[H2]
-    J[el(at(6, 51, 51, 64, 64))] -= dqdci;   // dwdot[OH]/d[H2]
-    J[el(at(9, 96, 96, 109, 109))] += dqdci; // dwdot[H2O]/d[H2]
+    J[el(at(1, 15, 15, 16, 16))] -= dqdci; // dwdot[H]/d[H2]
+    J[el(at(6, 51, 51, 60, 60))] -= dqdci; // dwdot[OH]/d[H2]
+    J[el(at(9, 96, 96, 99, 99))] += dqdci; // dwdot[H2O]/d[H2]
     dqdci = +k_f * sc[6];
-    J[el(at(16, 16, 16, 18, 18))] -= dqdci;   // dwdot[H]/d[H]
-    J[el(at(21, 52, 52, 65, 65))] -= dqdci;   // dwdot[OH]/d[H]
-    J[el(at(24, 97, 97, 110, 110))] += dqdci; // dwdot[H2O]/d[H]
+    J[el(at(16, 16, 16, 17, 17))] -= dqdci;   // dwdot[H]/d[H]
+    J[el(at(21, 52, 52, 61, 61))] -= dqdci;   // dwdot[OH]/d[H]
+    J[el(at(24, 97, 97, 100, 100))] += dqdci; // dwdot[H2O]/d[H]
     dqdci = (-0.62) * q_nocor;
-    J[el(at(31, 17, 17, 15, 15))] -= dqdci;   // dwdot[H]/d[AR]
-    J[el(at(36, 53, 53, 62, 62))] -= dqdci;   // dwdot[OH]/d[AR]
-    J[el(at(39, 98, 98, 107, 107))] += dqdci; // dwdot[H2O]/d[AR]
+    J[el(at(31, 17, 17, 15, 15))] -= dqdci; // dwdot[H]/d[AR]
+    J[el(at(36, 53, 53, 59, 59))] -= dqdci; // dwdot[OH]/d[AR]
+    J[el(at(39, 98, 98, 98, 98))] += dqdci; // dwdot[H2O]/d[AR]
     dqdci = (-0.62) * q_nocor;
-    J[el(at(61, 19, 19, 19, 19))] -= dqdci;     // dwdot[H]/d[HE]
-    J[el(at(66, 55, 55, 66, 66))] -= dqdci;     // dwdot[OH]/d[HE]
-    J[el(at(69, 100, 100, 111, 111))] += dqdci; // dwdot[H2O]/d[HE]
+    J[el(at(61, 19, 19, 18, 18))] -= dqdci;     // dwdot[H]/d[HE]
+    J[el(at(66, 55, 55, 62, 62))] -= dqdci;     // dwdot[OH]/d[HE]
+    J[el(at(69, 100, 100, 101, 101))] += dqdci; // dwdot[H2O]/d[HE]
     dqdci = +k_f * sc[1];
-    J[el(at(91, 21, 21, 21, 21))] -= dqdci;     // dwdot[H]/d[OH]
-    J[el(at(96, 57, 57, 68, 68))] -= dqdci;     // dwdot[OH]/d[OH]
-    J[el(at(99, 102, 102, 113, 113))] += dqdci; // dwdot[H2O]/d[OH]
+    J[el(at(91, 21, 21, 20, 20))] -= dqdci;     // dwdot[H]/d[OH]
+    J[el(at(96, 57, 57, 64, 64))] -= dqdci;     // dwdot[OH]/d[OH]
+    J[el(at(99, 102, 102, 103, 103))] += dqdci; // dwdot[H2O]/d[OH]
     dqdci = 5.3 * q_nocor - k_r;
-    J[el(at(136, 24, 24, 24, 24))] -= dqdci;     // dwdot[H]/d[H2O]
-    J[el(at(141, 60, 60, 71, 71))] -= dqdci;     // dwdot[OH]/d[H2O]
-    J[el(at(144, 105, 105, 116, 116))] += dqdci; // dwdot[H2O]/d[H2O]
+    J[el(at(136, 24, 24, 22, 22))] -= dqdci;     // dwdot[H]/d[H2O]
+    J[el(at(141, 60, 60, 66, 66))] -= dqdci;     // dwdot[OH]/d[H2O]
+    J[el(at(144, 105, 105, 105, 105))] += dqdci; // dwdot[H2O]/d[H2O]
     dqdci = 0.75 * q_nocor;
-    J[el(at(151, 25, 25, 25, 25))] -= dqdci;     // dwdot[H]/d[CO]
-    J[el(at(156, 61, 61, 72, 72))] -= dqdci;     // dwdot[OH]/d[CO]
-    J[el(at(159, 106, 106, 117, 117))] += dqdci; // dwdot[H2O]/d[CO]
+    J[el(at(151, 25, 25, 23, 23))] -= dqdci;     // dwdot[H]/d[CO]
+    J[el(at(156, 61, 61, 67, 67))] -= dqdci;     // dwdot[OH]/d[CO]
+    J[el(at(159, 106, 106, 106, 106))] += dqdci; // dwdot[H2O]/d[CO]
     dqdci = 2.6 * q_nocor;
-    J[el(at(196, 28, 28, 28, 28))] -= dqdci;     // dwdot[H]/d[CO2]
-    J[el(at(201, 64, 64, 75, 75))] -= dqdci;     // dwdot[OH]/d[CO2]
-    J[el(at(204, 109, 109, 120, 120))] += dqdci; // dwdot[H2O]/d[CO2]
+    J[el(at(196, 28, 28, 26, 26))] -= dqdci;     // dwdot[H]/d[CO2]
+    J[el(at(201, 64, 64, 70, 70))] -= dqdci;     // dwdot[OH]/d[CO2]
+    J[el(at(204, 109, 109, 109, 109))] += dqdci; // dwdot[H2O]/d[CO2]
+    if constexpr (Layout == 2 && !Precond) {
+      if (consP == 0) {
+        dqdci = 1 * q_nocor;
+        jac_u[el(1)] -= dqdci;
+        jac_u[el(6)] -= dqdci;
+        jac_u[el(9)] += dqdci;
+      }
+    }
   } else {
     dqdc[0] = 2 * q_nocor;
     dqdc[1] = q_nocor + k_f * sc[6];
@@ -5918,15 +5954,15 @@ aJacobian_impl(
     for (int k = 0; k < 14; k++) {
       J[el(at(15 * k + 1, 15 + k, 15 + k, 15 + lu_col(k), 15 + lu_col(k)))] -=
         dqdc[k];
-      J[el(at(15 * k + 6, 51 + k, 51 + k, 62 + lu_col(k), 51 + lu_col(k)))] -=
+      J[el(at(15 * k + 6, 51 + k, 51 + k, 51 + lu_col(k), 51 + lu_col(k)))] -=
         dqdc[k];
-      J[el(at(15 * k + 9, 96 + k, 93 + k, 107 + lu_col(k), 93 + lu_col(k)))] +=
+      J[el(at(15 * k + 9, 96 + k, 93 + k, 93 + lu_col(k), 93 + lu_col(k)))] +=
         dqdc[k];
     }
   }
-  J[el(at(211, 29, 29, 29, 29))] -= dqdT;     // dwdot[H]/dT
-  J[el(at(216, 65, 65, 76, 65))] -= dqdT;     // dwdot[OH]/dT
-  J[el(at(219, 110, 107, 121, 107))] += dqdT; // dwdot[H2O]/dT
+  J[el(at(211, 29, 29, 27, 29))] -= dqdT;     // dwdot[H]/dT
+  J[el(at(216, 65, 65, 71, 65))] -= dqdT;     // dwdot[OH]/dT
+  J[el(at(219, 110, 107, 110, 107))] += dqdT; // dwdot[H2O]/dT
 
   // reaction 9: H + O + M <=> OH + M
   // a third-body and non-pressure-fall-off reaction
@@ -5954,43 +5990,51 @@ aJacobian_impl(
   // for convenience
   k_f *= alpha;
   k_r *= alpha;
-  if (!Precond && consP == 1) {
+  if (!Precond && (consP == 1 || Layout == 2)) {
     dqdci = q_nocor;
-    J[el(at(1, 15, 15, 17, 17))] -= dqdci; // dwdot[H]/d[H2]
-    J[el(at(5, 36, 36, 49, 49))] -= dqdci; // dwdot[O]/d[H2]
-    J[el(at(6, 51, 51, 64, 64))] += dqdci; // dwdot[OH]/d[H2]
+    J[el(at(1, 15, 15, 16, 16))] -= dqdci; // dwdot[H]/d[H2]
+    J[el(at(5, 36, 36, 46, 46))] -= dqdci; // dwdot[O]/d[H2]
+    J[el(at(6, 51, 51, 60, 60))] += dqdci; // dwdot[OH]/d[H2]
     dqdci = +k_f * sc[5];
-    J[el(at(16, 16, 16, 18, 18))] -= dqdci; // dwdot[H]/d[H]
-    J[el(at(20, 37, 37, 50, 50))] -= dqdci; // dwdot[O]/d[H]
-    J[el(at(21, 52, 52, 65, 65))] += dqdci; // dwdot[OH]/d[H]
+    J[el(at(16, 16, 16, 17, 17))] -= dqdci; // dwdot[H]/d[H]
+    J[el(at(20, 37, 37, 47, 47))] -= dqdci; // dwdot[O]/d[H]
+    J[el(at(21, 52, 52, 61, 61))] += dqdci; // dwdot[OH]/d[H]
     dqdci = (-0.3) * q_nocor;
     J[el(at(31, 17, 17, 15, 15))] -= dqdci; // dwdot[H]/d[AR]
-    J[el(at(35, 38, 38, 47, 47))] -= dqdci; // dwdot[O]/d[AR]
-    J[el(at(36, 53, 53, 62, 62))] += dqdci; // dwdot[OH]/d[AR]
+    J[el(at(35, 38, 38, 45, 45))] -= dqdci; // dwdot[O]/d[AR]
+    J[el(at(36, 53, 53, 59, 59))] += dqdci; // dwdot[OH]/d[AR]
     dqdci = (-0.3) * q_nocor;
-    J[el(at(61, 19, 19, 19, 19))] -= dqdci; // dwdot[H]/d[HE]
-    J[el(at(65, 40, 40, 51, 51))] -= dqdci; // dwdot[O]/d[HE]
-    J[el(at(66, 55, 55, 66, 66))] += dqdci; // dwdot[OH]/d[HE]
+    J[el(at(61, 19, 19, 18, 18))] -= dqdci; // dwdot[H]/d[HE]
+    J[el(at(65, 40, 40, 48, 48))] -= dqdci; // dwdot[O]/d[HE]
+    J[el(at(66, 55, 55, 62, 62))] += dqdci; // dwdot[OH]/d[HE]
     dqdci = +k_f * sc[1];
-    J[el(at(76, 20, 20, 20, 20))] -= dqdci; // dwdot[H]/d[O]
-    J[el(at(80, 41, 41, 52, 52))] -= dqdci; // dwdot[O]/d[O]
-    J[el(at(81, 56, 56, 67, 67))] += dqdci; // dwdot[OH]/d[O]
+    J[el(at(76, 20, 20, 19, 19))] -= dqdci; // dwdot[H]/d[O]
+    J[el(at(80, 41, 41, 49, 49))] -= dqdci; // dwdot[O]/d[O]
+    J[el(at(81, 56, 56, 63, 63))] += dqdci; // dwdot[OH]/d[O]
     dqdci = -k_r;
-    J[el(at(91, 21, 21, 21, 21))] -= dqdci; // dwdot[H]/d[OH]
-    J[el(at(95, 42, 42, 53, 53))] -= dqdci; // dwdot[O]/d[OH]
-    J[el(at(96, 57, 57, 68, 68))] += dqdci; // dwdot[OH]/d[OH]
+    J[el(at(91, 21, 21, 20, 20))] -= dqdci; // dwdot[H]/d[OH]
+    J[el(at(95, 42, 42, 50, 50))] -= dqdci; // dwdot[O]/d[OH]
+    J[el(at(96, 57, 57, 64, 64))] += dqdci; // dwdot[OH]/d[OH]
     dqdci = 11 * q_nocor;
-    J[el(at(136, 24, 24, 24, 24))] -= dqdci; // dwdot[H]/d[H2O]
-    J[el(at(140, 45, 45, 56, 56))] -= dqdci; // dwdot[O]/d[H2O]
-    J[el(at(141, 60, 60, 71, 71))] += dqdci; // dwdot[OH]/d[H2O]
+    J[el(at(136, 24, 24, 22, 22))] -= dqdci; // dwdot[H]/d[H2O]
+    J[el(at(140, 45, 45, 52, 52))] -= dqdci; // dwdot[O]/d[H2O]
+    J[el(at(141, 60, 60, 66, 66))] += dqdci; // dwdot[OH]/d[H2O]
     dqdci = 0.75 * q_nocor;
-    J[el(at(151, 25, 25, 25, 25))] -= dqdci; // dwdot[H]/d[CO]
-    J[el(at(155, 46, 46, 57, 57))] -= dqdci; // dwdot[O]/d[CO]
-    J[el(at(156, 61, 61, 72, 72))] += dqdci; // dwdot[OH]/d[CO]
+    J[el(at(151, 25, 25, 23, 23))] -= dqdci; // dwdot[H]/d[CO]
+    J[el(at(155, 46, 46, 53, 53))] -= dqdci; // dwdot[O]/d[CO]
+    J[el(at(156, 61, 61, 67, 67))] += dqdci; // dwdot[OH]/d[CO]
     dqdci = 2.6 * q_nocor;
-    J[el(at(196, 28, 28, 28, 28))] -= dqdci; // dwdot[H]/d[CO2]
-    J[el(at(200, 49, 49, 60, 60))] -= dqdci; // dwdot[O]/d[CO2]
-    J[el(at(201, 64, 64, 75, 75))] += dqdci; // dwdot[OH]/d[CO2]
+    J[el(at(196, 28, 28, 26, 26))] -= dqdci; // dwdot[H]/d[CO2]
+    J[el(at(200, 49, 49, 56, 56))] -= dqdci; // dwdot[O]/d[CO2]
+    J[el(at(201, 64, 64, 70, 70))] += dqdci; // dwdot[OH]/d[CO2]
+    if constexpr (Layout == 2 && !Precond) {
+      if (consP == 0) {
+        dqdci = 1 * q_nocor;
+        jac_u[el(1)] -= dqdci;
+        jac_u[el(5)] -= dqdci;
+        jac_u[el(6)] += dqdci;
+      }
+    }
   } else {
     dqdc[0] = 2 * q_nocor;
     dqdc[1] = q_nocor + k_f * sc[5];
@@ -6009,15 +6053,15 @@ aJacobian_impl(
     for (int k = 0; k < 14; k++) {
       J[el(at(15 * k + 1, 15 + k, 15 + k, 15 + lu_col(k), 15 + lu_col(k)))] -=
         dqdc[k];
-      J[el(at(15 * k + 5, 36 + k, 36 + k, 47 + lu_col(k), 36 + lu_col(k)))] -=
+      J[el(at(15 * k + 5, 36 + k, 36 + k, 36 + lu_col(k), 36 + lu_col(k)))] -=
         dqdc[k];
-      J[el(at(15 * k + 6, 51 + k, 51 + k, 62 + lu_col(k), 51 + lu_col(k)))] +=
+      J[el(at(15 * k + 6, 51 + k, 51 + k, 51 + lu_col(k), 51 + lu_col(k)))] +=
         dqdc[k];
     }
   }
-  J[el(at(211, 29, 29, 29, 29))] -= dqdT; // dwdot[H]/dT
-  J[el(at(215, 50, 50, 61, 50))] -= dqdT; // dwdot[O]/dT
-  J[el(at(216, 65, 65, 76, 65))] += dqdT; // dwdot[OH]/dT
+  J[el(at(211, 29, 29, 27, 29))] -= dqdT; // dwdot[H]/dT
+  J[el(at(215, 50, 50, 57, 50))] -= dqdT; // dwdot[O]/dT
+  J[el(at(216, 65, 65, 71, 65))] += dqdT; // dwdot[OH]/dT
 
   // reaction 10: 2 O + M <=> O2 + M
   // a third-body and non-pressure-fall-off reaction
@@ -6045,31 +6089,38 @@ aJacobian_impl(
   // for convenience
   k_f *= alpha;
   k_r *= alpha;
-  if (!Precond && consP == 1) {
+  if (!Precond && (consP == 1 || Layout == 2)) {
     dqdci = 1.4 * q_nocor;
-    J[el(at(5, 36, 36, 49, 49))] += -2 * dqdci; // dwdot[O]/d[H2]
-    J[el(at(11, 126, 126, 139, 139))] += dqdci; // dwdot[O2]/d[H2]
+    J[el(at(5, 36, 36, 46, 46))] += -2 * dqdci; // dwdot[O]/d[H2]
+    J[el(at(11, 126, 126, 127, 127))] += dqdci; // dwdot[O2]/d[H2]
     dqdci = (-0.17) * q_nocor;
-    J[el(at(35, 38, 38, 47, 47))] += -2 * dqdci; // dwdot[O]/d[AR]
-    J[el(at(41, 128, 128, 137, 137))] += dqdci;  // dwdot[O2]/d[AR]
+    J[el(at(35, 38, 38, 45, 45))] += -2 * dqdci; // dwdot[O]/d[AR]
+    J[el(at(41, 128, 128, 126, 126))] += dqdci;  // dwdot[O2]/d[AR]
     dqdci = (-0.17) * q_nocor;
-    J[el(at(65, 40, 40, 51, 51))] += -2 * dqdci; // dwdot[O]/d[HE]
-    J[el(at(71, 130, 130, 141, 141))] += dqdci;  // dwdot[O2]/d[HE]
+    J[el(at(65, 40, 40, 48, 48))] += -2 * dqdci; // dwdot[O]/d[HE]
+    J[el(at(71, 130, 130, 129, 129))] += dqdci;  // dwdot[O2]/d[HE]
     dqdci = +k_f * 2.000000 * sc[5];
-    J[el(at(80, 41, 41, 52, 52))] += -2 * dqdci; // dwdot[O]/d[O]
-    J[el(at(86, 131, 131, 142, 142))] += dqdci;  // dwdot[O2]/d[O]
+    J[el(at(80, 41, 41, 49, 49))] += -2 * dqdci; // dwdot[O]/d[O]
+    J[el(at(86, 131, 131, 130, 130))] += dqdci;  // dwdot[O2]/d[O]
     dqdci = 14.4 * q_nocor;
-    J[el(at(140, 45, 45, 56, 56))] += -2 * dqdci; // dwdot[O]/d[H2O]
-    J[el(at(146, 135, 135, 146, 146))] += dqdci;  // dwdot[O2]/d[H2O]
+    J[el(at(140, 45, 45, 52, 52))] += -2 * dqdci; // dwdot[O]/d[H2O]
+    J[el(at(146, 135, 135, 133, 133))] += dqdci;  // dwdot[O2]/d[H2O]
     dqdci = 0.75 * q_nocor;
-    J[el(at(155, 46, 46, 57, 57))] += -2 * dqdci; // dwdot[O]/d[CO]
-    J[el(at(161, 136, 136, 147, 147))] += dqdci;  // dwdot[O2]/d[CO]
+    J[el(at(155, 46, 46, 53, 53))] += -2 * dqdci; // dwdot[O]/d[CO]
+    J[el(at(161, 136, 136, 134, 134))] += dqdci;  // dwdot[O2]/d[CO]
     dqdci = -k_r;
-    J[el(at(170, 47, 47, 58, 58))] += -2 * dqdci; // dwdot[O]/d[O2]
-    J[el(at(176, 137, 137, 148, 148))] += dqdci;  // dwdot[O2]/d[O2]
+    J[el(at(170, 47, 47, 54, 54))] += -2 * dqdci; // dwdot[O]/d[O2]
+    J[el(at(176, 137, 137, 135, 135))] += dqdci;  // dwdot[O2]/d[O2]
     dqdci = 2.6 * q_nocor;
-    J[el(at(200, 49, 49, 60, 60))] += -2 * dqdci; // dwdot[O]/d[CO2]
-    J[el(at(206, 139, 139, 150, 150))] += dqdci;  // dwdot[O2]/d[CO2]
+    J[el(at(200, 49, 49, 56, 56))] += -2 * dqdci; // dwdot[O]/d[CO2]
+    J[el(at(206, 139, 139, 137, 137))] += dqdci;  // dwdot[O2]/d[CO2]
+    if constexpr (Layout == 2 && !Precond) {
+      if (consP == 0) {
+        dqdci = 1 * q_nocor;
+        jac_u[el(5)] += -2 * dqdci;
+        jac_u[el(11)] += dqdci;
+      }
+    }
   } else {
     dqdc[0] = 2.4 * q_nocor;
     dqdc[1] = q_nocor;
@@ -6086,15 +6137,15 @@ aJacobian_impl(
     dqdc[12] = q_nocor;
     dqdc[13] = 3.6 * q_nocor;
     for (int k = 0; k < 14; k++) {
-      J[el(at(15 * k + 5, 36 + k, 36 + k, 47 + lu_col(k), 36 + lu_col(k)))] +=
+      J[el(at(15 * k + 5, 36 + k, 36 + k, 36 + lu_col(k), 36 + lu_col(k)))] +=
         -2 * dqdc[k];
       J[el(
-        at(15 * k + 11, 126 + k, 123 + k, 137 + lu_col(k), 123 + lu_col(k)))] +=
+        at(15 * k + 11, 126 + k, 123 + k, 123 + lu_col(k), 123 + lu_col(k)))] +=
         dqdc[k];
     }
   }
-  J[el(at(215, 50, 50, 61, 50))] += -2 * dqdT; // dwdot[O]/dT
-  J[el(at(221, 140, 137, 151, 137))] += dqdT;  // dwdot[O2]/dT
+  J[el(at(215, 50, 50, 57, 50))] += -2 * dqdT; // dwdot[O]/dT
+  J[el(at(221, 140, 137, 138, 137))] += dqdT;  // dwdot[O2]/dT
 
   // reaction 35: HCO + M <=> CO + H + M
   // a third-body and non-pressure-fall-off reaction
@@ -6122,31 +6173,39 @@ aJacobian_impl(
   // for convenience
   k_f *= alpha;
   k_r *= alpha;
-  if (!Precond && consP == 1) {
+  if (!Precond && (consP == 1 || Layout == 2)) {
     dqdci = q_nocor;
-    J[el(at(1, 15, 15, 17, 17))] += dqdci;      // dwdot[H]/d[H2]
-    J[el(at(7, 66, 66, 79, 79))] -= dqdci;      // dwdot[HCO]/d[H2]
-    J[el(at(10, 111, 111, 124, 124))] += dqdci; // dwdot[CO]/d[H2]
+    J[el(at(1, 15, 15, 16, 16))] += dqdci;      // dwdot[H]/d[H2]
+    J[el(at(7, 66, 66, 73, 73))] -= dqdci;      // dwdot[HCO]/d[H2]
+    J[el(at(10, 111, 111, 113, 113))] += dqdci; // dwdot[CO]/d[H2]
     dqdci = -k_r * sc[10];
-    J[el(at(16, 16, 16, 18, 18))] += dqdci;     // dwdot[H]/d[H]
-    J[el(at(22, 67, 67, 80, 80))] -= dqdci;     // dwdot[HCO]/d[H]
-    J[el(at(25, 112, 112, 125, 125))] += dqdci; // dwdot[CO]/d[H]
+    J[el(at(16, 16, 16, 17, 17))] += dqdci;     // dwdot[H]/d[H]
+    J[el(at(22, 67, 67, 74, 74))] -= dqdci;     // dwdot[HCO]/d[H]
+    J[el(at(25, 112, 112, 114, 114))] += dqdci; // dwdot[CO]/d[H]
     dqdci = +k_f;
-    J[el(at(106, 22, 22, 22, 22))] += dqdci;     // dwdot[H]/d[HCO]
-    J[el(at(112, 73, 73, 84, 84))] -= dqdci;     // dwdot[HCO]/d[HCO]
-    J[el(at(115, 118, 118, 129, 129))] += dqdci; // dwdot[CO]/d[HCO]
+    J[el(at(106, 22, 22, 14, 14))] += dqdci;     // dwdot[H]/d[HCO]
+    J[el(at(112, 73, 73, 72, 72))] -= dqdci;     // dwdot[HCO]/d[HCO]
+    J[el(at(115, 118, 118, 111, 111))] += dqdci; // dwdot[CO]/d[HCO]
     dqdci = (-1) * q_nocor;
-    J[el(at(136, 24, 24, 24, 24))] += dqdci;     // dwdot[H]/d[H2O]
-    J[el(at(142, 75, 75, 86, 86))] -= dqdci;     // dwdot[HCO]/d[H2O]
-    J[el(at(145, 120, 120, 131, 131))] += dqdci; // dwdot[CO]/d[H2O]
+    J[el(at(136, 24, 24, 22, 22))] += dqdci;     // dwdot[H]/d[H2O]
+    J[el(at(142, 75, 75, 78, 78))] -= dqdci;     // dwdot[HCO]/d[H2O]
+    J[el(at(145, 120, 120, 119, 119))] += dqdci; // dwdot[CO]/d[H2O]
     dqdci = 0.75 * q_nocor - k_r * sc[1];
-    J[el(at(151, 25, 25, 25, 25))] += dqdci;     // dwdot[H]/d[CO]
-    J[el(at(157, 76, 76, 87, 87))] -= dqdci;     // dwdot[HCO]/d[CO]
-    J[el(at(160, 121, 121, 132, 132))] += dqdci; // dwdot[CO]/d[CO]
+    J[el(at(151, 25, 25, 23, 23))] += dqdci;     // dwdot[H]/d[CO]
+    J[el(at(157, 76, 76, 79, 79))] -= dqdci;     // dwdot[HCO]/d[CO]
+    J[el(at(160, 121, 121, 120, 120))] += dqdci; // dwdot[CO]/d[CO]
     dqdci = 2.6 * q_nocor;
-    J[el(at(196, 28, 28, 28, 28))] += dqdci;     // dwdot[H]/d[CO2]
-    J[el(at(202, 79, 79, 90, 90))] -= dqdci;     // dwdot[HCO]/d[CO2]
-    J[el(at(205, 124, 124, 135, 135))] += dqdci; // dwdot[CO]/d[CO2]
+    J[el(at(196, 28, 28, 26, 26))] += dqdci;     // dwdot[H]/d[CO2]
+    J[el(at(202, 79, 79, 81, 81))] -= dqdci;     // dwdot[HCO]/d[CO2]
+    J[el(at(205, 124, 124, 123, 123))] += dqdci; // dwdot[CO]/d[CO2]
+    if constexpr (Layout == 2 && !Precond) {
+      if (consP == 0) {
+        dqdci = 1 * q_nocor;
+        jac_u[el(1)] += dqdci;
+        jac_u[el(7)] -= dqdci;
+        jac_u[el(10)] += dqdci;
+      }
+    }
   } else {
     dqdc[0] = 2 * q_nocor;
     dqdc[1] = q_nocor - k_r * sc[10];
@@ -6165,16 +6224,16 @@ aJacobian_impl(
     for (int k = 0; k < 14; k++) {
       J[el(at(15 * k + 1, 15 + k, 15 + k, 15 + lu_col(k), 15 + lu_col(k)))] +=
         dqdc[k];
-      J[el(at(15 * k + 7, 66 + k, 66 + k, 77 + lu_col(k), 66 + lu_col(k)))] -=
+      J[el(at(15 * k + 7, 66 + k, 66 + k, 66 + lu_col(k), 66 + lu_col(k)))] -=
         dqdc[k];
       J[el(
-        at(15 * k + 10, 111 + k, 108 + k, 122 + lu_col(k), 108 + lu_col(k)))] +=
+        at(15 * k + 10, 111 + k, 108 + k, 108 + lu_col(k), 108 + lu_col(k)))] +=
         dqdc[k];
     }
   }
-  J[el(at(211, 29, 29, 29, 29))] += dqdT;     // dwdot[H]/dT
-  J[el(at(217, 80, 80, 91, 80))] -= dqdT;     // dwdot[HCO]/dT
-  J[el(at(220, 125, 122, 136, 122))] += dqdT; // dwdot[CO]/dT
+  J[el(at(211, 29, 29, 27, 29))] += dqdT;     // dwdot[H]/dT
+  J[el(at(217, 80, 80, 82, 80))] -= dqdT;     // dwdot[HCO]/dT
+  J[el(at(220, 125, 122, 124, 122))] += dqdT; // dwdot[CO]/dT
 
   // reaction 36: HCO + H2O <=> CO + H + H2O
   // a third-body and non-pressure-fall-off reaction
@@ -6198,24 +6257,24 @@ aJacobian_impl(
   wdot[7] -= q;  // HCO
   wdot[10] += q; // CO
   dqdci = -k_r * sc[9] * sc[10];
-  J[el(at(16, 16, 16, 18, 20))] += dqdci;     // dwdot[H]/d[H]
-  J[el(at(22, 67, 67, 80, 71))] -= dqdci;     // dwdot[HCO]/d[H]
-  J[el(at(25, 112, 109, 125, 113))] += dqdci; // dwdot[CO]/d[H]
+  J[el(at(16, 16, 16, 17, 20))] += dqdci;     // dwdot[H]/d[H]
+  J[el(at(22, 67, 67, 74, 71))] -= dqdci;     // dwdot[HCO]/d[H]
+  J[el(at(25, 112, 109, 114, 113))] += dqdci; // dwdot[CO]/d[H]
   dqdci = +k_f * sc[9];
-  J[el(at(106, 22, 22, 22, 23))] += dqdci;     // dwdot[H]/d[HCO]
-  J[el(at(112, 73, 73, 84, 74))] -= dqdci;     // dwdot[HCO]/d[HCO]
-  J[el(at(115, 118, 115, 129, 116))] += dqdci; // dwdot[CO]/d[HCO]
+  J[el(at(106, 22, 22, 14, 23))] += dqdci;     // dwdot[H]/d[HCO]
+  J[el(at(112, 73, 73, 72, 74))] -= dqdci;     // dwdot[HCO]/d[HCO]
+  J[el(at(115, 118, 115, 111, 116))] += dqdci; // dwdot[CO]/d[HCO]
   dqdci = +k_f * sc[7] - k_r * sc[1] * sc[10];
-  J[el(at(136, 24, 24, 24, 25))] += dqdci;     // dwdot[H]/d[H2O]
-  J[el(at(142, 75, 75, 86, 76))] -= dqdci;     // dwdot[HCO]/d[H2O]
-  J[el(at(145, 120, 117, 131, 118))] += dqdci; // dwdot[CO]/d[H2O]
+  J[el(at(136, 24, 24, 22, 25))] += dqdci;     // dwdot[H]/d[H2O]
+  J[el(at(142, 75, 75, 78, 76))] -= dqdci;     // dwdot[HCO]/d[H2O]
+  J[el(at(145, 120, 117, 119, 118))] += dqdci; // dwdot[CO]/d[H2O]
   dqdci = -k_r * sc[1] * sc[9];
-  J[el(at(151, 25, 25, 25, 26))] += dqdci;     // dwdot[H]/d[CO]
-  J[el(at(157, 76, 76, 87, 77))] -= dqdci;     // dwdot[HCO]/d[CO]
-  J[el(at(160, 121, 118, 132, 119))] += dqdci; // dwdot[CO]/d[CO]
-  J[el(at(211, 29, 29, 29, 29))] += dqdT;      // dwdot[H]/dT
-  J[el(at(217, 80, 80, 91, 80))] -= dqdT;      // dwdot[HCO]/dT
-  J[el(at(220, 125, 122, 136, 122))] += dqdT;  // dwdot[CO]/dT
+  J[el(at(151, 25, 25, 23, 26))] += dqdci;     // dwdot[H]/d[CO]
+  J[el(at(157, 76, 76, 79, 77))] -= dqdci;     // dwdot[HCO]/d[CO]
+  J[el(at(160, 121, 118, 120, 119))] += dqdci; // dwdot[CO]/d[CO]
+  J[el(at(211, 29, 29, 27, 29))] += dqdT;      // dwdot[H]/dT
+  J[el(at(217, 80, 80, 82, 80))] -= dqdT;      // dwdot[HCO]/dT
+  J[el(at(220, 125, 122, 124, 122))] += dqdT;  // dwdot[CO]/dT
 
   // reaction 0: H + O2 <=> O + OH
   // a non-third-body and non-pressure-fall-off reaction
@@ -6240,29 +6299,29 @@ aJacobian_impl(
   wdot[6] += q;  // OH
   wdot[11] -= q; // O2
   dqdci = +k_f * sc[11];
-  J[el(at(16, 16, 16, 18, 20))] -= dqdci;     // dwdot[H]/d[H]
-  J[el(at(20, 37, 37, 50, 41))] += dqdci;     // dwdot[O]/d[H]
-  J[el(at(21, 52, 52, 65, 56))] += dqdci;     // dwdot[OH]/d[H]
-  J[el(at(26, 127, 124, 140, 128))] -= dqdci; // dwdot[O2]/d[H]
+  J[el(at(16, 16, 16, 17, 20))] -= dqdci;     // dwdot[H]/d[H]
+  J[el(at(20, 37, 37, 47, 41))] += dqdci;     // dwdot[O]/d[H]
+  J[el(at(21, 52, 52, 61, 56))] += dqdci;     // dwdot[OH]/d[H]
+  J[el(at(26, 127, 124, 128, 128))] -= dqdci; // dwdot[O2]/d[H]
   dqdci = -k_r * sc[6];
-  J[el(at(76, 20, 20, 20, 21))] -= dqdci;     // dwdot[H]/d[O]
-  J[el(at(80, 41, 41, 52, 42))] += dqdci;     // dwdot[O]/d[O]
-  J[el(at(81, 56, 56, 67, 57))] += dqdci;     // dwdot[OH]/d[O]
-  J[el(at(86, 131, 128, 142, 129))] -= dqdci; // dwdot[O2]/d[O]
+  J[el(at(76, 20, 20, 19, 21))] -= dqdci;     // dwdot[H]/d[O]
+  J[el(at(80, 41, 41, 49, 42))] += dqdci;     // dwdot[O]/d[O]
+  J[el(at(81, 56, 56, 63, 57))] += dqdci;     // dwdot[OH]/d[O]
+  J[el(at(86, 131, 128, 130, 129))] -= dqdci; // dwdot[O2]/d[O]
   dqdci = -k_r * sc[5];
-  J[el(at(91, 21, 21, 21, 22))] -= dqdci;      // dwdot[H]/d[OH]
-  J[el(at(95, 42, 42, 53, 43))] += dqdci;      // dwdot[O]/d[OH]
-  J[el(at(96, 57, 57, 68, 58))] += dqdci;      // dwdot[OH]/d[OH]
-  J[el(at(101, 132, 129, 143, 130))] -= dqdci; // dwdot[O2]/d[OH]
+  J[el(at(91, 21, 21, 20, 22))] -= dqdci;      // dwdot[H]/d[OH]
+  J[el(at(95, 42, 42, 50, 43))] += dqdci;      // dwdot[O]/d[OH]
+  J[el(at(96, 57, 57, 64, 58))] += dqdci;      // dwdot[OH]/d[OH]
+  J[el(at(101, 132, 129, 131, 130))] -= dqdci; // dwdot[O2]/d[OH]
   dqdci = +k_f * sc[1];
-  J[el(at(166, 26, 26, 26, 27))] -= dqdci;     // dwdot[H]/d[O2]
-  J[el(at(170, 47, 47, 58, 48))] += dqdci;     // dwdot[O]/d[O2]
-  J[el(at(171, 62, 62, 73, 63))] += dqdci;     // dwdot[OH]/d[O2]
-  J[el(at(176, 137, 134, 148, 135))] -= dqdci; // dwdot[O2]/d[O2]
-  J[el(at(211, 29, 29, 29, 29))] -= dqdT;      // dwdot[H]/dT
-  J[el(at(215, 50, 50, 61, 50))] += dqdT;      // dwdot[O]/dT
-  J[el(at(216, 65, 65, 76, 65))] += dqdT;      // dwdot[OH]/dT
-  J[el(at(221, 140, 137, 151, 137))] -= dqdT;  // dwdot[O2]/dT
+  J[el(at(166, 26, 26, 24, 27))] -= dqdci;     // dwdot[H]/d[O2]
+  J[el(at(170, 47, 47, 54, 48))] += dqdci;     // dwdot[O]/d[O2]
+  J[el(at(171, 62, 62, 68, 63))] += dqdci;     // dwdot[OH]/d[O2]
+  J[el(at(176, 137, 134, 135, 135))] -= dqdci; // dwdot[O2]/d[O2]
+  J[el(at(211, 29, 29, 27, 29))] -= dqdT;      // dwdot[H]/dT
+  J[el(at(215, 50, 50, 57, 50))] += dqdT;      // dwdot[O]/dT
+  J[el(at(216, 65, 65, 71, 65))] += dqdT;      // dwdot[OH]/dT
+  J[el(at(221, 140, 137, 138, 137))] -= dqdT;  // dwdot[O2]/dT
 
   // reaction 1: H2 + O <=> H + OH
   // a non-third-body and non-pressure-fall-off reaction
@@ -6288,28 +6347,28 @@ aJacobian_impl(
   wdot[6] += q; // OH
   dqdci = +k_f * sc[5];
   J[el(at(0, 0, 0, 2, 4))] -= dqdci;     // dwdot[H2]/d[H2]
-  J[el(at(1, 15, 15, 17, 19))] += dqdci; // dwdot[H]/d[H2]
-  J[el(at(5, 36, 36, 49, 40))] -= dqdci; // dwdot[O]/d[H2]
-  J[el(at(6, 51, 51, 64, 55))] += dqdci; // dwdot[OH]/d[H2]
+  J[el(at(1, 15, 15, 16, 19))] += dqdci; // dwdot[H]/d[H2]
+  J[el(at(5, 36, 36, 46, 40))] -= dqdci; // dwdot[O]/d[H2]
+  J[el(at(6, 51, 51, 60, 55))] += dqdci; // dwdot[OH]/d[H2]
   dqdci = -k_r * sc[6];
   J[el(at(15, 1, 1, 3, 5))] -= dqdci;     // dwdot[H2]/d[H]
-  J[el(at(16, 16, 16, 18, 20))] += dqdci; // dwdot[H]/d[H]
-  J[el(at(20, 37, 37, 50, 41))] -= dqdci; // dwdot[O]/d[H]
-  J[el(at(21, 52, 52, 65, 56))] += dqdci; // dwdot[OH]/d[H]
+  J[el(at(16, 16, 16, 17, 20))] += dqdci; // dwdot[H]/d[H]
+  J[el(at(20, 37, 37, 47, 41))] -= dqdci; // dwdot[O]/d[H]
+  J[el(at(21, 52, 52, 61, 56))] += dqdci; // dwdot[OH]/d[H]
   dqdci = +k_f * sc[0];
   J[el(at(75, 5, 5, 5, 6))] -= dqdci;     // dwdot[H2]/d[O]
-  J[el(at(76, 20, 20, 20, 21))] += dqdci; // dwdot[H]/d[O]
-  J[el(at(80, 41, 41, 52, 42))] -= dqdci; // dwdot[O]/d[O]
-  J[el(at(81, 56, 56, 67, 57))] += dqdci; // dwdot[OH]/d[O]
+  J[el(at(76, 20, 20, 19, 21))] += dqdci; // dwdot[H]/d[O]
+  J[el(at(80, 41, 41, 49, 42))] -= dqdci; // dwdot[O]/d[O]
+  J[el(at(81, 56, 56, 63, 57))] += dqdci; // dwdot[OH]/d[O]
   dqdci = -k_r * sc[1];
   J[el(at(90, 6, 6, 6, 7))] -= dqdci;     // dwdot[H2]/d[OH]
-  J[el(at(91, 21, 21, 21, 22))] += dqdci; // dwdot[H]/d[OH]
-  J[el(at(95, 42, 42, 53, 43))] -= dqdci; // dwdot[O]/d[OH]
-  J[el(at(96, 57, 57, 68, 58))] += dqdci; // dwdot[OH]/d[OH]
-  J[el(at(210, 14, 14, 14, 14))] -= dqdT; // dwdot[H2]/dT
-  J[el(at(211, 29, 29, 29, 29))] += dqdT; // dwdot[H]/dT
-  J[el(at(215, 50, 50, 61, 50))] -= dqdT; // dwdot[O]/dT
-  J[el(at(216, 65, 65, 76, 65))] += dqdT; // dwdot[OH]/dT
+  J[el(at(91, 21, 21, 20, 22))] += dqdci; // dwdot[H]/d[OH]
+  J[el(at(95, 42, 42, 50, 43))] -= dqdci; // dwdot[O]/d[OH]
+  J[el(at(96, 57, 57, 64, 58))] += dqdci; // dwdot[OH]/d[OH]
+  J[el(at(210, 14, 14, 13, 14))] -= dqdT; // dwdot[H2]/dT
+  J[el(at(211, 29, 29, 27, 29))] += dqdT; // dwdot[H]/dT
+  J[el(at(215, 50, 50, 57, 50))] -= dqdT; // dwdot[O]/dT
+  J[el(at(216, 65, 65, 71, 65))] += dqdT; // dwdot[OH]/dT
 
   // reaction 2: H2 + OH <=> H + H2O
   // a non-third-body and non-pressure-fall-off reaction
@@ -6334,29 +6393,29 @@ aJacobian_impl(
   wdot[6] -= q; // OH
   wdot[9] += q; // H2O
   dqdci = +k_f * sc[6];
-  J[el(at(0, 0, 0, 2, 4))] -= dqdci;      // dwdot[H2]/d[H2]
-  J[el(at(1, 15, 15, 17, 19))] += dqdci;  // dwdot[H]/d[H2]
-  J[el(at(6, 51, 51, 64, 55))] -= dqdci;  // dwdot[OH]/d[H2]
-  J[el(at(9, 96, 93, 109, 97))] += dqdci; // dwdot[H2O]/d[H2]
+  J[el(at(0, 0, 0, 2, 4))] -= dqdci;     // dwdot[H2]/d[H2]
+  J[el(at(1, 15, 15, 16, 19))] += dqdci; // dwdot[H]/d[H2]
+  J[el(at(6, 51, 51, 60, 55))] -= dqdci; // dwdot[OH]/d[H2]
+  J[el(at(9, 96, 93, 99, 97))] += dqdci; // dwdot[H2O]/d[H2]
   dqdci = -k_r * sc[9];
   J[el(at(15, 1, 1, 3, 5))] -= dqdci;      // dwdot[H2]/d[H]
-  J[el(at(16, 16, 16, 18, 20))] += dqdci;  // dwdot[H]/d[H]
-  J[el(at(21, 52, 52, 65, 56))] -= dqdci;  // dwdot[OH]/d[H]
-  J[el(at(24, 97, 94, 110, 98))] += dqdci; // dwdot[H2O]/d[H]
+  J[el(at(16, 16, 16, 17, 20))] += dqdci;  // dwdot[H]/d[H]
+  J[el(at(21, 52, 52, 61, 56))] -= dqdci;  // dwdot[OH]/d[H]
+  J[el(at(24, 97, 94, 100, 98))] += dqdci; // dwdot[H2O]/d[H]
   dqdci = +k_f * sc[0];
   J[el(at(90, 6, 6, 6, 7))] -= dqdci;        // dwdot[H2]/d[OH]
-  J[el(at(91, 21, 21, 21, 22))] += dqdci;    // dwdot[H]/d[OH]
-  J[el(at(96, 57, 57, 68, 58))] -= dqdci;    // dwdot[OH]/d[OH]
-  J[el(at(99, 102, 99, 113, 100))] += dqdci; // dwdot[H2O]/d[OH]
+  J[el(at(91, 21, 21, 20, 22))] += dqdci;    // dwdot[H]/d[OH]
+  J[el(at(96, 57, 57, 64, 58))] -= dqdci;    // dwdot[OH]/d[OH]
+  J[el(at(99, 102, 99, 103, 100))] += dqdci; // dwdot[H2O]/d[OH]
   dqdci = -k_r * sc[1];
-  J[el(at(135, 9, 9, 9, 10))] -= dqdci;        // dwdot[H2]/d[H2O]
-  J[el(at(136, 24, 24, 24, 25))] += dqdci;     // dwdot[H]/d[H2O]
-  J[el(at(141, 60, 60, 71, 61))] -= dqdci;     // dwdot[OH]/d[H2O]
-  J[el(at(144, 105, 102, 116, 103))] += dqdci; // dwdot[H2O]/d[H2O]
-  J[el(at(210, 14, 14, 14, 14))] -= dqdT;      // dwdot[H2]/dT
-  J[el(at(211, 29, 29, 29, 29))] += dqdT;      // dwdot[H]/dT
-  J[el(at(216, 65, 65, 76, 65))] -= dqdT;      // dwdot[OH]/dT
-  J[el(at(219, 110, 107, 121, 107))] += dqdT;  // dwdot[H2O]/dT
+  J[el(at(135, 9, 9, 8, 10))] -= dqdci;        // dwdot[H2]/d[H2O]
+  J[el(at(136, 24, 24, 22, 25))] += dqdci;     // dwdot[H]/d[H2O]
+  J[el(at(141, 60, 60, 66, 61))] -= dqdci;     // dwdot[OH]/d[H2O]
+  J[el(at(144, 105, 102, 105, 103))] += dqdci; // dwdot[H2O]/d[H2O]
+  J[el(at(210, 14, 14, 13, 14))] -= dqdT;      // dwdot[H2]/dT
+  J[el(at(211, 29, 29, 27, 29))] += dqdT;      // dwdot[H]/dT
+  J[el(at(216, 65, 65, 71, 65))] -= dqdT;      // dwdot[OH]/dT
+  J[el(at(219, 110, 107, 110, 107))] += dqdT;  // dwdot[H2O]/dT
 
   // reaction 3: 2 OH <=> H2O + O
   // a non-third-body and non-pressure-fall-off reaction
@@ -6380,20 +6439,20 @@ aJacobian_impl(
   wdot[6] -= 2 * q; // OH
   wdot[9] += q;     // H2O
   dqdci = -k_r * sc[9];
-  J[el(at(80, 41, 41, 52, 42))] += dqdci;      // dwdot[O]/d[O]
-  J[el(at(81, 56, 56, 67, 57))] += -2 * dqdci; // dwdot[OH]/d[O]
-  J[el(at(84, 101, 98, 112, 99))] += dqdci;    // dwdot[H2O]/d[O]
+  J[el(at(80, 41, 41, 49, 42))] += dqdci;      // dwdot[O]/d[O]
+  J[el(at(81, 56, 56, 63, 57))] += -2 * dqdci; // dwdot[OH]/d[O]
+  J[el(at(84, 101, 98, 102, 99))] += dqdci;    // dwdot[H2O]/d[O]
   dqdci = +k_f * 2.000000 * sc[6];
-  J[el(at(95, 42, 42, 53, 43))] += dqdci;      // dwdot[O]/d[OH]
-  J[el(at(96, 57, 57, 68, 58))] += -2 * dqdci; // dwdot[OH]/d[OH]
-  J[el(at(99, 102, 99, 113, 100))] += dqdci;   // dwdot[H2O]/d[OH]
+  J[el(at(95, 42, 42, 50, 43))] += dqdci;      // dwdot[O]/d[OH]
+  J[el(at(96, 57, 57, 64, 58))] += -2 * dqdci; // dwdot[OH]/d[OH]
+  J[el(at(99, 102, 99, 103, 100))] += dqdci;   // dwdot[H2O]/d[OH]
   dqdci = -k_r * sc[5];
-  J[el(at(140, 45, 45, 56, 46))] += dqdci;      // dwdot[O]/d[H2O]
-  J[el(at(141, 60, 60, 71, 61))] += -2 * dqdci; // dwdot[OH]/d[H2O]
-  J[el(at(144, 105, 102, 116, 103))] += dqdci;  // dwdot[H2O]/d[H2O]
-  J[el(at(215, 50, 50, 61, 50))] += dqdT;       // dwdot[O]/dT
-  J[el(at(216, 65, 65, 76, 65))] += -2 * dqdT;  // dwdot[OH]/dT
-  J[el(at(219, 110, 107, 121, 107))] += dqdT;   // dwdot[H2O]/dT
+  J[el(at(140, 45, 45, 52, 46))] += dqdci;      // dwdot[O]/d[H2O]
+  J[el(at(141, 60, 60, 66, 61))] += -2 * dqdci; // dwdot[OH]/d[H2O]
+  J[el(at(144, 105, 102, 105, 103))] += dqdci;  // dwdot[H2O]/d[H2O]
+  J[el(at(215, 50, 50, 57, 50))] += dqdT;       // dwdot[O]/dT
+  J[el(at(216, 65, 65, 71, 65))] += -2 * dqdT;  // dwdot[OH]/dT
+  J[el(at(219, 110, 107, 110, 107))] += dqdT;   // dwdot[H2O]/dT
 
   // reaction 12: H2 + O2 <=> H + HO2
   // a non-third-body and non-pressure-fall-off reaction
@@ -6419,28 +6478,28 @@ aJacobian_impl(
   wdot[11] -= q; // O2
   dqdci = +k_f * sc[11];
   J[el(at(0, 0, 0, 2, 4))] -= dqdci;          // dwdot[H2]/d[H2]
-  J[el(at(1, 15, 15, 17, 19))] += dqdci;      // dwdot[H]/d[H2]
-  J[el(at(8, 81, 81, 94, 82))] += dqdci;      // dwdot[HO2]/d[H2]
-  J[el(at(11, 126, 123, 139, 127))] -= dqdci; // dwdot[O2]/d[H2]
+  J[el(at(1, 15, 15, 16, 19))] += dqdci;      // dwdot[H]/d[H2]
+  J[el(at(8, 81, 81, 85, 82))] += dqdci;      // dwdot[HO2]/d[H2]
+  J[el(at(11, 126, 123, 127, 127))] -= dqdci; // dwdot[O2]/d[H2]
   dqdci = -k_r * sc[8];
   J[el(at(15, 1, 1, 3, 5))] -= dqdci;         // dwdot[H2]/d[H]
-  J[el(at(16, 16, 16, 18, 20))] += dqdci;     // dwdot[H]/d[H]
-  J[el(at(23, 82, 82, 95, 83))] += dqdci;     // dwdot[HO2]/d[H]
-  J[el(at(26, 127, 124, 140, 128))] -= dqdci; // dwdot[O2]/d[H]
+  J[el(at(16, 16, 16, 17, 20))] += dqdci;     // dwdot[H]/d[H]
+  J[el(at(23, 82, 82, 86, 83))] += dqdci;     // dwdot[HO2]/d[H]
+  J[el(at(26, 127, 124, 128, 128))] -= dqdci; // dwdot[O2]/d[H]
   dqdci = -k_r * sc[1];
-  J[el(at(120, 8, 8, 8, 9))] -= dqdci;         // dwdot[H2]/d[HO2]
-  J[el(at(121, 23, 23, 23, 24))] += dqdci;     // dwdot[H]/d[HO2]
-  J[el(at(128, 89, 86, 100, 87))] += dqdci;    // dwdot[HO2]/d[HO2]
-  J[el(at(131, 134, 131, 145, 132))] -= dqdci; // dwdot[O2]/d[HO2]
+  J[el(at(120, 8, 8, 7, 9))] -= dqdci;         // dwdot[H2]/d[HO2]
+  J[el(at(121, 23, 23, 21, 24))] += dqdci;     // dwdot[H]/d[HO2]
+  J[el(at(128, 89, 86, 90, 87))] += dqdci;     // dwdot[HO2]/d[HO2]
+  J[el(at(131, 134, 131, 132, 132))] -= dqdci; // dwdot[O2]/d[HO2]
   dqdci = +k_f * sc[0];
-  J[el(at(165, 11, 11, 11, 12))] -= dqdci;     // dwdot[H2]/d[O2]
-  J[el(at(166, 26, 26, 26, 27))] += dqdci;     // dwdot[H]/d[O2]
-  J[el(at(173, 92, 89, 103, 90))] += dqdci;    // dwdot[HO2]/d[O2]
-  J[el(at(176, 137, 134, 148, 135))] -= dqdci; // dwdot[O2]/d[O2]
-  J[el(at(210, 14, 14, 14, 14))] -= dqdT;      // dwdot[H2]/dT
-  J[el(at(211, 29, 29, 29, 29))] += dqdT;      // dwdot[H]/dT
-  J[el(at(218, 95, 92, 106, 92))] += dqdT;     // dwdot[HO2]/dT
-  J[el(at(221, 140, 137, 151, 137))] -= dqdT;  // dwdot[O2]/dT
+  J[el(at(165, 11, 11, 10, 12))] -= dqdci;     // dwdot[H2]/d[O2]
+  J[el(at(166, 26, 26, 24, 27))] += dqdci;     // dwdot[H]/d[O2]
+  J[el(at(173, 92, 89, 93, 90))] += dqdci;     // dwdot[HO2]/d[O2]
+  J[el(at(176, 137, 134, 135, 135))] -= dqdci; // dwdot[O2]/d[O2]
+  J[el(at(210, 14, 14, 13, 14))] -= dqdT;      // dwdot[H2]/dT
+  J[el(at(211, 29, 29, 27, 29))] += dqdT;      // dwdot[H]/dT
+  J[el(at(218, 95, 92, 96, 92))] += dqdT;      // dwdot[HO2]/dT
+  J[el(at(221, 140, 137, 138, 137))] -= dqdT;  // dwdot[O2]/dT
 
   // reaction 14: H + HO2 <=> H2O + O
   // a non-third-body and non-pressure-fall-off reaction
@@ -6465,29 +6524,29 @@ aJacobian_impl(
   wdot[8] -= q; // HO2
   wdot[9] += q; // H2O
   dqdci = +k_f * sc[8];
-  J[el(at(16, 16, 16, 18, 20))] -= dqdci;  // dwdot[H]/d[H]
-  J[el(at(20, 37, 37, 50, 41))] += dqdci;  // dwdot[O]/d[H]
-  J[el(at(23, 82, 82, 95, 83))] -= dqdci;  // dwdot[HO2]/d[H]
-  J[el(at(24, 97, 94, 110, 98))] += dqdci; // dwdot[H2O]/d[H]
+  J[el(at(16, 16, 16, 17, 20))] -= dqdci;  // dwdot[H]/d[H]
+  J[el(at(20, 37, 37, 47, 41))] += dqdci;  // dwdot[O]/d[H]
+  J[el(at(23, 82, 82, 86, 83))] -= dqdci;  // dwdot[HO2]/d[H]
+  J[el(at(24, 97, 94, 100, 98))] += dqdci; // dwdot[H2O]/d[H]
   dqdci = -k_r * sc[9];
-  J[el(at(76, 20, 20, 20, 21))] -= dqdci;   // dwdot[H]/d[O]
-  J[el(at(80, 41, 41, 52, 42))] += dqdci;   // dwdot[O]/d[O]
-  J[el(at(83, 86, 83, 97, 84))] -= dqdci;   // dwdot[HO2]/d[O]
-  J[el(at(84, 101, 98, 112, 99))] += dqdci; // dwdot[H2O]/d[O]
+  J[el(at(76, 20, 20, 19, 21))] -= dqdci;   // dwdot[H]/d[O]
+  J[el(at(80, 41, 41, 49, 42))] += dqdci;   // dwdot[O]/d[O]
+  J[el(at(83, 86, 83, 88, 84))] -= dqdci;   // dwdot[HO2]/d[O]
+  J[el(at(84, 101, 98, 102, 99))] += dqdci; // dwdot[H2O]/d[O]
   dqdci = +k_f * sc[1];
-  J[el(at(121, 23, 23, 23, 24))] -= dqdci;     // dwdot[H]/d[HO2]
-  J[el(at(125, 44, 44, 55, 45))] += dqdci;     // dwdot[O]/d[HO2]
-  J[el(at(128, 89, 86, 100, 87))] -= dqdci;    // dwdot[HO2]/d[HO2]
-  J[el(at(129, 104, 101, 115, 102))] += dqdci; // dwdot[H2O]/d[HO2]
+  J[el(at(121, 23, 23, 21, 24))] -= dqdci;     // dwdot[H]/d[HO2]
+  J[el(at(125, 44, 44, 51, 45))] += dqdci;     // dwdot[O]/d[HO2]
+  J[el(at(128, 89, 86, 90, 87))] -= dqdci;     // dwdot[HO2]/d[HO2]
+  J[el(at(129, 104, 101, 104, 102))] += dqdci; // dwdot[H2O]/d[HO2]
   dqdci = -k_r * sc[5];
-  J[el(at(136, 24, 24, 24, 25))] -= dqdci;     // dwdot[H]/d[H2O]
-  J[el(at(140, 45, 45, 56, 46))] += dqdci;     // dwdot[O]/d[H2O]
-  J[el(at(143, 90, 87, 101, 88))] -= dqdci;    // dwdot[HO2]/d[H2O]
-  J[el(at(144, 105, 102, 116, 103))] += dqdci; // dwdot[H2O]/d[H2O]
-  J[el(at(211, 29, 29, 29, 29))] -= dqdT;      // dwdot[H]/dT
-  J[el(at(215, 50, 50, 61, 50))] += dqdT;      // dwdot[O]/dT
-  J[el(at(218, 95, 92, 106, 92))] -= dqdT;     // dwdot[HO2]/dT
-  J[el(at(219, 110, 107, 121, 107))] += dqdT;  // dwdot[H2O]/dT
+  J[el(at(136, 24, 24, 22, 25))] -= dqdci;     // dwdot[H]/d[H2O]
+  J[el(at(140, 45, 45, 52, 46))] += dqdci;     // dwdot[O]/d[H2O]
+  J[el(at(143, 90, 87, 91, 88))] -= dqdci;     // dwdot[HO2]/d[H2O]
+  J[el(at(144, 105, 102, 105, 103))] += dqdci; // dwdot[H2O]/d[H2O]
+  J[el(at(211, 29, 29, 27, 29))] -= dqdT;      // dwdot[H]/dT
+  J[el(at(215, 50, 50, 57, 50))] += dqdT;      // dwdot[O]/dT
+  J[el(at(218, 95, 92, 96, 92))] -= dqdT;      // dwdot[HO2]/dT
+  J[el(at(219, 110, 107, 110, 107))] += dqdT;  // dwdot[H2O]/dT
 
   // reaction 15: H + HO2 <=> 2 OH
   // a non-third-body and non-pressure-fall-off reaction
@@ -6511,20 +6570,20 @@ aJacobian_impl(
   wdot[6] += 2 * q; // OH
   wdot[8] -= q;     // HO2
   dqdci = +k_f * sc[8];
-  J[el(at(16, 16, 16, 18, 20))] -= dqdci;     // dwdot[H]/d[H]
-  J[el(at(21, 52, 52, 65, 56))] += 2 * dqdci; // dwdot[OH]/d[H]
-  J[el(at(23, 82, 82, 95, 83))] -= dqdci;     // dwdot[HO2]/d[H]
+  J[el(at(16, 16, 16, 17, 20))] -= dqdci;     // dwdot[H]/d[H]
+  J[el(at(21, 52, 52, 61, 56))] += 2 * dqdci; // dwdot[OH]/d[H]
+  J[el(at(23, 82, 82, 86, 83))] -= dqdci;     // dwdot[HO2]/d[H]
   dqdci = -k_r * 2.000000 * sc[6];
-  J[el(at(91, 21, 21, 21, 22))] -= dqdci;     // dwdot[H]/d[OH]
-  J[el(at(96, 57, 57, 68, 58))] += 2 * dqdci; // dwdot[OH]/d[OH]
-  J[el(at(98, 87, 84, 98, 85))] -= dqdci;     // dwdot[HO2]/d[OH]
+  J[el(at(91, 21, 21, 20, 22))] -= dqdci;     // dwdot[H]/d[OH]
+  J[el(at(96, 57, 57, 64, 58))] += 2 * dqdci; // dwdot[OH]/d[OH]
+  J[el(at(98, 87, 84, 89, 85))] -= dqdci;     // dwdot[HO2]/d[OH]
   dqdci = +k_f * sc[1];
-  J[el(at(121, 23, 23, 23, 24))] -= dqdci;     // dwdot[H]/d[HO2]
-  J[el(at(126, 59, 59, 70, 60))] += 2 * dqdci; // dwdot[OH]/d[HO2]
-  J[el(at(128, 89, 86, 100, 87))] -= dqdci;    // dwdot[HO2]/d[HO2]
-  J[el(at(211, 29, 29, 29, 29))] -= dqdT;      // dwdot[H]/dT
-  J[el(at(216, 65, 65, 76, 65))] += 2 * dqdT;  // dwdot[OH]/dT
-  J[el(at(218, 95, 92, 106, 92))] -= dqdT;     // dwdot[HO2]/dT
+  J[el(at(121, 23, 23, 21, 24))] -= dqdci;     // dwdot[H]/d[HO2]
+  J[el(at(126, 59, 59, 65, 60))] += 2 * dqdci; // dwdot[OH]/d[HO2]
+  J[el(at(128, 89, 86, 90, 87))] -= dqdci;     // dwdot[HO2]/d[HO2]
+  J[el(at(211, 29, 29, 27, 29))] -= dqdT;      // dwdot[H]/dT
+  J[el(at(216, 65, 65, 71, 65))] += 2 * dqdT;  // dwdot[OH]/dT
+  J[el(at(218, 95, 92, 96, 92))] -= dqdT;      // dwdot[HO2]/dT
 
   // reaction 16: HO2 + O <=> O2 + OH
   // a non-third-body and non-pressure-fall-off reaction
@@ -6549,29 +6608,29 @@ aJacobian_impl(
   wdot[8] -= q;  // HO2
   wdot[11] += q; // O2
   dqdci = +k_f * sc[8];
-  J[el(at(80, 41, 41, 52, 42))] -= dqdci;     // dwdot[O]/d[O]
-  J[el(at(81, 56, 56, 67, 57))] += dqdci;     // dwdot[OH]/d[O]
-  J[el(at(83, 86, 83, 97, 84))] -= dqdci;     // dwdot[HO2]/d[O]
-  J[el(at(86, 131, 128, 142, 129))] += dqdci; // dwdot[O2]/d[O]
+  J[el(at(80, 41, 41, 49, 42))] -= dqdci;     // dwdot[O]/d[O]
+  J[el(at(81, 56, 56, 63, 57))] += dqdci;     // dwdot[OH]/d[O]
+  J[el(at(83, 86, 83, 88, 84))] -= dqdci;     // dwdot[HO2]/d[O]
+  J[el(at(86, 131, 128, 130, 129))] += dqdci; // dwdot[O2]/d[O]
   dqdci = -k_r * sc[11];
-  J[el(at(95, 42, 42, 53, 43))] -= dqdci;      // dwdot[O]/d[OH]
-  J[el(at(96, 57, 57, 68, 58))] += dqdci;      // dwdot[OH]/d[OH]
-  J[el(at(98, 87, 84, 98, 85))] -= dqdci;      // dwdot[HO2]/d[OH]
-  J[el(at(101, 132, 129, 143, 130))] += dqdci; // dwdot[O2]/d[OH]
+  J[el(at(95, 42, 42, 50, 43))] -= dqdci;      // dwdot[O]/d[OH]
+  J[el(at(96, 57, 57, 64, 58))] += dqdci;      // dwdot[OH]/d[OH]
+  J[el(at(98, 87, 84, 89, 85))] -= dqdci;      // dwdot[HO2]/d[OH]
+  J[el(at(101, 132, 129, 131, 130))] += dqdci; // dwdot[O2]/d[OH]
   dqdci = +k_f * sc[5];
-  J[el(at(125, 44, 44, 55, 45))] -= dqdci;     // dwdot[O]/d[HO2]
-  J[el(at(126, 59, 59, 70, 60))] += dqdci;     // dwdot[OH]/d[HO2]
-  J[el(at(128, 89, 86, 100, 87))] -= dqdci;    // dwdot[HO2]/d[HO2]
-  J[el(at(131, 134, 131, 145, 132))] += dqdci; // dwdot[O2]/d[HO2]
+  J[el(at(125, 44, 44, 51, 45))] -= dqdci;     // dwdot[O]/d[HO2]
+  J[el(at(126, 59, 59, 65, 60))] += dqdci;     // dwdot[OH]/d[HO2]
+  J[el(at(128, 89, 86, 90, 87))] -= dqdci;     // dwdot[HO2]/d[HO2]
+  J[el(at(131, 134, 131, 132, 132))] += dqdci; // dwdot[O2]/d[HO2]
   dqdci = -k_r * sc[6];
-  J[el(at(170, 47, 47, 58, 48))] -= dqdci;     // dwdot[O]/d[O2]
-  J[el(at(171, 62, 62, 73, 63))] += dqdci;     // dwdot[OH]/d[O2]
-  J[el(at(173, 92, 89, 103, 90))] -= dqdci;    // dwdot[HO2]/d[O2]
-  J[el(at(176, 137, 134, 148, 135))] += dqdci; // dwdot[O2]/d[O2]
-  J[el(at(215, 50, 50, 61, 50))] -= dqdT;      // dwdot[O]/dT
-  J[el(at(216, 65, 65, 76, 65))] += dqdT;      // dwdot[OH]/dT
-  J[el(at(218, 95, 92, 106, 92))] -= dqdT;     // dwdot[HO2]/dT
-  J[el(at(221, 140, 137, 151, 137))] += dqdT;  // dwdot[O2]/dT
+  J[el(at(170, 47, 47, 54, 48))] -= dqdci;     // dwdot[O]/d[O2]
+  J[el(at(171, 62, 62, 68, 63))] += dqdci;     // dwdot[OH]/d[O2]
+  J[el(at(173, 92, 89, 93, 90))] -= dqdci;     // dwdot[HO2]/d[O2]
+  J[el(at(176, 137, 134, 135, 135))] += dqdci; // dwdot[O2]/d[O2]
+  J[el(at(215, 50, 50, 57, 50))] -= dqdT;      // dwdot[O]/dT
+  J[el(at(216, 65, 65, 71, 65))] += dqdT;      // dwdot[OH]/dT
+  J[el(at(218, 95, 92, 96, 92))] -= dqdT;      // dwdot[HO2]/dT
+  J[el(at(221, 140, 137, 138, 137))] += dqdT;  // dwdot[O2]/dT
 
   // reaction 17: HO2 + OH <=> H2O + O2
   // a non-third-body and non-pressure-fall-off reaction
@@ -6596,29 +6655,29 @@ aJacobian_impl(
   wdot[9] += q;  // H2O
   wdot[11] += q; // O2
   dqdci = +k_f * sc[8];
-  J[el(at(96, 57, 57, 68, 58))] -= dqdci;      // dwdot[OH]/d[OH]
-  J[el(at(98, 87, 84, 98, 85))] -= dqdci;      // dwdot[HO2]/d[OH]
-  J[el(at(99, 102, 99, 113, 100))] += dqdci;   // dwdot[H2O]/d[OH]
-  J[el(at(101, 132, 129, 143, 130))] += dqdci; // dwdot[O2]/d[OH]
+  J[el(at(96, 57, 57, 64, 58))] -= dqdci;      // dwdot[OH]/d[OH]
+  J[el(at(98, 87, 84, 89, 85))] -= dqdci;      // dwdot[HO2]/d[OH]
+  J[el(at(99, 102, 99, 103, 100))] += dqdci;   // dwdot[H2O]/d[OH]
+  J[el(at(101, 132, 129, 131, 130))] += dqdci; // dwdot[O2]/d[OH]
   dqdci = +k_f * sc[6];
-  J[el(at(126, 59, 59, 70, 60))] -= dqdci;     // dwdot[OH]/d[HO2]
-  J[el(at(128, 89, 86, 100, 87))] -= dqdci;    // dwdot[HO2]/d[HO2]
-  J[el(at(129, 104, 101, 115, 102))] += dqdci; // dwdot[H2O]/d[HO2]
-  J[el(at(131, 134, 131, 145, 132))] += dqdci; // dwdot[O2]/d[HO2]
+  J[el(at(126, 59, 59, 65, 60))] -= dqdci;     // dwdot[OH]/d[HO2]
+  J[el(at(128, 89, 86, 90, 87))] -= dqdci;     // dwdot[HO2]/d[HO2]
+  J[el(at(129, 104, 101, 104, 102))] += dqdci; // dwdot[H2O]/d[HO2]
+  J[el(at(131, 134, 131, 132, 132))] += dqdci; // dwdot[O2]/d[HO2]
   dqdci = -k_r * sc[11];
-  J[el(at(141, 60, 60, 71, 61))] -= dqdci;     // dwdot[OH]/d[H2O]
-  J[el(at(143, 90, 87, 101, 88))] -= dqdci;    // dwdot[HO2]/d[H2O]
-  J[el(at(144, 105, 102, 116, 103))] += dqdci; // dwdot[H2O]/d[H2O]
-  J[el(at(146, 135, 132, 146, 133))] += dqdci; // dwdot[O2]/d[H2O]
+  J[el(at(141, 60, 60, 66, 61))] -= dqdci;     // dwdot[OH]/d[H2O]
+  J[el(at(143, 90, 87, 91, 88))] -= dqdci;     // dwdot[HO2]/d[H2O]
+  J[el(at(144, 105, 102, 105, 103))] += dqdci; // dwdot[H2O]/d[H2O]
+  J[el(at(146, 135, 132, 133, 133))] += dqdci; // dwdot[O2]/d[H2O]
   dqdci = -k_r * sc[9];
-  J[el(at(171, 62, 62, 73, 63))] -= dqdci;     // dwdot[OH]/d[O2]
-  J[el(at(173, 92, 89, 103, 90))] -= dqdci;    // dwdot[HO2]/d[O2]
-  J[el(at(174, 107, 104, 118, 105))] += dqdci; // dwdot[H2O]/d[O2]
-  J[el(at(176, 137, 134, 148, 135))] += dqdci; // dwdot[O2]/d[O2]
-  J[el(at(216, 65, 65, 76, 65))] -= dqdT;      // dwdot[OH]/dT
-  J[el(at(218, 95, 92, 106, 92))] -= dqdT;     // dwdot[HO2]/dT
-  J[el(at(219, 110, 107, 121, 107))] += dqdT;  // dwdot[H2O]/dT
-  J[el(at(221, 140, 137, 151, 137))] += dqdT;  // dwdot[O2]/dT
+  J[el(at(171, 62, 62, 68, 63))] -= dqdci;     // dwdot[OH]/d[O2]
+  J[el(at(173, 92, 89, 93, 90))] -= dqdci;     // dwdot[HO2]/d[O2]
+  J[el(at(174, 107, 104, 107, 105))] += dqdci; // dwdot[H2O]/d[O2]
+  J[el(at(176, 137, 134, 135, 135))] += dqdci; // dwdot[O2]/d[O2]
+  J[el(at(216, 65, 65, 71, 65))] -= dqdT;      // dwdot[OH]/dT
+  J[el(at(218, 95, 92, 96, 92))] -= dqdT;      // dwdot[HO2]/dT
+  J[el(at(219, 110, 107, 110, 107))] += dqdT;  // dwdot[H2O]/dT
+  J[el(at(221, 140, 137, 138, 137))] += dqdT;  // dwdot[O2]/dT
 
   // reaction 18: HO2 + OH <=> H2O + O2
   // a non-third-body and non-pressure-fall-off reaction
@@ -6643,29 +6702,29 @@ aJacobian_impl(
   wdot[9] += q;  // H2O
   wdot[11] += q; // O2
   dqdci = +k_f * sc[8];
-  J[el(at(96, 57, 57, 68, 58))] -= dqdci;      // dwdot[OH]/d[OH]
-  J[el(at(98, 87, 84, 98, 85))] -= dqdci;      // dwdot[HO2]/d[OH]
-  J[el(at(99, 102, 99, 113, 100))] += dqdci;   // dwdot[H2O]/d[OH]
-  J[el(at(101, 132, 129, 143, 130))] += dqdci; // dwdot[O2]/d[OH]
+  J[el(at(96, 57, 57, 64, 58))] -= dqdci;      // dwdot[OH]/d[OH]
+  J[el(at(98, 87, 84, 89, 85))] -= dqdci;      // dwdot[HO2]/d[OH]
+  J[el(at(99, 102, 99, 103, 100))] += dqdci;   // dwdot[H2O]/d[OH]
+  J[el(at(101, 132, 129, 131, 130))] += dqdci; // dwdot[O2]/d[OH]
   dqdci = +k_f * sc[6];
-  J[el(at(126, 59, 59, 70, 60))] -= dqdci;     // dwdot[OH]/d[HO2]
-  J[el(at(128, 89, 86, 100, 87))] -= dqdci;    // dwdot[HO2]/d[HO2]
-  J[el(at(129, 104, 101, 115, 102))] += dqdci; // dwdot[H2O]/d[HO2]
-  J[el(at(131, 134, 131, 145, 132))] += dqdci; // dwdot[O2]/d[HO2]
+  J[el(at(126, 59, 59, 65, 60))] -= dqdci;     // dwdot[OH]/d[HO2]
+  J[el(at(128, 89, 86, 90, 87))] -= dqdci;     // dwdot[HO2]/d[HO2]
+  J[el(at(129, 104, 101, 104, 102))] += dqdci; // dwdot[H2O]/d[HO2]
+  J[el(at(131, 134, 131, 132, 132))] += dqdci; // dwdot[O2]/d[HO2]
   dqdci = -k_r * sc[11];
-  J[el(at(141, 60, 60, 71, 61))] -= dqdci;     // dwdot[OH]/d[H2O]
-  J[el(at(143, 90, 87, 101, 88))] -= dqdci;    // dwdot[HO2]/d[H2O]
-  J[el(at(144, 105, 102, 116, 103))] += dqdci; // dwdot[H2O]/d[H2O]
-  J[el(at(146, 135, 132, 146, 133))] += dqdci; // dwdot[O2]/d[H2O]
+  J[el(at(141, 60, 60, 66, 61))] -= dqdci;     // dwdot[OH]/d[H2O]
+  J[el(at(143, 90, 87, 91, 88))] -= dqdci;     // dwdot[HO2]/d[H2O]
+  J[el(at(144, 105, 102, 105, 103))] += dqdci; // dwdot[H2O]/d[H2O]
+  J[el(at(146, 135, 132, 133, 133))] += dqdci; // dwdot[O2]/d[H2O]
   dqdci = -k_r * sc[9];
-  J[el(at(171, 62, 62, 73, 63))] -= dqdci;     // dwdot[OH]/d[O2]
-  J[el(at(173, 92, 89, 103, 90))] -= dqdci;    // dwdot[HO2]/d[O2]
-  J[el(at(174, 107, 104, 118, 105))] += dqdci; // dwdot[H2O]/d[O2]
-  J[el(at(176, 137, 134, 148, 135))] += dqdci; // dwdot[O2]/d[O2]
-  J[el(at(216, 65, 65, 76, 65))] -= dqdT;      // dwdot[OH]/dT
-  J[el(at(218, 95, 92, 106, 92))] -= dqdT;     // dwdot[HO2]/dT
-  J[el(at(219, 110, 107, 121, 107))] += dqdT;  // dwdot[H2O]/dT
-  J[el(at(221, 140, 137, 151, 137))] += dqdT;  // dwdot[O2]/dT
+  J[el(at(171, 62, 62, 68, 63))] -= dqdci;     // dwdot[OH]/d[O2]
+  J[el(at(173, 92, 89, 93, 90))] -= dqdci;     // dwdot[HO2]/d[O2]
+  J[el(at(174, 107, 104, 107, 105))] += dqdci; // dwdot[H2O]/d[O2]
+  J[el(at(176, 137, 134, 135, 135))] += dqdci; // dwdot[O2]/d[O2]
+  J[el(at(216, 65, 65, 71, 65))] -= dqdT;      // dwdot[OH]/dT
+  J[el(at(218, 95, 92, 96, 92))] -= dqdT;      // dwdot[HO2]/dT
+  J[el(at(219, 110, 107, 110, 107))] += dqdT;  // dwdot[H2O]/dT
+  J[el(at(221, 140, 137, 138, 137))] += dqdT;  // dwdot[O2]/dT
 
   // reaction 19: 2 HO2 <=> H2O2 + O2
   // a non-third-body and non-pressure-fall-off reaction
@@ -6689,20 +6748,20 @@ aJacobian_impl(
   wdot[11] += q;    // O2
   wdot[12] += q;    // H2O2
   dqdci = +k_f * 2.000000 * sc[8];
-  J[el(at(128, 89, 86, 100, 87))] += -2 * dqdci; // dwdot[HO2]/d[HO2]
-  J[el(at(131, 134, 131, 145, 132))] += dqdci;   // dwdot[O2]/d[HO2]
-  J[el(at(132, 149, 142, 160, 144))] += dqdci;   // dwdot[H2O2]/d[HO2]
+  J[el(at(128, 89, 86, 90, 87))] += -2 * dqdci; // dwdot[HO2]/d[HO2]
+  J[el(at(131, 134, 131, 132, 132))] += dqdci;  // dwdot[O2]/d[HO2]
+  J[el(at(132, 149, 142, 145, 144))] += dqdci;  // dwdot[H2O2]/d[HO2]
   dqdci = -k_r * sc[12];
-  J[el(at(173, 92, 89, 103, 90))] += -2 * dqdci; // dwdot[HO2]/d[O2]
-  J[el(at(176, 137, 134, 148, 135))] += dqdci;   // dwdot[O2]/d[O2]
-  J[el(at(177, 152, 144, 163, 147))] += dqdci;   // dwdot[H2O2]/d[O2]
+  J[el(at(173, 92, 89, 93, 90))] += -2 * dqdci; // dwdot[HO2]/d[O2]
+  J[el(at(176, 137, 134, 135, 135))] += dqdci;  // dwdot[O2]/d[O2]
+  J[el(at(177, 152, 144, 148, 147))] += dqdci;  // dwdot[H2O2]/d[O2]
   dqdci = -k_r * sc[11];
-  J[el(at(188, 93, 90, 104, 81))] += -2 * dqdci; // dwdot[HO2]/d[H2O2]
-  J[el(at(191, 138, 135, 149, 126))] += dqdci;   // dwdot[O2]/d[H2O2]
-  J[el(at(192, 153, 145, 164, 138))] += dqdci;   // dwdot[H2O2]/d[H2O2]
-  J[el(at(218, 95, 92, 106, 92))] += -2 * dqdT;  // dwdot[HO2]/dT
-  J[el(at(221, 140, 137, 151, 137))] += dqdT;    // dwdot[O2]/dT
-  J[el(at(222, 155, 146, 166, 149))] += dqdT;    // dwdot[H2O2]/dT
+  J[el(at(188, 93, 90, 94, 81))] += -2 * dqdci; // dwdot[HO2]/d[H2O2]
+  J[el(at(191, 138, 135, 136, 126))] += dqdci;  // dwdot[O2]/d[H2O2]
+  J[el(at(192, 153, 145, 149, 138))] += dqdci;  // dwdot[H2O2]/d[H2O2]
+  J[el(at(218, 95, 92, 96, 92))] += -2 * dqdT;  // dwdot[HO2]/dT
+  J[el(at(221, 140, 137, 138, 137))] += dqdT;   // dwdot[O2]/dT
+  J[el(at(222, 155, 146, 151, 149))] += dqdT;   // dwdot[H2O2]/dT
 
   // reaction 20: 2 HO2 <=> H2O2 + O2
   // a non-third-body and non-pressure-fall-off reaction
@@ -6726,20 +6785,20 @@ aJacobian_impl(
   wdot[11] += q;    // O2
   wdot[12] += q;    // H2O2
   dqdci = +k_f * 2.000000 * sc[8];
-  J[el(at(128, 89, 86, 100, 87))] += -2 * dqdci; // dwdot[HO2]/d[HO2]
-  J[el(at(131, 134, 131, 145, 132))] += dqdci;   // dwdot[O2]/d[HO2]
-  J[el(at(132, 149, 142, 160, 144))] += dqdci;   // dwdot[H2O2]/d[HO2]
+  J[el(at(128, 89, 86, 90, 87))] += -2 * dqdci; // dwdot[HO2]/d[HO2]
+  J[el(at(131, 134, 131, 132, 132))] += dqdci;  // dwdot[O2]/d[HO2]
+  J[el(at(132, 149, 142, 145, 144))] += dqdci;  // dwdot[H2O2]/d[HO2]
   dqdci = -k_r * sc[12];
-  J[el(at(173, 92, 89, 103, 90))] += -2 * dqdci; // dwdot[HO2]/d[O2]
-  J[el(at(176, 137, 134, 148, 135))] += dqdci;   // dwdot[O2]/d[O2]
-  J[el(at(177, 152, 144, 163, 147))] += dqdci;   // dwdot[H2O2]/d[O2]
+  J[el(at(173, 92, 89, 93, 90))] += -2 * dqdci; // dwdot[HO2]/d[O2]
+  J[el(at(176, 137, 134, 135, 135))] += dqdci;  // dwdot[O2]/d[O2]
+  J[el(at(177, 152, 144, 148, 147))] += dqdci;  // dwdot[H2O2]/d[O2]
   dqdci = -k_r * sc[11];
-  J[el(at(188, 93, 90, 104, 81))] += -2 * dqdci; // dwdot[HO2]/d[H2O2]
-  J[el(at(191, 138, 135, 149, 126))] += dqdci;   // dwdot[O2]/d[H2O2]
-  J[el(at(192, 153, 145, 164, 138))] += dqdci;   // dwdot[H2O2]/d[H2O2]
-  J[el(at(218, 95, 92, 106, 92))] += -2 * dqdT;  // dwdot[HO2]/dT
-  J[el(at(221, 140, 137, 151, 137))] += dqdT;    // dwdot[O2]/dT
-  J[el(at(222, 155, 146, 166, 149))] += dqdT;    // dwdot[H2O2]/dT
+  J[el(at(188, 93, 90, 94, 81))] += -2 * dqdci; // dwdot[HO2]/d[H2O2]
+  J[el(at(191, 138, 135, 136, 126))] += dqdci;  // dwdot[O2]/d[H2O2]
+  J[el(at(192, 153, 145, 149, 138))] += dqdci;  // dwdot[H2O2]/d[H2O2]
+  J[el(at(218, 95, 92, 96, 92))] += -2 * dqdT;  // dwdot[HO2]/dT
+  J[el(at(221, 140, 137, 138, 137))] += dqdT;   // dwdot[O2]/dT
+  J[el(at(222, 155, 146, 151, 149))] += dqdT;   // dwdot[H2O2]/dT
 
   // reaction 21: H + H2O2 <=> H2 + HO2
   // a non-third-body and non-pressure-fall-off reaction
@@ -6765,28 +6824,28 @@ aJacobian_impl(
   wdot[12] -= q; // H2O2
   dqdci = -k_r * sc[8];
   J[el(at(0, 0, 0, 2, 4))] += dqdci;          // dwdot[H2]/d[H2]
-  J[el(at(1, 15, 15, 17, 19))] -= dqdci;      // dwdot[H]/d[H2]
-  J[el(at(8, 81, 81, 94, 82))] += dqdci;      // dwdot[HO2]/d[H2]
-  J[el(at(12, 141, 138, 154, 139))] -= dqdci; // dwdot[H2O2]/d[H2]
+  J[el(at(1, 15, 15, 16, 19))] -= dqdci;      // dwdot[H]/d[H2]
+  J[el(at(8, 81, 81, 85, 82))] += dqdci;      // dwdot[HO2]/d[H2]
+  J[el(at(12, 141, 138, 140, 139))] -= dqdci; // dwdot[H2O2]/d[H2]
   dqdci = +k_f * sc[12];
   J[el(at(15, 1, 1, 3, 5))] += dqdci;         // dwdot[H2]/d[H]
-  J[el(at(16, 16, 16, 18, 20))] -= dqdci;     // dwdot[H]/d[H]
-  J[el(at(23, 82, 82, 95, 83))] += dqdci;     // dwdot[HO2]/d[H]
-  J[el(at(27, 142, 139, 155, 140))] -= dqdci; // dwdot[H2O2]/d[H]
+  J[el(at(16, 16, 16, 17, 20))] -= dqdci;     // dwdot[H]/d[H]
+  J[el(at(23, 82, 82, 86, 83))] += dqdci;     // dwdot[HO2]/d[H]
+  J[el(at(27, 142, 139, 141, 140))] -= dqdci; // dwdot[H2O2]/d[H]
   dqdci = -k_r * sc[0];
-  J[el(at(120, 8, 8, 8, 9))] += dqdci;         // dwdot[H2]/d[HO2]
-  J[el(at(121, 23, 23, 23, 24))] -= dqdci;     // dwdot[H]/d[HO2]
-  J[el(at(128, 89, 86, 100, 87))] += dqdci;    // dwdot[HO2]/d[HO2]
-  J[el(at(132, 149, 142, 160, 144))] -= dqdci; // dwdot[H2O2]/d[HO2]
+  J[el(at(120, 8, 8, 7, 9))] += dqdci;         // dwdot[H2]/d[HO2]
+  J[el(at(121, 23, 23, 21, 24))] -= dqdci;     // dwdot[H]/d[HO2]
+  J[el(at(128, 89, 86, 90, 87))] += dqdci;     // dwdot[HO2]/d[HO2]
+  J[el(at(132, 149, 142, 145, 144))] -= dqdci; // dwdot[H2O2]/d[HO2]
   dqdci = +k_f * sc[1];
-  J[el(at(180, 12, 12, 12, 3))] += dqdci;      // dwdot[H2]/d[H2O2]
-  J[el(at(181, 27, 27, 27, 18))] -= dqdci;     // dwdot[H]/d[H2O2]
-  J[el(at(188, 93, 90, 104, 81))] += dqdci;    // dwdot[HO2]/d[H2O2]
-  J[el(at(192, 153, 145, 164, 138))] -= dqdci; // dwdot[H2O2]/d[H2O2]
-  J[el(at(210, 14, 14, 14, 14))] += dqdT;      // dwdot[H2]/dT
-  J[el(at(211, 29, 29, 29, 29))] -= dqdT;      // dwdot[H]/dT
-  J[el(at(218, 95, 92, 106, 92))] += dqdT;     // dwdot[HO2]/dT
-  J[el(at(222, 155, 146, 166, 149))] -= dqdT;  // dwdot[H2O2]/dT
+  J[el(at(180, 12, 12, 11, 3))] += dqdci;      // dwdot[H2]/d[H2O2]
+  J[el(at(181, 27, 27, 25, 18))] -= dqdci;     // dwdot[H]/d[H2O2]
+  J[el(at(188, 93, 90, 94, 81))] += dqdci;     // dwdot[HO2]/d[H2O2]
+  J[el(at(192, 153, 145, 149, 138))] -= dqdci; // dwdot[H2O2]/d[H2O2]
+  J[el(at(210, 14, 14, 13, 14))] += dqdT;      // dwdot[H2]/dT
+  J[el(at(211, 29, 29, 27, 29))] -= dqdT;      // dwdot[H]/dT
+  J[el(at(218, 95, 92, 96, 92))] += dqdT;      // dwdot[HO2]/dT
+  J[el(at(222, 155, 146, 151, 149))] -= dqdT;  // dwdot[H2O2]/dT
 
   // reaction 22: H + H2O2 <=> H2O + OH
   // a non-third-body and non-pressure-fall-off reaction
@@ -6811,29 +6870,29 @@ aJacobian_impl(
   wdot[9] += q;  // H2O
   wdot[12] -= q; // H2O2
   dqdci = +k_f * sc[12];
-  J[el(at(16, 16, 16, 18, 20))] -= dqdci;     // dwdot[H]/d[H]
-  J[el(at(21, 52, 52, 65, 56))] += dqdci;     // dwdot[OH]/d[H]
-  J[el(at(24, 97, 94, 110, 98))] += dqdci;    // dwdot[H2O]/d[H]
-  J[el(at(27, 142, 139, 155, 140))] -= dqdci; // dwdot[H2O2]/d[H]
+  J[el(at(16, 16, 16, 17, 20))] -= dqdci;     // dwdot[H]/d[H]
+  J[el(at(21, 52, 52, 61, 56))] += dqdci;     // dwdot[OH]/d[H]
+  J[el(at(24, 97, 94, 100, 98))] += dqdci;    // dwdot[H2O]/d[H]
+  J[el(at(27, 142, 139, 141, 140))] -= dqdci; // dwdot[H2O2]/d[H]
   dqdci = -k_r * sc[9];
-  J[el(at(91, 21, 21, 21, 22))] -= dqdci;      // dwdot[H]/d[OH]
-  J[el(at(96, 57, 57, 68, 58))] += dqdci;      // dwdot[OH]/d[OH]
-  J[el(at(99, 102, 99, 113, 100))] += dqdci;   // dwdot[H2O]/d[OH]
-  J[el(at(102, 147, 141, 158, 142))] -= dqdci; // dwdot[H2O2]/d[OH]
+  J[el(at(91, 21, 21, 20, 22))] -= dqdci;      // dwdot[H]/d[OH]
+  J[el(at(96, 57, 57, 64, 58))] += dqdci;      // dwdot[OH]/d[OH]
+  J[el(at(99, 102, 99, 103, 100))] += dqdci;   // dwdot[H2O]/d[OH]
+  J[el(at(102, 147, 141, 144, 142))] -= dqdci; // dwdot[H2O2]/d[OH]
   dqdci = -k_r * sc[6];
-  J[el(at(136, 24, 24, 24, 25))] -= dqdci;     // dwdot[H]/d[H2O]
-  J[el(at(141, 60, 60, 71, 61))] += dqdci;     // dwdot[OH]/d[H2O]
-  J[el(at(144, 105, 102, 116, 103))] += dqdci; // dwdot[H2O]/d[H2O]
-  J[el(at(147, 150, 143, 161, 145))] -= dqdci; // dwdot[H2O2]/d[H2O]
+  J[el(at(136, 24, 24, 22, 25))] -= dqdci;     // dwdot[H]/d[H2O]
+  J[el(at(141, 60, 60, 66, 61))] += dqdci;     // dwdot[OH]/d[H2O]
+  J[el(at(144, 105, 102, 105, 103))] += dqdci; // dwdot[H2O]/d[H2O]
+  J[el(at(147, 150, 143, 146, 145))] -= dqdci; // dwdot[H2O2]/d[H2O]
   dqdci = +k_f * sc[1];
-  J[el(at(181, 27, 27, 27, 18))] -= dqdci;     // dwdot[H]/d[H2O2]
-  J[el(at(186, 63, 63, 74, 54))] += dqdci;     // dwdot[OH]/d[H2O2]
-  J[el(at(189, 108, 105, 119, 96))] += dqdci;  // dwdot[H2O]/d[H2O2]
-  J[el(at(192, 153, 145, 164, 138))] -= dqdci; // dwdot[H2O2]/d[H2O2]
-  J[el(at(211, 29, 29, 29, 29))] -= dqdT;      // dwdot[H]/dT
-  J[el(at(216, 65, 65, 76, 65))] += dqdT;      // dwdot[OH]/dT
-  J[el(at(219, 110, 107, 121, 107))] += dqdT;  // dwdot[H2O]/dT
-  J[el(at(222, 155, 146, 166, 149))] -= dqdT;  // dwdot[H2O2]/dT
+  J[el(at(181, 27, 27, 25, 18))] -= dqdci;     // dwdot[H]/d[H2O2]
+  J[el(at(186, 63, 63, 69, 54))] += dqdci;     // dwdot[OH]/d[H2O2]
+  J[el(at(189, 108, 105, 108, 96))] += dqdci;  // dwdot[H2O]/d[H2O2]
+  J[el(at(192, 153, 145, 149, 138))] -= dqdci; // dwdot[H2O2]/d[H2O2]
+  J[el(at(211, 29, 29, 27, 29))] -= dqdT;      // dwdot[H]/dT
+  J[el(at(216, 65, 65, 71, 65))] += dqdT;      // dwdot[OH]/dT
+  J[el(at(219, 110, 107, 110, 107))] += dqdT;  // dwdot[H2O]/dT
+  J[el(at(222, 155, 146, 151, 149))] -= dqdT;  // dwdot[H2O2]/dT
 
   // reaction 23: H2O2 + O <=> HO2 + OH
   // a non-third-body and non-pressure-fall-off reaction
@@ -6858,29 +6917,29 @@ aJacobian_impl(
   wdot[8] += q;  // HO2
   wdot[12] -= q; // H2O2
   dqdci = +k_f * sc[12];
-  J[el(at(80, 41, 41, 52, 42))] -= dqdci;     // dwdot[O]/d[O]
-  J[el(at(81, 56, 56, 67, 57))] += dqdci;     // dwdot[OH]/d[O]
-  J[el(at(83, 86, 83, 97, 84))] += dqdci;     // dwdot[HO2]/d[O]
-  J[el(at(87, 146, 140, 157, 141))] -= dqdci; // dwdot[H2O2]/d[O]
+  J[el(at(80, 41, 41, 49, 42))] -= dqdci;     // dwdot[O]/d[O]
+  J[el(at(81, 56, 56, 63, 57))] += dqdci;     // dwdot[OH]/d[O]
+  J[el(at(83, 86, 83, 88, 84))] += dqdci;     // dwdot[HO2]/d[O]
+  J[el(at(87, 146, 140, 143, 141))] -= dqdci; // dwdot[H2O2]/d[O]
   dqdci = -k_r * sc[8];
-  J[el(at(95, 42, 42, 53, 43))] -= dqdci;      // dwdot[O]/d[OH]
-  J[el(at(96, 57, 57, 68, 58))] += dqdci;      // dwdot[OH]/d[OH]
-  J[el(at(98, 87, 84, 98, 85))] += dqdci;      // dwdot[HO2]/d[OH]
-  J[el(at(102, 147, 141, 158, 142))] -= dqdci; // dwdot[H2O2]/d[OH]
+  J[el(at(95, 42, 42, 50, 43))] -= dqdci;      // dwdot[O]/d[OH]
+  J[el(at(96, 57, 57, 64, 58))] += dqdci;      // dwdot[OH]/d[OH]
+  J[el(at(98, 87, 84, 89, 85))] += dqdci;      // dwdot[HO2]/d[OH]
+  J[el(at(102, 147, 141, 144, 142))] -= dqdci; // dwdot[H2O2]/d[OH]
   dqdci = -k_r * sc[6];
-  J[el(at(125, 44, 44, 55, 45))] -= dqdci;     // dwdot[O]/d[HO2]
-  J[el(at(126, 59, 59, 70, 60))] += dqdci;     // dwdot[OH]/d[HO2]
-  J[el(at(128, 89, 86, 100, 87))] += dqdci;    // dwdot[HO2]/d[HO2]
-  J[el(at(132, 149, 142, 160, 144))] -= dqdci; // dwdot[H2O2]/d[HO2]
+  J[el(at(125, 44, 44, 51, 45))] -= dqdci;     // dwdot[O]/d[HO2]
+  J[el(at(126, 59, 59, 65, 60))] += dqdci;     // dwdot[OH]/d[HO2]
+  J[el(at(128, 89, 86, 90, 87))] += dqdci;     // dwdot[HO2]/d[HO2]
+  J[el(at(132, 149, 142, 145, 144))] -= dqdci; // dwdot[H2O2]/d[HO2]
   dqdci = +k_f * sc[5];
-  J[el(at(185, 48, 48, 59, 39))] -= dqdci;     // dwdot[O]/d[H2O2]
-  J[el(at(186, 63, 63, 74, 54))] += dqdci;     // dwdot[OH]/d[H2O2]
-  J[el(at(188, 93, 90, 104, 81))] += dqdci;    // dwdot[HO2]/d[H2O2]
-  J[el(at(192, 153, 145, 164, 138))] -= dqdci; // dwdot[H2O2]/d[H2O2]
-  J[el(at(215, 50, 50, 61, 50))] -= dqdT;      // dwdot[O]/dT
-  J[el(at(216, 65, 65, 76, 65))] += dqdT;      // dwdot[OH]/dT
-  J[el(at(218, 95, 92, 106, 92))] += dqdT;     // dwdot[HO2]/dT
-  J[el(at(222, 155, 146, 166, 149))] -= dqdT;  // dwdot[H2O2]/dT
+  J[el(at(185, 48, 48, 55, 39))] -= dqdci;     // dwdot[O]/d[H2O2]
+  J[el(at(186, 63, 63, 69, 54))] += dqdci;     // dwdot[OH]/d[H2O2]
+  J[el(at(188, 93, 90, 94, 81))] += dqdci;     // dwdot[HO2]/d[H2O2]
+  J[el(at(192, 153, 145, 149, 138))] -= dqdci; // dwdot[H2O2]/d[H2O2]
+  J[el(at(215, 50, 50, 57, 50))] -= dqdT;      // dwdot[O]/dT
+  J[el(at(216, 65, 65, 71, 65))] += dqdT;      // dwdot[OH]/dT
+  J[el(at(218, 95, 92, 96, 92))] += dqdT;      // dwdot[HO2]/dT
+  J[el(at(222, 155, 146, 151, 149))] -= dqdT;  // dwdot[H2O2]/dT
 
   // reaction 24: H2O2 + OH <=> H2O + HO2
   // a non-third-body and non-pressure-fall-off reaction
@@ -6905,29 +6964,29 @@ aJacobian_impl(
   wdot[9] += q;  // H2O
   wdot[12] -= q; // H2O2
   dqdci = +k_f * sc[12];
-  J[el(at(96, 57, 57, 68, 58))] -= dqdci;      // dwdot[OH]/d[OH]
-  J[el(at(98, 87, 84, 98, 85))] += dqdci;      // dwdot[HO2]/d[OH]
-  J[el(at(99, 102, 99, 113, 100))] += dqdci;   // dwdot[H2O]/d[OH]
-  J[el(at(102, 147, 141, 158, 142))] -= dqdci; // dwdot[H2O2]/d[OH]
+  J[el(at(96, 57, 57, 64, 58))] -= dqdci;      // dwdot[OH]/d[OH]
+  J[el(at(98, 87, 84, 89, 85))] += dqdci;      // dwdot[HO2]/d[OH]
+  J[el(at(99, 102, 99, 103, 100))] += dqdci;   // dwdot[H2O]/d[OH]
+  J[el(at(102, 147, 141, 144, 142))] -= dqdci; // dwdot[H2O2]/d[OH]
   dqdci = -k_r * sc[9];
-  J[el(at(126, 59, 59, 70, 60))] -= dqdci;     // dwdot[OH]/d[HO2]
-  J[el(at(128, 89, 86, 100, 87))] += dqdci;    // dwdot[HO2]/d[HO2]
-  J[el(at(129, 104, 101, 115, 102))] += dqdci; // dwdot[H2O]/d[HO2]
-  J[el(at(132, 149, 142, 160, 144))] -= dqdci; // dwdot[H2O2]/d[HO2]
+  J[el(at(126, 59, 59, 65, 60))] -= dqdci;     // dwdot[OH]/d[HO2]
+  J[el(at(128, 89, 86, 90, 87))] += dqdci;     // dwdot[HO2]/d[HO2]
+  J[el(at(129, 104, 101, 104, 102))] += dqdci; // dwdot[H2O]/d[HO2]
+  J[el(at(132, 149, 142, 145, 144))] -= dqdci; // dwdot[H2O2]/d[HO2]
   dqdci = -k_r * sc[8];
-  J[el(at(141, 60, 60, 71, 61))] -= dqdci;     // dwdot[OH]/d[H2O]
-  J[el(at(143, 90, 87, 101, 88))] += dqdci;    // dwdot[HO2]/d[H2O]
-  J[el(at(144, 105, 102, 116, 103))] += dqdci; // dwdot[H2O]/d[H2O]
-  J[el(at(147, 150, 143, 161, 145))] -= dqdci; // dwdot[H2O2]/d[H2O]
+  J[el(at(141, 60, 60, 66, 61))] -= dqdci;     // dwdot[OH]/d[H2O]
+  J[el(at(143, 90, 87, 91, 88))] += dqdci;     // dwdot[HO2]/d[H2O]
+  J[el(at(144, 105, 102, 105, 103))] += dqdci; // dwdot[H2O]/d[H2O]
+  J[el(at(147, 150, 143, 146, 145))] -= dqdci; // dwdot[H2O2]/d[H2O]
   dqdci = +k_f * sc[6];
-  J[el(at(186, 63, 63, 74, 54))] -= dqdci;     // dwdot[OH]/d[H2O2]
-  J[el(at(188, 93, 90, 104, 81))] += dqdci;    // dwdot[HO2]/d[H2O2]
-  J[el(at(189, 108, 105, 119, 96))] += dqdci;  // dwdot[H2O]/d[H2O2]
-  J[el(at(192, 153, 145, 164, 138))] -= dqdci; // dwdot[H2O2]/d[H2O2]
-  J[el(at(216, 65, 65, 76, 65))] -= dqdT;      // dwdot[OH]/dT
-  J[el(at(218, 95, 92, 106, 92))] += dqdT;     // dwdot[HO2]/dT
-  J[el(at(219, 110, 107, 121, 107))] += dqdT;  // dwdot[H2O]/dT
-  J[el(at(222, 155, 146, 166, 149))] -= dqdT;  // dwdot[H2O2]/dT
+  J[el(at(186, 63, 63, 69, 54))] -= dqdci;     // dwdot[OH]/d[H2O2]
+  J[el(at(188, 93, 90, 94, 81))] += dqdci;     // dwdot[HO2]/d[H2O2]
+  J[el(at(189, 108, 105, 108, 96))] += dqdci;  // dwdot[H2O]/d[H2O2]
+  J[el(at(192, 153, 145, 149, 138))] -= dqdci; // dwdot[H2O2]/d[H2O2]
+  J[el(at(216, 65, 65, 71, 65))] -= dqdT;      // dwdot[OH]/dT
+  J[el(at(218, 95, 92, 96, 92))] += dqdT;      // dwdot[HO2]/dT
+  J[el(at(219, 110, 107, 110, 107))] += dqdT;  // dwdot[H2O]/dT
+  J[el(at(222, 155, 146, 151, 149))] -= dqdT;  // dwdot[H2O2]/dT
 
   // reaction 25: H2O2 + OH <=> H2O + HO2
   // a non-third-body and non-pressure-fall-off reaction
@@ -6952,29 +7011,29 @@ aJacobian_impl(
   wdot[9] += q;  // H2O
   wdot[12] -= q; // H2O2
   dqdci = +k_f * sc[12];
-  J[el(at(96, 57, 57, 68, 58))] -= dqdci;      // dwdot[OH]/d[OH]
-  J[el(at(98, 87, 84, 98, 85))] += dqdci;      // dwdot[HO2]/d[OH]
-  J[el(at(99, 102, 99, 113, 100))] += dqdci;   // dwdot[H2O]/d[OH]
-  J[el(at(102, 147, 141, 158, 142))] -= dqdci; // dwdot[H2O2]/d[OH]
+  J[el(at(96, 57, 57, 64, 58))] -= dqdci;      // dwdot[OH]/d[OH]
+  J[el(at(98, 87, 84, 89, 85))] += dqdci;      // dwdot[HO2]/d[OH]
+  J[el(at(99, 102, 99, 103, 100))] += dqdci;   // dwdot[H2O]/d[OH]
+  J[el(at(102, 147, 141, 144, 142))] -= dqdci; // dwdot[H2O2]/d[OH]
   dqdci = -k_r * sc[9];
-  J[el(at(126, 59, 59, 70, 60))] -= dqdci;     // dwdot[OH]/d[HO2]
-  J[el(at(128, 89, 86, 100, 87))] += dqdci;    // dwdot[HO2]/d[HO2]
-  J[el(at(129, 104, 101, 115, 102))] += dqdci; // dwdot[H2O]/d[HO2]
-  J[el(at(132, 149, 142, 160, 144))] -= dqdci; // dwdot[H2O2]/d[HO2]
+  J[el(at(126, 59, 59, 65, 60))] -= dqdci;     // dwdot[OH]/d[HO2]
+  J[el(at(128, 89, 86, 90, 87))] += dqdci;     // dwdot[HO2]/d[HO2]
+  J[el(at(129, 104, 101, 104, 102))] += dqdci; // dwdot[H2O]/d[HO2]
+  J[el(at(132, 149, 142, 145, 144))] -= dqdci; // dwdot[H2O2]/d[HO2]
   dqdci = -k_r * sc[8];
-  J[el(at(141, 60, 60, 71, 61))] -= dqdci;     // dwdot[OH]/d[H2O]
-  J[el(at(143, 90, 87, 101, 88))] += dqdci;    // dwdot[HO2]/d[H2O]
-  J[el(at(144, 105, 102, 116, 103))] += dqdci; // dwdot[H2O]/d[H2O]
-  J[el(at(147, 150, 143, 161, 145))] -= dqdci; // dwdot[H2O2]/d[H2O]
+  J[el(at(141, 60, 60, 66, 61))] -= dqdci;     // dwdot[OH]/d[H2O]
+  J[el(at(143, 90, 87, 91, 88))] += dqdci;     // dwdot[HO2]/d[H2O]
+  J[el(at(144, 105, 102, 105, 103))] += dqdci; // dwdot[H2O]/d[H2O]
+  J[el(at(147, 150, 143, 146, 145))] -= dqdci; // dwdot[H2O2]/d[H2O]
   dqdci = +k_f * sc[6];
-  J[el(at(186, 63, 63, 74, 54))] -= dqdci;     // dwdot[OH]/d[H2O2]
-  J[el(at(188, 93, 90, 104, 81))] += dqdci;    // dwdot[HO2]/d[H2O2]
-  J[el(at(189, 108, 105, 119, 96))] += dqdci;  // dwdot[H2O]/d[H2O2]
-  J[el(at(192, 153, 145, 164, 138))] -= dqdci; // dwdot[H2O2]/d[H2O2]
-  J[el(at(216, 65, 65, 76, 65))] -= dqdT;      // dwdot[OH]/dT
-  J[el(at(218, 95, 92, 106, 92))] += dqdT;     // dwdot[HO2]/dT
-  J[el(at(219, 110, 107, 121, 107))] += dqdT;  // dwdot[H2O]/dT
-  J[el(at(222, 155, 146, 166, 149))] -= dqdT;  // dwdot[H2O2]/dT
+  J[el(at(186, 63, 63, 69, 54))] -= dqdci;     // dwdot[OH]/d[H2O2]
+  J[el(at(188, 93, 90, 94, 81))] += dqdci;     // dwdot[HO2]/d[H2O2]
+  J[el(at(189, 108, 105, 108, 96))] += dqdci;  // dwdot[H2O]/d[H2O2]
+  J[el(at(192, 153, 145, 149, 138))] -= dqdci; // dwdot[H2O2]/d[H2O2]
+  J[el(at(216, 65, 65, 71, 65))] -= dqdT;      // dwdot[OH]/dT
+  J[el(at(218, 95, 92, 96, 92))] += dqdT;      // dwdot[HO2]/dT
+  J[el(at(219, 110, 107, 110, 107))] += dqdT;  // dwdot[H2O]/dT
+  J[el(at(222, 155, 146, 151, 149))] -= dqdT;  // dwdot[H2O2]/dT
 
   // reaction 27: CO + OH <=> CO2 + H
   // a non-third-body and non-pressure-fall-off reaction
@@ -6999,29 +7058,29 @@ aJacobian_impl(
   wdot[10] -= q; // CO
   wdot[13] += q; // CO2
   dqdci = -k_r * sc[13];
-  J[el(at(16, 16, 16, 18, 20))] += dqdci;     // dwdot[H]/d[H]
-  J[el(at(21, 52, 52, 65, 56))] -= dqdci;     // dwdot[OH]/d[H]
-  J[el(at(25, 112, 109, 125, 113))] -= dqdci; // dwdot[CO]/d[H]
-  J[el(at(28, 157, 147, 170, 152))] += dqdci; // dwdot[CO2]/d[H]
+  J[el(at(16, 16, 16, 17, 20))] += dqdci;     // dwdot[H]/d[H]
+  J[el(at(21, 52, 52, 61, 56))] -= dqdci;     // dwdot[OH]/d[H]
+  J[el(at(25, 112, 109, 114, 113))] -= dqdci; // dwdot[CO]/d[H]
+  J[el(at(28, 157, 147, 155, 152))] += dqdci; // dwdot[CO2]/d[H]
   dqdci = +k_f * sc[10];
-  J[el(at(91, 21, 21, 21, 22))] += dqdci;      // dwdot[H]/d[OH]
-  J[el(at(96, 57, 57, 68, 58))] -= dqdci;      // dwdot[OH]/d[OH]
-  J[el(at(100, 117, 114, 128, 115))] -= dqdci; // dwdot[CO]/d[OH]
-  J[el(at(103, 162, 149, 173, 154))] += dqdci; // dwdot[CO2]/d[OH]
+  J[el(at(91, 21, 21, 20, 22))] += dqdci;      // dwdot[H]/d[OH]
+  J[el(at(96, 57, 57, 64, 58))] -= dqdci;      // dwdot[OH]/d[OH]
+  J[el(at(100, 117, 114, 117, 115))] -= dqdci; // dwdot[CO]/d[OH]
+  J[el(at(103, 162, 149, 158, 154))] += dqdci; // dwdot[CO2]/d[OH]
   dqdci = +k_f * sc[6];
-  J[el(at(151, 25, 25, 25, 26))] += dqdci;     // dwdot[H]/d[CO]
-  J[el(at(156, 61, 61, 72, 62))] -= dqdci;     // dwdot[OH]/d[CO]
-  J[el(at(160, 121, 118, 132, 119))] -= dqdci; // dwdot[CO]/d[CO]
-  J[el(at(163, 166, 152, 177, 158))] += dqdci; // dwdot[CO2]/d[CO]
+  J[el(at(151, 25, 25, 23, 26))] += dqdci;     // dwdot[H]/d[CO]
+  J[el(at(156, 61, 61, 67, 62))] -= dqdci;     // dwdot[OH]/d[CO]
+  J[el(at(160, 121, 118, 120, 119))] -= dqdci; // dwdot[CO]/d[CO]
+  J[el(at(163, 166, 152, 161, 158))] += dqdci; // dwdot[CO2]/d[CO]
   dqdci = -k_r * sc[1];
-  J[el(at(196, 28, 28, 28, 28))] += dqdci;     // dwdot[H]/d[CO2]
-  J[el(at(201, 64, 64, 75, 64))] -= dqdci;     // dwdot[OH]/d[CO2]
-  J[el(at(205, 124, 121, 135, 121))] -= dqdci; // dwdot[CO]/d[CO2]
-  J[el(at(208, 169, 154, 180, 160))] += dqdci; // dwdot[CO2]/d[CO2]
-  J[el(at(211, 29, 29, 29, 29))] += dqdT;      // dwdot[H]/dT
-  J[el(at(216, 65, 65, 76, 65))] -= dqdT;      // dwdot[OH]/dT
-  J[el(at(220, 125, 122, 136, 122))] -= dqdT;  // dwdot[CO]/dT
-  J[el(at(223, 170, 155, 181, 161))] += dqdT;  // dwdot[CO2]/dT
+  J[el(at(196, 28, 28, 26, 28))] += dqdci;     // dwdot[H]/d[CO2]
+  J[el(at(201, 64, 64, 70, 64))] -= dqdci;     // dwdot[OH]/d[CO2]
+  J[el(at(205, 124, 121, 123, 121))] -= dqdci; // dwdot[CO]/d[CO2]
+  J[el(at(208, 169, 154, 164, 160))] += dqdci; // dwdot[CO2]/d[CO2]
+  J[el(at(211, 29, 29, 27, 29))] += dqdT;      // dwdot[H]/dT
+  J[el(at(216, 65, 65, 71, 65))] -= dqdT;      // dwdot[OH]/dT
+  J[el(at(220, 125, 122, 124, 122))] -= dqdT;  // dwdot[CO]/dT
+  J[el(at(223, 170, 155, 165, 161))] += dqdT;  // dwdot[CO2]/dT
 
   // reaction 28: CO + OH <=> CO2 + H
   // a non-third-body and non-pressure-fall-off reaction
@@ -7046,29 +7105,29 @@ aJacobian_impl(
   wdot[10] -= q; // CO
   wdot[13] += q; // CO2
   dqdci = -k_r * sc[13];
-  J[el(at(16, 16, 16, 18, 20))] += dqdci;     // dwdot[H]/d[H]
-  J[el(at(21, 52, 52, 65, 56))] -= dqdci;     // dwdot[OH]/d[H]
-  J[el(at(25, 112, 109, 125, 113))] -= dqdci; // dwdot[CO]/d[H]
-  J[el(at(28, 157, 147, 170, 152))] += dqdci; // dwdot[CO2]/d[H]
+  J[el(at(16, 16, 16, 17, 20))] += dqdci;     // dwdot[H]/d[H]
+  J[el(at(21, 52, 52, 61, 56))] -= dqdci;     // dwdot[OH]/d[H]
+  J[el(at(25, 112, 109, 114, 113))] -= dqdci; // dwdot[CO]/d[H]
+  J[el(at(28, 157, 147, 155, 152))] += dqdci; // dwdot[CO2]/d[H]
   dqdci = +k_f * sc[10];
-  J[el(at(91, 21, 21, 21, 22))] += dqdci;      // dwdot[H]/d[OH]
-  J[el(at(96, 57, 57, 68, 58))] -= dqdci;      // dwdot[OH]/d[OH]
-  J[el(at(100, 117, 114, 128, 115))] -= dqdci; // dwdot[CO]/d[OH]
-  J[el(at(103, 162, 149, 173, 154))] += dqdci; // dwdot[CO2]/d[OH]
+  J[el(at(91, 21, 21, 20, 22))] += dqdci;      // dwdot[H]/d[OH]
+  J[el(at(96, 57, 57, 64, 58))] -= dqdci;      // dwdot[OH]/d[OH]
+  J[el(at(100, 117, 114, 117, 115))] -= dqdci; // dwdot[CO]/d[OH]
+  J[el(at(103, 162, 149, 158, 154))] += dqdci; // dwdot[CO2]/d[OH]
   dqdci = +k_f * sc[6];
-  J[el(at(151, 25, 25, 25, 26))] += dqdci;     // dwdot[H]/d[CO]
-  J[el(at(156, 61, 61, 72, 62))] -= dqdci;     // dwdot[OH]/d[CO]
-  J[el(at(160, 121, 118, 132, 119))] -= dqdci; // dwdot[CO]/d[CO]
-  J[el(at(163, 166, 152, 177, 158))] += dqdci; // dwdot[CO2]/d[CO]
+  J[el(at(151, 25, 25, 23, 26))] += dqdci;     // dwdot[H]/d[CO]
+  J[el(at(156, 61, 61, 67, 62))] -= dqdci;     // dwdot[OH]/d[CO]
+  J[el(at(160, 121, 118, 120, 119))] -= dqdci; // dwdot[CO]/d[CO]
+  J[el(at(163, 166, 152, 161, 158))] += dqdci; // dwdot[CO2]/d[CO]
   dqdci = -k_r * sc[1];
-  J[el(at(196, 28, 28, 28, 28))] += dqdci;     // dwdot[H]/d[CO2]
-  J[el(at(201, 64, 64, 75, 64))] -= dqdci;     // dwdot[OH]/d[CO2]
-  J[el(at(205, 124, 121, 135, 121))] -= dqdci; // dwdot[CO]/d[CO2]
-  J[el(at(208, 169, 154, 180, 160))] += dqdci; // dwdot[CO2]/d[CO2]
-  J[el(at(211, 29, 29, 29, 29))] += dqdT;      // dwdot[H]/dT
-  J[el(at(216, 65, 65, 76, 65))] -= dqdT;      // dwdot[OH]/dT
-  J[el(at(220, 125, 122, 136, 122))] -= dqdT;  // dwdot[CO]/dT
-  J[el(at(223, 170, 155, 181, 161))] += dqdT;  // dwdot[CO2]/dT
+  J[el(at(196, 28, 28, 26, 28))] += dqdci;     // dwdot[H]/d[CO2]
+  J[el(at(201, 64, 64, 70, 64))] -= dqdci;     // dwdot[OH]/d[CO2]
+  J[el(at(205, 124, 121, 123, 121))] -= dqdci; // dwdot[CO]/d[CO2]
+  J[el(at(208, 169, 154, 164, 160))] += dqdci; // dwdot[CO2]/d[CO2]
+  J[el(at(211, 29, 29, 27, 29))] += dqdT;      // dwdot[H]/dT
+  J[el(at(216, 65, 65, 71, 65))] -= dqdT;      // dwdot[OH]/dT
+  J[el(at(220, 125, 122, 124, 122))] -= dqdT;  // dwdot[CO]/dT
+  J[el(at(223, 170, 155, 165, 161))] += dqdT;  // dwdot[CO2]/dT
 
   // reaction 29: CO + O2 <=> CO2 + O
   // a non-third-body and non-pressure-fall-off reaction
@@ -7093,29 +7152,29 @@ aJacobian_impl(
   wdot[11] -= q; // O2
   wdot[13] += q; // CO2
   dqdci = -k_r * sc[13];
-  J[el(at(80, 41, 41, 52, 42))] += dqdci;     // dwdot[O]/d[O]
-  J[el(at(85, 116, 113, 127, 114))] -= dqdci; // dwdot[CO]/d[O]
-  J[el(at(86, 131, 128, 142, 129))] -= dqdci; // dwdot[O2]/d[O]
-  J[el(at(88, 161, 148, 172, 153))] += dqdci; // dwdot[CO2]/d[O]
+  J[el(at(80, 41, 41, 49, 42))] += dqdci;     // dwdot[O]/d[O]
+  J[el(at(85, 116, 113, 116, 114))] -= dqdci; // dwdot[CO]/d[O]
+  J[el(at(86, 131, 128, 130, 129))] -= dqdci; // dwdot[O2]/d[O]
+  J[el(at(88, 161, 148, 157, 153))] += dqdci; // dwdot[CO2]/d[O]
   dqdci = +k_f * sc[11];
-  J[el(at(155, 46, 46, 57, 47))] += dqdci;     // dwdot[O]/d[CO]
-  J[el(at(160, 121, 118, 132, 119))] -= dqdci; // dwdot[CO]/d[CO]
-  J[el(at(161, 136, 133, 147, 134))] -= dqdci; // dwdot[O2]/d[CO]
-  J[el(at(163, 166, 152, 177, 158))] += dqdci; // dwdot[CO2]/d[CO]
+  J[el(at(155, 46, 46, 53, 47))] += dqdci;     // dwdot[O]/d[CO]
+  J[el(at(160, 121, 118, 120, 119))] -= dqdci; // dwdot[CO]/d[CO]
+  J[el(at(161, 136, 133, 134, 134))] -= dqdci; // dwdot[O2]/d[CO]
+  J[el(at(163, 166, 152, 161, 158))] += dqdci; // dwdot[CO2]/d[CO]
   dqdci = +k_f * sc[10];
-  J[el(at(170, 47, 47, 58, 48))] += dqdci;     // dwdot[O]/d[O2]
-  J[el(at(175, 122, 119, 133, 120))] -= dqdci; // dwdot[CO]/d[O2]
-  J[el(at(176, 137, 134, 148, 135))] -= dqdci; // dwdot[O2]/d[O2]
-  J[el(at(178, 167, 153, 178, 159))] += dqdci; // dwdot[CO2]/d[O2]
+  J[el(at(170, 47, 47, 54, 48))] += dqdci;     // dwdot[O]/d[O2]
+  J[el(at(175, 122, 119, 121, 120))] -= dqdci; // dwdot[CO]/d[O2]
+  J[el(at(176, 137, 134, 135, 135))] -= dqdci; // dwdot[O2]/d[O2]
+  J[el(at(178, 167, 153, 162, 159))] += dqdci; // dwdot[CO2]/d[O2]
   dqdci = -k_r * sc[5];
-  J[el(at(200, 49, 49, 60, 49))] += dqdci;     // dwdot[O]/d[CO2]
-  J[el(at(205, 124, 121, 135, 121))] -= dqdci; // dwdot[CO]/d[CO2]
-  J[el(at(206, 139, 136, 150, 136))] -= dqdci; // dwdot[O2]/d[CO2]
-  J[el(at(208, 169, 154, 180, 160))] += dqdci; // dwdot[CO2]/d[CO2]
-  J[el(at(215, 50, 50, 61, 50))] += dqdT;      // dwdot[O]/dT
-  J[el(at(220, 125, 122, 136, 122))] -= dqdT;  // dwdot[CO]/dT
-  J[el(at(221, 140, 137, 151, 137))] -= dqdT;  // dwdot[O2]/dT
-  J[el(at(223, 170, 155, 181, 161))] += dqdT;  // dwdot[CO2]/dT
+  J[el(at(200, 49, 49, 56, 49))] += dqdci;     // dwdot[O]/d[CO2]
+  J[el(at(205, 124, 121, 123, 121))] -= dqdci; // dwdot[CO]/d[CO2]
+  J[el(at(206, 139, 136, 137, 136))] -= dqdci; // dwdot[O2]/d[CO2]
+  J[el(at(208, 169, 154, 164, 160))] += dqdci; // dwdot[CO2]/d[CO2]
+  J[el(at(215, 50, 50, 57, 50))] += dqdT;      // dwdot[O]/dT
+  J[el(at(220, 125, 122, 124, 122))] -= dqdT;  // dwdot[CO]/dT
+  J[el(at(221, 140, 137, 138, 137))] -= dqdT;  // dwdot[O2]/dT
+  J[el(at(223, 170, 155, 165, 161))] += dqdT;  // dwdot[CO2]/dT
 
   // reaction 30: CO + HO2 <=> CO2 + OH
   // a non-third-body and non-pressure-fall-off reaction
@@ -7140,29 +7199,29 @@ aJacobian_impl(
   wdot[10] -= q; // CO
   wdot[13] += q; // CO2
   dqdci = -k_r * sc[13];
-  J[el(at(96, 57, 57, 68, 58))] += dqdci;      // dwdot[OH]/d[OH]
-  J[el(at(98, 87, 84, 98, 85))] -= dqdci;      // dwdot[HO2]/d[OH]
-  J[el(at(100, 117, 114, 128, 115))] -= dqdci; // dwdot[CO]/d[OH]
-  J[el(at(103, 162, 149, 173, 154))] += dqdci; // dwdot[CO2]/d[OH]
+  J[el(at(96, 57, 57, 64, 58))] += dqdci;      // dwdot[OH]/d[OH]
+  J[el(at(98, 87, 84, 89, 85))] -= dqdci;      // dwdot[HO2]/d[OH]
+  J[el(at(100, 117, 114, 117, 115))] -= dqdci; // dwdot[CO]/d[OH]
+  J[el(at(103, 162, 149, 158, 154))] += dqdci; // dwdot[CO2]/d[OH]
   dqdci = +k_f * sc[10];
-  J[el(at(126, 59, 59, 70, 60))] += dqdci;     // dwdot[OH]/d[HO2]
-  J[el(at(128, 89, 86, 100, 87))] -= dqdci;    // dwdot[HO2]/d[HO2]
-  J[el(at(130, 119, 116, 130, 117))] -= dqdci; // dwdot[CO]/d[HO2]
-  J[el(at(133, 164, 151, 175, 156))] += dqdci; // dwdot[CO2]/d[HO2]
+  J[el(at(126, 59, 59, 65, 60))] += dqdci;     // dwdot[OH]/d[HO2]
+  J[el(at(128, 89, 86, 90, 87))] -= dqdci;     // dwdot[HO2]/d[HO2]
+  J[el(at(130, 119, 116, 118, 117))] -= dqdci; // dwdot[CO]/d[HO2]
+  J[el(at(133, 164, 151, 159, 156))] += dqdci; // dwdot[CO2]/d[HO2]
   dqdci = +k_f * sc[8];
-  J[el(at(156, 61, 61, 72, 62))] += dqdci;     // dwdot[OH]/d[CO]
-  J[el(at(158, 91, 88, 102, 89))] -= dqdci;    // dwdot[HO2]/d[CO]
-  J[el(at(160, 121, 118, 132, 119))] -= dqdci; // dwdot[CO]/d[CO]
-  J[el(at(163, 166, 152, 177, 158))] += dqdci; // dwdot[CO2]/d[CO]
+  J[el(at(156, 61, 61, 67, 62))] += dqdci;     // dwdot[OH]/d[CO]
+  J[el(at(158, 91, 88, 92, 89))] -= dqdci;     // dwdot[HO2]/d[CO]
+  J[el(at(160, 121, 118, 120, 119))] -= dqdci; // dwdot[CO]/d[CO]
+  J[el(at(163, 166, 152, 161, 158))] += dqdci; // dwdot[CO2]/d[CO]
   dqdci = -k_r * sc[6];
-  J[el(at(201, 64, 64, 75, 64))] += dqdci;     // dwdot[OH]/d[CO2]
-  J[el(at(203, 94, 91, 105, 91))] -= dqdci;    // dwdot[HO2]/d[CO2]
-  J[el(at(205, 124, 121, 135, 121))] -= dqdci; // dwdot[CO]/d[CO2]
-  J[el(at(208, 169, 154, 180, 160))] += dqdci; // dwdot[CO2]/d[CO2]
-  J[el(at(216, 65, 65, 76, 65))] += dqdT;      // dwdot[OH]/dT
-  J[el(at(218, 95, 92, 106, 92))] -= dqdT;     // dwdot[HO2]/dT
-  J[el(at(220, 125, 122, 136, 122))] -= dqdT;  // dwdot[CO]/dT
-  J[el(at(223, 170, 155, 181, 161))] += dqdT;  // dwdot[CO2]/dT
+  J[el(at(201, 64, 64, 70, 64))] += dqdci;     // dwdot[OH]/d[CO2]
+  J[el(at(203, 94, 91, 95, 91))] -= dqdci;     // dwdot[HO2]/d[CO2]
+  J[el(at(205, 124, 121, 123, 121))] -= dqdci; // dwdot[CO]/d[CO2]
+  J[el(at(208, 169, 154, 164, 160))] += dqdci; // dwdot[CO2]/d[CO2]
+  J[el(at(216, 65, 65, 71, 65))] += dqdT;      // dwdot[OH]/dT
+  J[el(at(218, 95, 92, 96, 92))] -= dqdT;      // dwdot[HO2]/dT
+  J[el(at(220, 125, 122, 124, 122))] -= dqdT;  // dwdot[CO]/dT
+  J[el(at(223, 170, 155, 165, 161))] += dqdT;  // dwdot[CO2]/dT
 
   // reaction 31: H + HCO <=> CO + H2
   // a non-third-body and non-pressure-fall-off reaction
@@ -7188,28 +7247,28 @@ aJacobian_impl(
   wdot[10] += q; // CO
   dqdci = -k_r * sc[10];
   J[el(at(0, 0, 0, 2, 4))] += dqdci;          // dwdot[H2]/d[H2]
-  J[el(at(1, 15, 15, 17, 19))] -= dqdci;      // dwdot[H]/d[H2]
-  J[el(at(7, 66, 66, 79, 70))] -= dqdci;      // dwdot[HCO]/d[H2]
-  J[el(at(10, 111, 108, 124, 112))] += dqdci; // dwdot[CO]/d[H2]
+  J[el(at(1, 15, 15, 16, 19))] -= dqdci;      // dwdot[H]/d[H2]
+  J[el(at(7, 66, 66, 73, 70))] -= dqdci;      // dwdot[HCO]/d[H2]
+  J[el(at(10, 111, 108, 113, 112))] += dqdci; // dwdot[CO]/d[H2]
   dqdci = +k_f * sc[7];
   J[el(at(15, 1, 1, 3, 5))] += dqdci;         // dwdot[H2]/d[H]
-  J[el(at(16, 16, 16, 18, 20))] -= dqdci;     // dwdot[H]/d[H]
-  J[el(at(22, 67, 67, 80, 71))] -= dqdci;     // dwdot[HCO]/d[H]
-  J[el(at(25, 112, 109, 125, 113))] += dqdci; // dwdot[CO]/d[H]
+  J[el(at(16, 16, 16, 17, 20))] -= dqdci;     // dwdot[H]/d[H]
+  J[el(at(22, 67, 67, 74, 71))] -= dqdci;     // dwdot[HCO]/d[H]
+  J[el(at(25, 112, 109, 114, 113))] += dqdci; // dwdot[CO]/d[H]
   dqdci = +k_f * sc[1];
-  J[el(at(105, 7, 7, 7, 8))] += dqdci;         // dwdot[H2]/d[HCO]
-  J[el(at(106, 22, 22, 22, 23))] -= dqdci;     // dwdot[H]/d[HCO]
-  J[el(at(112, 73, 73, 84, 74))] -= dqdci;     // dwdot[HCO]/d[HCO]
-  J[el(at(115, 118, 115, 129, 116))] += dqdci; // dwdot[CO]/d[HCO]
+  J[el(at(105, 7, 7, 0, 8))] += dqdci;         // dwdot[H2]/d[HCO]
+  J[el(at(106, 22, 22, 14, 23))] -= dqdci;     // dwdot[H]/d[HCO]
+  J[el(at(112, 73, 73, 72, 74))] -= dqdci;     // dwdot[HCO]/d[HCO]
+  J[el(at(115, 118, 115, 111, 116))] += dqdci; // dwdot[CO]/d[HCO]
   dqdci = -k_r * sc[0];
-  J[el(at(150, 10, 10, 10, 11))] += dqdci;     // dwdot[H2]/d[CO]
-  J[el(at(151, 25, 25, 25, 26))] -= dqdci;     // dwdot[H]/d[CO]
-  J[el(at(157, 76, 76, 87, 77))] -= dqdci;     // dwdot[HCO]/d[CO]
-  J[el(at(160, 121, 118, 132, 119))] += dqdci; // dwdot[CO]/d[CO]
-  J[el(at(210, 14, 14, 14, 14))] += dqdT;      // dwdot[H2]/dT
-  J[el(at(211, 29, 29, 29, 29))] -= dqdT;      // dwdot[H]/dT
-  J[el(at(217, 80, 80, 91, 80))] -= dqdT;      // dwdot[HCO]/dT
-  J[el(at(220, 125, 122, 136, 122))] += dqdT;  // dwdot[CO]/dT
+  J[el(at(150, 10, 10, 9, 11))] += dqdci;      // dwdot[H2]/d[CO]
+  J[el(at(151, 25, 25, 23, 26))] -= dqdci;     // dwdot[H]/d[CO]
+  J[el(at(157, 76, 76, 79, 77))] -= dqdci;     // dwdot[HCO]/d[CO]
+  J[el(at(160, 121, 118, 120, 119))] += dqdci; // dwdot[CO]/d[CO]
+  J[el(at(210, 14, 14, 13, 14))] += dqdT;      // dwdot[H2]/dT
+  J[el(at(211, 29, 29, 27, 29))] -= dqdT;      // dwdot[H]/dT
+  J[el(at(217, 80, 80, 82, 80))] -= dqdT;      // dwdot[HCO]/dT
+  J[el(at(220, 125, 122, 124, 122))] += dqdT;  // dwdot[CO]/dT
 
   // reaction 32: HCO + O <=> CO + OH
   // a non-third-body and non-pressure-fall-off reaction
@@ -7234,29 +7293,29 @@ aJacobian_impl(
   wdot[7] -= q;  // HCO
   wdot[10] += q; // CO
   dqdci = +k_f * sc[7];
-  J[el(at(80, 41, 41, 52, 42))] -= dqdci;     // dwdot[O]/d[O]
-  J[el(at(81, 56, 56, 67, 57))] += dqdci;     // dwdot[OH]/d[O]
-  J[el(at(82, 71, 71, 82, 72))] -= dqdci;     // dwdot[HCO]/d[O]
-  J[el(at(85, 116, 113, 127, 114))] += dqdci; // dwdot[CO]/d[O]
+  J[el(at(80, 41, 41, 49, 42))] -= dqdci;     // dwdot[O]/d[O]
+  J[el(at(81, 56, 56, 63, 57))] += dqdci;     // dwdot[OH]/d[O]
+  J[el(at(82, 71, 71, 75, 72))] -= dqdci;     // dwdot[HCO]/d[O]
+  J[el(at(85, 116, 113, 116, 114))] += dqdci; // dwdot[CO]/d[O]
   dqdci = -k_r * sc[10];
-  J[el(at(95, 42, 42, 53, 43))] -= dqdci;      // dwdot[O]/d[OH]
-  J[el(at(96, 57, 57, 68, 58))] += dqdci;      // dwdot[OH]/d[OH]
-  J[el(at(97, 72, 72, 83, 73))] -= dqdci;      // dwdot[HCO]/d[OH]
-  J[el(at(100, 117, 114, 128, 115))] += dqdci; // dwdot[CO]/d[OH]
+  J[el(at(95, 42, 42, 50, 43))] -= dqdci;      // dwdot[O]/d[OH]
+  J[el(at(96, 57, 57, 64, 58))] += dqdci;      // dwdot[OH]/d[OH]
+  J[el(at(97, 72, 72, 76, 73))] -= dqdci;      // dwdot[HCO]/d[OH]
+  J[el(at(100, 117, 114, 117, 115))] += dqdci; // dwdot[CO]/d[OH]
   dqdci = +k_f * sc[5];
-  J[el(at(110, 43, 43, 54, 44))] -= dqdci;     // dwdot[O]/d[HCO]
-  J[el(at(111, 58, 58, 69, 59))] += dqdci;     // dwdot[OH]/d[HCO]
-  J[el(at(112, 73, 73, 84, 74))] -= dqdci;     // dwdot[HCO]/d[HCO]
-  J[el(at(115, 118, 115, 129, 116))] += dqdci; // dwdot[CO]/d[HCO]
+  J[el(at(110, 43, 43, 44, 44))] -= dqdci;     // dwdot[O]/d[HCO]
+  J[el(at(111, 58, 58, 58, 59))] += dqdci;     // dwdot[OH]/d[HCO]
+  J[el(at(112, 73, 73, 72, 74))] -= dqdci;     // dwdot[HCO]/d[HCO]
+  J[el(at(115, 118, 115, 111, 116))] += dqdci; // dwdot[CO]/d[HCO]
   dqdci = -k_r * sc[6];
-  J[el(at(155, 46, 46, 57, 47))] -= dqdci;     // dwdot[O]/d[CO]
-  J[el(at(156, 61, 61, 72, 62))] += dqdci;     // dwdot[OH]/d[CO]
-  J[el(at(157, 76, 76, 87, 77))] -= dqdci;     // dwdot[HCO]/d[CO]
-  J[el(at(160, 121, 118, 132, 119))] += dqdci; // dwdot[CO]/d[CO]
-  J[el(at(215, 50, 50, 61, 50))] -= dqdT;      // dwdot[O]/dT
-  J[el(at(216, 65, 65, 76, 65))] += dqdT;      // dwdot[OH]/dT
-  J[el(at(217, 80, 80, 91, 80))] -= dqdT;      // dwdot[HCO]/dT
-  J[el(at(220, 125, 122, 136, 122))] += dqdT;  // dwdot[CO]/dT
+  J[el(at(155, 46, 46, 53, 47))] -= dqdci;     // dwdot[O]/d[CO]
+  J[el(at(156, 61, 61, 67, 62))] += dqdci;     // dwdot[OH]/d[CO]
+  J[el(at(157, 76, 76, 79, 77))] -= dqdci;     // dwdot[HCO]/d[CO]
+  J[el(at(160, 121, 118, 120, 119))] += dqdci; // dwdot[CO]/d[CO]
+  J[el(at(215, 50, 50, 57, 50))] -= dqdT;      // dwdot[O]/dT
+  J[el(at(216, 65, 65, 71, 65))] += dqdT;      // dwdot[OH]/dT
+  J[el(at(217, 80, 80, 82, 80))] -= dqdT;      // dwdot[HCO]/dT
+  J[el(at(220, 125, 122, 124, 122))] += dqdT;  // dwdot[CO]/dT
 
   // reaction 33: HCO + O <=> CO2 + H
   // a non-third-body and non-pressure-fall-off reaction
@@ -7281,29 +7340,29 @@ aJacobian_impl(
   wdot[7] -= q;  // HCO
   wdot[13] += q; // CO2
   dqdci = -k_r * sc[13];
-  J[el(at(16, 16, 16, 18, 20))] += dqdci;     // dwdot[H]/d[H]
-  J[el(at(20, 37, 37, 50, 41))] -= dqdci;     // dwdot[O]/d[H]
-  J[el(at(22, 67, 67, 80, 71))] -= dqdci;     // dwdot[HCO]/d[H]
-  J[el(at(28, 157, 147, 170, 152))] += dqdci; // dwdot[CO2]/d[H]
+  J[el(at(16, 16, 16, 17, 20))] += dqdci;     // dwdot[H]/d[H]
+  J[el(at(20, 37, 37, 47, 41))] -= dqdci;     // dwdot[O]/d[H]
+  J[el(at(22, 67, 67, 74, 71))] -= dqdci;     // dwdot[HCO]/d[H]
+  J[el(at(28, 157, 147, 155, 152))] += dqdci; // dwdot[CO2]/d[H]
   dqdci = +k_f * sc[7];
-  J[el(at(76, 20, 20, 20, 21))] += dqdci;     // dwdot[H]/d[O]
-  J[el(at(80, 41, 41, 52, 42))] -= dqdci;     // dwdot[O]/d[O]
-  J[el(at(82, 71, 71, 82, 72))] -= dqdci;     // dwdot[HCO]/d[O]
-  J[el(at(88, 161, 148, 172, 153))] += dqdci; // dwdot[CO2]/d[O]
+  J[el(at(76, 20, 20, 19, 21))] += dqdci;     // dwdot[H]/d[O]
+  J[el(at(80, 41, 41, 49, 42))] -= dqdci;     // dwdot[O]/d[O]
+  J[el(at(82, 71, 71, 75, 72))] -= dqdci;     // dwdot[HCO]/d[O]
+  J[el(at(88, 161, 148, 157, 153))] += dqdci; // dwdot[CO2]/d[O]
   dqdci = +k_f * sc[5];
-  J[el(at(106, 22, 22, 22, 23))] += dqdci;     // dwdot[H]/d[HCO]
-  J[el(at(110, 43, 43, 54, 44))] -= dqdci;     // dwdot[O]/d[HCO]
-  J[el(at(112, 73, 73, 84, 74))] -= dqdci;     // dwdot[HCO]/d[HCO]
-  J[el(at(118, 163, 150, 174, 155))] += dqdci; // dwdot[CO2]/d[HCO]
+  J[el(at(106, 22, 22, 14, 23))] += dqdci;     // dwdot[H]/d[HCO]
+  J[el(at(110, 43, 43, 44, 44))] -= dqdci;     // dwdot[O]/d[HCO]
+  J[el(at(112, 73, 73, 72, 74))] -= dqdci;     // dwdot[HCO]/d[HCO]
+  J[el(at(118, 163, 150, 152, 155))] += dqdci; // dwdot[CO2]/d[HCO]
   dqdci = -k_r * sc[1];
-  J[el(at(196, 28, 28, 28, 28))] += dqdci;     // dwdot[H]/d[CO2]
-  J[el(at(200, 49, 49, 60, 49))] -= dqdci;     // dwdot[O]/d[CO2]
-  J[el(at(202, 79, 79, 90, 79))] -= dqdci;     // dwdot[HCO]/d[CO2]
-  J[el(at(208, 169, 154, 180, 160))] += dqdci; // dwdot[CO2]/d[CO2]
-  J[el(at(211, 29, 29, 29, 29))] += dqdT;      // dwdot[H]/dT
-  J[el(at(215, 50, 50, 61, 50))] -= dqdT;      // dwdot[O]/dT
-  J[el(at(217, 80, 80, 91, 80))] -= dqdT;      // dwdot[HCO]/dT
-  J[el(at(223, 170, 155, 181, 161))] += dqdT;  // dwdot[CO2]/dT
+  J[el(at(196, 28, 28, 26, 28))] += dqdci;     // dwdot[H]/d[CO2]
+  J[el(at(200, 49, 49, 56, 49))] -= dqdci;     // dwdot[O]/d[CO2]
+  J[el(at(202, 79, 79, 81, 79))] -= dqdci;     // dwdot[HCO]/d[CO2]
+  J[el(at(208, 169, 154, 164, 160))] += dqdci; // dwdot[CO2]/d[CO2]
+  J[el(at(211, 29, 29, 27, 29))] += dqdT;      // dwdot[H]/dT
+  J[el(at(215, 50, 50, 57, 50))] -= dqdT;      // dwdot[O]/dT
+  J[el(at(217, 80, 80, 82, 80))] -= dqdT;      // dwdot[HCO]/dT
+  J[el(at(223, 170, 155, 165, 161))] += dqdT;  // dwdot[CO2]/dT
 
   // reaction 34: HCO + OH <=> CO + H2O
   // a non-third-body and non-pressure-fall-off reaction
@@ -7328,29 +7387,29 @@ aJacobian_impl(
   wdot[9] += q;  // H2O
   wdot[10] += q; // CO
   dqdci = +k_f * sc[7];
-  J[el(at(96, 57, 57, 68, 58))] -= dqdci;      // dwdot[OH]/d[OH]
-  J[el(at(97, 72, 72, 83, 73))] -= dqdci;      // dwdot[HCO]/d[OH]
-  J[el(at(99, 102, 99, 113, 100))] += dqdci;   // dwdot[H2O]/d[OH]
-  J[el(at(100, 117, 114, 128, 115))] += dqdci; // dwdot[CO]/d[OH]
+  J[el(at(96, 57, 57, 64, 58))] -= dqdci;      // dwdot[OH]/d[OH]
+  J[el(at(97, 72, 72, 76, 73))] -= dqdci;      // dwdot[HCO]/d[OH]
+  J[el(at(99, 102, 99, 103, 100))] += dqdci;   // dwdot[H2O]/d[OH]
+  J[el(at(100, 117, 114, 117, 115))] += dqdci; // dwdot[CO]/d[OH]
   dqdci = +k_f * sc[6];
-  J[el(at(111, 58, 58, 69, 59))] -= dqdci;     // dwdot[OH]/d[HCO]
-  J[el(at(112, 73, 73, 84, 74))] -= dqdci;     // dwdot[HCO]/d[HCO]
-  J[el(at(114, 103, 100, 114, 101))] += dqdci; // dwdot[H2O]/d[HCO]
-  J[el(at(115, 118, 115, 129, 116))] += dqdci; // dwdot[CO]/d[HCO]
+  J[el(at(111, 58, 58, 58, 59))] -= dqdci;     // dwdot[OH]/d[HCO]
+  J[el(at(112, 73, 73, 72, 74))] -= dqdci;     // dwdot[HCO]/d[HCO]
+  J[el(at(114, 103, 100, 97, 101))] += dqdci;  // dwdot[H2O]/d[HCO]
+  J[el(at(115, 118, 115, 111, 116))] += dqdci; // dwdot[CO]/d[HCO]
   dqdci = -k_r * sc[10];
-  J[el(at(141, 60, 60, 71, 61))] -= dqdci;     // dwdot[OH]/d[H2O]
-  J[el(at(142, 75, 75, 86, 76))] -= dqdci;     // dwdot[HCO]/d[H2O]
-  J[el(at(144, 105, 102, 116, 103))] += dqdci; // dwdot[H2O]/d[H2O]
-  J[el(at(145, 120, 117, 131, 118))] += dqdci; // dwdot[CO]/d[H2O]
+  J[el(at(141, 60, 60, 66, 61))] -= dqdci;     // dwdot[OH]/d[H2O]
+  J[el(at(142, 75, 75, 78, 76))] -= dqdci;     // dwdot[HCO]/d[H2O]
+  J[el(at(144, 105, 102, 105, 103))] += dqdci; // dwdot[H2O]/d[H2O]
+  J[el(at(145, 120, 117, 119, 118))] += dqdci; // dwdot[CO]/d[H2O]
   dqdci = -k_r * sc[9];
-  J[el(at(156, 61, 61, 72, 62))] -= dqdci;     // dwdot[OH]/d[CO]
-  J[el(at(157, 76, 76, 87, 77))] -= dqdci;     // dwdot[HCO]/d[CO]
-  J[el(at(159, 106, 103, 117, 104))] += dqdci; // dwdot[H2O]/d[CO]
-  J[el(at(160, 121, 118, 132, 119))] += dqdci; // dwdot[CO]/d[CO]
-  J[el(at(216, 65, 65, 76, 65))] -= dqdT;      // dwdot[OH]/dT
-  J[el(at(217, 80, 80, 91, 80))] -= dqdT;      // dwdot[HCO]/dT
-  J[el(at(219, 110, 107, 121, 107))] += dqdT;  // dwdot[H2O]/dT
-  J[el(at(220, 125, 122, 136, 122))] += dqdT;  // dwdot[CO]/dT
+  J[el(at(156, 61, 61, 67, 62))] -= dqdci;     // dwdot[OH]/d[CO]
+  J[el(at(157, 76, 76, 79, 77))] -= dqdci;     // dwdot[HCO]/d[CO]
+  J[el(at(159, 106, 103, 106, 104))] += dqdci; // dwdot[H2O]/d[CO]
+  J[el(at(160, 121, 118, 120, 119))] += dqdci; // dwdot[CO]/d[CO]
+  J[el(at(216, 65, 65, 71, 65))] -= dqdT;      // dwdot[OH]/dT
+  J[el(at(217, 80, 80, 82, 80))] -= dqdT;      // dwdot[HCO]/dT
+  J[el(at(219, 110, 107, 110, 107))] += dqdT;  // dwdot[H2O]/dT
+  J[el(at(220, 125, 122, 124, 122))] += dqdT;  // dwdot[CO]/dT
 
   // reaction 37: HCO + O2 <=> CO + HO2
   // a non-third-body and non-pressure-fall-off reaction
@@ -7375,29 +7434,29 @@ aJacobian_impl(
   wdot[10] += q; // CO
   wdot[11] -= q; // O2
   dqdci = +k_f * sc[11];
-  J[el(at(112, 73, 73, 84, 74))] -= dqdci;     // dwdot[HCO]/d[HCO]
-  J[el(at(113, 88, 85, 99, 86))] += dqdci;     // dwdot[HO2]/d[HCO]
-  J[el(at(115, 118, 115, 129, 116))] += dqdci; // dwdot[CO]/d[HCO]
-  J[el(at(116, 133, 130, 144, 131))] -= dqdci; // dwdot[O2]/d[HCO]
+  J[el(at(112, 73, 73, 72, 74))] -= dqdci;     // dwdot[HCO]/d[HCO]
+  J[el(at(113, 88, 85, 83, 86))] += dqdci;     // dwdot[HO2]/d[HCO]
+  J[el(at(115, 118, 115, 111, 116))] += dqdci; // dwdot[CO]/d[HCO]
+  J[el(at(116, 133, 130, 125, 131))] -= dqdci; // dwdot[O2]/d[HCO]
   dqdci = -k_r * sc[10];
-  J[el(at(127, 74, 74, 85, 75))] -= dqdci;     // dwdot[HCO]/d[HO2]
-  J[el(at(128, 89, 86, 100, 87))] += dqdci;    // dwdot[HO2]/d[HO2]
-  J[el(at(130, 119, 116, 130, 117))] += dqdci; // dwdot[CO]/d[HO2]
-  J[el(at(131, 134, 131, 145, 132))] -= dqdci; // dwdot[O2]/d[HO2]
+  J[el(at(127, 74, 74, 77, 75))] -= dqdci;     // dwdot[HCO]/d[HO2]
+  J[el(at(128, 89, 86, 90, 87))] += dqdci;     // dwdot[HO2]/d[HO2]
+  J[el(at(130, 119, 116, 118, 117))] += dqdci; // dwdot[CO]/d[HO2]
+  J[el(at(131, 134, 131, 132, 132))] -= dqdci; // dwdot[O2]/d[HO2]
   dqdci = -k_r * sc[8];
-  J[el(at(157, 76, 76, 87, 77))] -= dqdci;     // dwdot[HCO]/d[CO]
-  J[el(at(158, 91, 88, 102, 89))] += dqdci;    // dwdot[HO2]/d[CO]
-  J[el(at(160, 121, 118, 132, 119))] += dqdci; // dwdot[CO]/d[CO]
-  J[el(at(161, 136, 133, 147, 134))] -= dqdci; // dwdot[O2]/d[CO]
+  J[el(at(157, 76, 76, 79, 77))] -= dqdci;     // dwdot[HCO]/d[CO]
+  J[el(at(158, 91, 88, 92, 89))] += dqdci;     // dwdot[HO2]/d[CO]
+  J[el(at(160, 121, 118, 120, 119))] += dqdci; // dwdot[CO]/d[CO]
+  J[el(at(161, 136, 133, 134, 134))] -= dqdci; // dwdot[O2]/d[CO]
   dqdci = +k_f * sc[7];
-  J[el(at(172, 77, 77, 88, 78))] -= dqdci;     // dwdot[HCO]/d[O2]
-  J[el(at(173, 92, 89, 103, 90))] += dqdci;    // dwdot[HO2]/d[O2]
-  J[el(at(175, 122, 119, 133, 120))] += dqdci; // dwdot[CO]/d[O2]
-  J[el(at(176, 137, 134, 148, 135))] -= dqdci; // dwdot[O2]/d[O2]
-  J[el(at(217, 80, 80, 91, 80))] -= dqdT;      // dwdot[HCO]/dT
-  J[el(at(218, 95, 92, 106, 92))] += dqdT;     // dwdot[HO2]/dT
-  J[el(at(220, 125, 122, 136, 122))] += dqdT;  // dwdot[CO]/dT
-  J[el(at(221, 140, 137, 151, 137))] -= dqdT;  // dwdot[O2]/dT
+  J[el(at(172, 77, 77, 80, 78))] -= dqdci;     // dwdot[HCO]/d[O2]
+  J[el(at(173, 92, 89, 93, 90))] += dqdci;     // dwdot[HO2]/d[O2]
+  J[el(at(175, 122, 119, 121, 120))] += dqdci; // dwdot[CO]/d[O2]
+  J[el(at(176, 137, 134, 135, 135))] -= dqdci; // dwdot[O2]/d[O2]
+  J[el(at(217, 80, 80, 82, 80))] -= dqdT;      // dwdot[HCO]/dT
+  J[el(at(218, 95, 92, 96, 92))] += dqdT;      // dwdot[HO2]/dT
+  J[el(at(220, 125, 122, 124, 122))] += dqdT;  // dwdot[CO]/dT
+  J[el(at(221, 140, 137, 138, 137))] -= dqdT;  // dwdot[O2]/dT
 
   // the thermo of the EOS: outside the fits' range, h or e extrapolated
   // linearly from Tb, the nearest bound, with c(Tb)
@@ -7476,6 +7535,17 @@ aJacobian_impl(
     }
     // dTdot/dT
     Jt[el(14)] = -tmp1 + tmp2 * dcmixdT - tmp3 * dehmixdT;
+    // u's temperature row, as the species columns' of Jt: dTdot/d[X] takes
+    // -tmp3 sum eh_RT[m] u[m] from the rank-1 rest
+    if constexpr (Layout == 2 && !Precond) {
+      if (consP == 0 && jac_u != nullptr) {
+        R ueh = pele::physics::pack::splat<R>(0.0);
+        for (int m = 0; m < 14; ++m) {
+          ueh += eh_RT[m] * jac_u[el(m)];
+        }
+        jac_u[el(14)] = -tmp3 * ueh;
+      }
+    }
   } else {
     for (int k = 0; k < 14; ++k) {
       cmix += c_R[k] * sc[k];
@@ -8766,8 +8836,8 @@ GET_CRITPARAMS_SRK(
   Fomega[13] = 8.2653709187500e-01;
 }
 
-// the custom CVODE solvers need these patterns; mechanisms without them still
-// build, and ask for regeneration if a custom solver is chosen
+// the CEPTR CVODE solvers need these patterns; mechanisms without them still
+// build, and ask for regeneration if a CEPTR solver is chosen
 #define PELE_MECHANISM_HAS_SPARSE_LU
 
 // the pattern of the LU factors of I - gamma aJacobian (sparse_lu_factor,
@@ -8777,43 +8847,43 @@ GET_CRITPARAMS_SRK(
 struct JacobianLU
 {
   static constexpr int n = 15;
-  static constexpr int nnz = 197;
+  static constexpr int nnz = 181;
   // the dense block: the last dense_n unknowns of the order, from step
   // dense_start, whose rows hold every column of the block as their last
   // dense_n entries (0: no block)
-  static constexpr int dense_start = 2;
-  static constexpr int dense_n = 13;
+  static constexpr int dense_start = 3;
+  static constexpr int dense_n = 12;
   AMREX_GPU_HOST_DEVICE static const int* row_ptr() noexcept
   {
-    static constexpr int a[16] = {0,  15,  30,  32,  34,  47,  62,  77,
-                                  92, 107, 122, 137, 152, 167, 182, 197};
+    static constexpr int a[16] = {0,  14, 28,  30,  32,  44,  58,  72,
+                                  83, 97, 111, 125, 139, 152, 166, 181};
     return a;
   }
   AMREX_GPU_HOST_DEVICE static const int* col_idx() noexcept
   {
-    static constexpr int a[197] = {
-      2,  3,  0,  1,  4,  5,  6,  7,  8,  9,  10, 11, 12, 13, 14, 2,  3,  0,
-      1,  4,  5,  6,  7,  8,  9,  10, 11, 12, 13, 14, 2,  14, 3,  14, 0,  1,
-      4,  5,  6,  7,  8,  9,  10, 11, 12, 13, 14, 2,  3,  0,  1,  4,  5,  6,
-      7,  8,  9,  10, 11, 12, 13, 14, 2,  3,  0,  1,  4,  5,  6,  7,  8,  9,
-      10, 11, 12, 13, 14, 2,  3,  0,  1,  4,  5,  6,  7,  8,  9,  10, 11, 12,
-      13, 14, 2,  3,  0,  1,  4,  5,  6,  7,  8,  9,  10, 11, 12, 13, 14, 2,
-      3,  0,  1,  4,  5,  6,  7,  8,  9,  10, 11, 12, 13, 14, 2,  3,  0,  1,
-      4,  5,  6,  7,  8,  9,  10, 11, 12, 13, 14, 2,  3,  0,  1,  4,  5,  6,
-      7,  8,  9,  10, 11, 12, 13, 14, 2,  3,  0,  1,  4,  5,  6,  7,  8,  9,
-      10, 11, 12, 13, 14, 2,  3,  0,  1,  4,  5,  6,  7,  8,  9,  10, 11, 12,
-      13, 14, 2,  3,  0,  1,  4,  5,  6,  7,  8,  9,  10, 11, 12, 13, 14};
+    static constexpr int a[181] = {
+      7,  2,  0,  1,  4,  5,  6,  8,  9,  10, 11, 12, 13, 14, 7,  2,  0,
+      1,  4,  5,  6,  8,  9,  10, 11, 12, 13, 14, 2,  14, 3,  14, 0,  1,
+      4,  5,  6,  8,  9,  10, 11, 12, 13, 14, 7,  2,  0,  1,  4,  5,  6,
+      8,  9,  10, 11, 12, 13, 14, 7,  2,  0,  1,  4,  5,  6,  8,  9,  10,
+      11, 12, 13, 14, 7,  0,  1,  5,  6,  8,  9,  10, 11, 13, 14, 7,  2,
+      0,  1,  4,  5,  6,  8,  9,  10, 11, 12, 13, 14, 7,  2,  0,  1,  4,
+      5,  6,  8,  9,  10, 11, 12, 13, 14, 7,  2,  0,  1,  4,  5,  6,  8,
+      9,  10, 11, 12, 13, 14, 7,  2,  0,  1,  4,  5,  6,  8,  9,  10, 11,
+      12, 13, 14, 2,  0,  1,  4,  5,  6,  8,  9,  10, 11, 12, 13, 14, 7,
+      2,  0,  1,  4,  5,  6,  8,  9,  10, 11, 12, 13, 14, 3,  7,  2,  0,
+      1,  4,  5,  6,  8,  9,  10, 11, 12, 13, 14};
     return a;
   }
   AMREX_GPU_HOST_DEVICE static const int* diag() noexcept
   {
-    static constexpr int a[15] = {2,   18,  30,  32,  36,  52,  68, 84,
-                                  100, 116, 132, 148, 164, 180, 196};
+    static constexpr int a[15] = {2,  17,  28,  30,  34,  49,  64, 72,
+                                  90, 105, 120, 135, 149, 164, 180};
     return a;
   }
   AMREX_GPU_HOST_DEVICE static const int* order() noexcept
   {
-    static constexpr int a[15] = {2, 3, 0,  1,  4,  5,  6, 7,
+    static constexpr int a[15] = {3, 7, 2,  0,  1,  4,  5, 6,
                                   8, 9, 10, 11, 12, 13, 14};
     return a;
   }
@@ -8821,18 +8891,24 @@ struct JacobianLU
   // row that holds every column is its order_pos[k]-th entry
   AMREX_GPU_HOST_DEVICE static const int* order_pos() noexcept
   {
-    static constexpr int a[15] = {2, 3, 0,  1,  4,  5,  6, 7,
+    static constexpr int a[15] = {3, 4, 2,  0,  5,  6,  7, 1,
                                   8, 9, 10, 11, 12, 13, 14};
     return a;
   }
   // the position of the entry each update through the pattern changes, in the
   // order of the factorization, which eliminates rows in place
-  static constexpr int n_update = 24;
+  static constexpr int n_update = 112;
   AMREX_GPU_HOST_DEVICE static const unsigned short* update_pos() noexcept
   {
-    static constexpr unsigned short a[24] = {
-      14,  14,  29,  29,  61,  61,  76,  76,  91,  91,  106, 106,
-      121, 121, 136, 136, 151, 151, 166, 166, 181, 181, 196, 196};
+    static constexpr unsigned short a[112] = {
+      2,   3,   5,   6,   7,   8,   9,   10,  12,  13,  13,  16,  17,  19,
+      20,  21,  22,  23,  24,  26,  27,  27,  46,  47,  49,  50,  51,  52,
+      53,  54,  56,  57,  57,  60,  61,  63,  64,  65,  66,  67,  68,  70,
+      71,  71,  85,  86,  88,  89,  90,  91,  92,  93,  95,  96,  96,  99,
+      100, 102, 103, 104, 105, 106, 107, 109, 110, 110, 113, 114, 116, 117,
+      118, 119, 120, 121, 123, 124, 124, 127, 128, 130, 131, 132, 133, 134,
+      135, 137, 138, 138, 151, 154, 155, 157, 158, 159, 160, 161, 162, 164,
+      165, 165, 180, 169, 170, 172, 173, 174, 175, 176, 177, 179, 180, 180};
     return a;
   }
   // J, as aJacobian_csr writes it (CSR), and the position in J of each entry of
@@ -8844,40 +8920,46 @@ struct JacobianLU
   static constexpr bool available = true;
   AMREX_GPU_HOST_DEVICE static const int* jac_entry() noexcept
   {
-    static constexpr int a[197] = {
-      2,   3,   0,   1,   4,   5,   6,   7,   8,   9,   10,  11,  12,  13,  14,
-      17,  18,  15,  16,  19,  20,  21,  22,  23,  24,  25,  26,  27,  28,  29,
-      30,  31,  32,  33,  -1,  -1,  34,  -1,  -1,  -1,  -1,  -1,  -1,  -1,  -1,
-      -1,  35,  38,  39,  36,  37,  40,  41,  42,  43,  44,  45,  46,  47,  48,
-      49,  50,  53,  54,  51,  52,  55,  56,  57,  58,  59,  60,  61,  62,  63,
-      64,  65,  68,  69,  66,  67,  70,  71,  72,  73,  74,  75,  76,  77,  78,
-      79,  80,  83,  84,  81,  82,  85,  86,  87,  88,  89,  90,  91,  92,  93,
-      94,  95,  98,  99,  96,  97,  100, 101, 102, 103, 104, 105, 106, 107, 108,
-      109, 110, 113, 114, 111, 112, 115, 116, 117, 118, 119, 120, 121, 122, 123,
-      124, 125, 128, 129, 126, 127, 130, 131, 132, 133, 134, 135, 136, 137, 138,
-      139, 140, 143, 144, 141, 142, 145, 146, 147, 148, 149, 150, 151, 152, 153,
-      154, 155, 158, 159, 156, 157, 160, 161, 162, 163, 164, 165, 166, 167, 168,
-      169, 170, 173, 174, 171, 172, 175, 176, 177, 178, 179, 180, 181, 182, 183,
-      184, 185};
+    static constexpr int a[181] = {
+      7,   2,   0,   1,   4,   5,   6,   8,   9,   10,  11,  12,  13,  14,
+      22,  17,  15,  16,  19,  20,  21,  23,  24,  25,  26,  27,  28,  29,
+      30,  31,  32,  33,  -1,  -1,  34,  -1,  -1,  -1,  -1,  -1,  -1,  -1,
+      -1,  35,  43,  38,  36,  37,  40,  41,  42,  44,  45,  46,  47,  48,
+      49,  50,  58,  53,  51,  52,  55,  56,  57,  59,  60,  61,  62,  63,
+      64,  65,  73,  66,  67,  71,  72,  74,  75,  76,  77,  79,  80,  88,
+      83,  81,  82,  85,  86,  87,  89,  90,  91,  92,  93,  94,  95,  103,
+      98,  96,  97,  100, 101, 102, 104, 105, 106, 107, 108, 109, 110, 118,
+      113, 111, 112, 115, 116, 117, 119, 120, 121, 122, 123, 124, 125, 133,
+      128, 126, 127, 130, 131, 132, 134, 135, 136, 137, 138, 139, 140, 143,
+      141, 142, 145, 146, 147, 149, 150, 151, 152, 153, 154, 155, 163, 158,
+      156, 157, 160, 161, 162, 164, 165, 166, 167, 168, 169, 170, 174, 178,
+      173, 171, 172, 175, 176, 177, 179, 180, 181, 182, 183, 184, 185};
     return a;
   }
   // whether jacobian_lu writes aJacobian straight in the pattern of the factors
   // (nnz values, 0 where only the factorization fills in); otherwise the
   // reactor gathers it from jacobian through jac_entry
   static constexpr bool direct = true;
+  // whether, at constant volume (consP 0), J is the matrix of this pattern plus
+  // a rank-1 rest u v^T, u from jacobian_lu (n values), v 1 in each species
+  // column and 0 in T's (JacobianPattern in CEPTR's jacobian.py); at constant
+  // pressure J is the pattern's
+  static constexpr bool rank1 = true;
   // entry s at A[s * stride]: stride 1 for one cell's entries in a row, or the
-  // number of cells when they are interleaved
+  // number of cells when they are interleaved; with rank1 and consP 0, u[i *
+  // stride] (n values; ignored otherwise)
   template <
     typename Stride = std::integral_constant<int, 1>,
     typename R = amrex::Real>
   AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE static void jacobian_lu(
     R* AMREX_RESTRICT A,
+    [[maybe_unused]] R* AMREX_RESTRICT u,
     const R* AMREX_RESTRICT sc,
     const pele::physics::pack::identity_t<R> T,
     const int consP,
     const Stride stride = Stride{}) noexcept
   {
-    aJacobian_impl<false, 2, JacobianLU>(A, sc, T, consP, stride);
+    aJacobian_impl<false, 2, JacobianLU>(A, sc, T, consP, stride, u);
   }
   AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE static void jacobian(
     amrex::Real* AMREX_RESTRICT J,
@@ -8981,19 +9063,27 @@ struct JacobianPrecondLU
   // factors (nnz values, 0 where only the factorization fills in); otherwise
   // the reactor gathers it from jacobian through jac_entry
   static constexpr bool direct = true;
+  // whether, at constant volume (consP 0), J is the matrix of this pattern plus
+  // a rank-1 rest u v^T, u from jacobian_lu (n values), v 1 in each species
+  // column and 0 in T's (JacobianPattern in CEPTR's jacobian.py); at constant
+  // pressure J is the pattern's
+  static constexpr bool rank1 = false;
   // entry s at A[s * stride]: stride 1 for one cell's entries in a row, or the
-  // number of cells when they are interleaved
+  // number of cells when they are interleaved; with rank1 and consP 0, u[i *
+  // stride] (n values; ignored otherwise)
   template <
     typename Stride = std::integral_constant<int, 1>,
     typename R = amrex::Real>
   AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE static void jacobian_lu(
     R* AMREX_RESTRICT A,
+    [[maybe_unused]] R* AMREX_RESTRICT u,
     const R* AMREX_RESTRICT sc,
     const pele::physics::pack::identity_t<R> T,
     const int consP,
     const Stride stride = Stride{}) noexcept
   {
-    aJacobian_impl<true, 2, JacobianPrecondLU>(A, sc, T, consP, stride);
+    aJacobian_impl<true, 2, JacobianPrecondLU>(
+      A, sc, T, consP, stride, static_cast<R*>(nullptr));
   }
   AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE static void jacobian(
     amrex::Real* AMREX_RESTRICT J,

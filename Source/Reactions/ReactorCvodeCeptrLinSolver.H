@@ -38,6 +38,7 @@ struct MissingSparseLU
   static constexpr int dense_n = 0;
   static constexpr bool available = false;
   static constexpr bool direct = false;
+  static constexpr bool rank1 = false;
   AMREX_GPU_HOST_DEVICE static const int* row_ptr() noexcept
   {
     static constexpr int a[2] = {0, 1};
@@ -141,6 +142,25 @@ jacobian_scale(const int row, const int col) noexcept
   return col < NUM_SPECIES ? 1.0e6 * imw(col) : 1.0;
 }
 
+// The rank-1 rest of the constant-volume J (LU::rank1), u v^T, in the
+// system's variables: jacobian_scale(row, col) is the product of a row's
+// factor, which scales u, and a column's, which scales v (1 in the species
+// columns, 0 in T's): v's unknown i is imw(i), or 0 for T
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE amrex::Real
+jacobian_rank1_u_scale(const int row) noexcept
+{
+  return row < NUM_SPECIES ? mw(row) : 1.0e6;
+}
+
+struct JacobianRank1V
+{
+  AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE amrex::Real
+  operator()(const int i) const noexcept
+  {
+    return i < NUM_SPECIES ? imw(i) : 0.0;
+  }
+};
+
 // The values of J kept per cell: in the pattern of the factors, or as
 // LU::jacobian writes it
 template <typename LU>
@@ -174,23 +194,30 @@ sparse_lu_concentrations(
 }
 
 // J of one cell in the pattern of the factors (LU::direct), entry s at
-// J[s * stride], scaled
+// J[s * stride], scaled; with u (LU::rank1, at constant volume), the rank-1
+// rest's u, unknown i at u[i * stride], scaled
 template <typename LU, typename Stride>
 AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void
 sparse_lu_jacobian_direct(
   const amrex::Real* AMREX_RESTRICT yc,
   const int consP,
   amrex::Real* AMREX_RESTRICT J,
+  amrex::Real* AMREX_RESTRICT u,
   const Stride stride) noexcept
 {
   amrex::Real c[NUM_SPECIES];
   const amrex::Real T = sparse_lu_concentrations(yc, c);
-  LU::jacobian_lu(J, c, T, consP, stride);
+  LU::jacobian_lu(J, u, c, T, consP, stride);
   const int* row_ptr = LU::row_ptr();
   const int* col_idx = LU::col_idx();
   for (int i = 0; i < LU::n; ++i) {
     for (int s = row_ptr[i]; s < row_ptr[i + 1]; ++s) {
       J[s * stride] *= jacobian_scale(i, col_idx[s]);
+    }
+  }
+  if (u != nullptr) {
+    for (int i = 0; i < LU::n; ++i) {
+      u[i * stride] *= jacobian_rank1_u_scale(i);
     }
   }
 }
@@ -211,7 +238,8 @@ using SparseLUCellStride = SparseLUContiguous;
 // system's variables (jacobian_scale), so that forming I - gamma J, which
 // CVODE asks for more often, needs no scaling. A J in the pattern of the
 // factors (LU::direct) takes their layout; otherwise each cell's is kept
-// contiguous, as LU::jacobian writes it.
+// contiguous, as LU::jacobian writes it. With u (LU::rank1, at constant
+// volume), each cell's u in the same layout, n values a cell.
 template <typename LU, typename Stride>
 void
 sparse_lu_jacobian(
@@ -219,19 +247,23 @@ sparse_lu_jacobian(
   const int consP,
   const amrex::Real* AMREX_RESTRICT y,
   amrex::Real* AMREX_RESTRICT jac,
+  amrex::Real* AMREX_RESTRICT u,
   const Stride stride)
 {
   // The branches are outside the kernels: CUDA's device lambdas cannot first
   // capture a variable inside if constexpr
   if constexpr (LU::direct) {
-    const amrex::Long cell_stride =
-      std::is_same_v<Stride, SparseLUContiguous> ? LU::nnz : 1;
+    constexpr bool contiguous = std::is_same_v<Stride, SparseLUContiguous>;
+    const amrex::Long cell_stride = contiguous ? LU::nnz : 1;
+    const amrex::Long u_stride = contiguous ? LU::n : 1;
     amrex::ParallelFor(ncells, [=] AMREX_GPU_DEVICE(int icell) noexcept {
       sparse_lu_jacobian_direct<LU>(
         y + static_cast<amrex::Long>(icell) * LU::n, consP,
-        jac + icell * cell_stride, stride);
+        jac + icell * cell_stride,
+        u != nullptr ? u + icell * u_stride : nullptr, stride);
     });
   } else {
+    amrex::ignore_unused(u);
     amrex::ParallelFor(ncells, [=] AMREX_GPU_DEVICE(int icell) noexcept {
       amrex::Real c[NUM_SPECIES];
       const amrex::Real T = sparse_lu_concentrations(
@@ -282,7 +314,9 @@ sparse_lu_form(
 // it was otherwise) when a cell meets a zero pivot. Contiguous: each cell's
 // matrix is factored as soon as it is formed, while it is in the cache.
 // Interleaved: one entry per thread, in the order of lu, then the
-// factorization, one cell per thread.
+// factorization, one cell per thread. With u (the rank-1 rest of J, as
+// sparse_lu_jacobian's), z of the Sherman-Morrison formula for
+// I - gamma J = (I - gamma J_pattern) - (gamma u) v^T, in u's layout.
 template <typename LU, typename Stride>
 void
 sparse_lu_form_factor_cells(
@@ -290,6 +324,8 @@ sparse_lu_form_factor_cells(
   const amrex::Real gamma,
   const amrex::Real* AMREX_RESTRICT jac,
   amrex::Real* AMREX_RESTRICT lu,
+  const amrex::Real* AMREX_RESTRICT u,
+  amrex::Real* AMREX_RESTRICT z,
   int* failed,
   const Stride stride)
 {
@@ -303,6 +339,14 @@ sparse_lu_form_factor_cells(
         A);
       if (sparse_lu_factor<LU>(A) != 0) {
         *failed = 1;
+      } else if (z != nullptr) {
+        const amrex::Long c0 = static_cast<amrex::Long>(icell) * LU::n;
+        for (int i = 0; i < LU::n; ++i) {
+          z[c0 + i] = gamma * u[c0 + i];
+        }
+        if (sparse_lu_rank1_factor<LU>(A, z + c0, JacobianRank1V{}) != 0) {
+          *failed = 1;
+        }
       }
     });
   } else {
@@ -327,27 +371,44 @@ sparse_lu_form_factor_cells(
       }
       if (sparse_lu_factor<LU>(A, nc) != 0) {
         *failed = 1;
+      } else if (z != nullptr) {
+        for (int i = 0; i < LU::n; ++i) {
+          z[i * nc + icell] = gamma * u[i * nc + icell];
+        }
+        if (
+          sparse_lu_rank1_factor<LU>(A, z + icell, JacobianRank1V{}, nc) != 0) {
+          *failed = 1;
+        }
       }
     });
   }
 }
 
-// Solve each cell's system with its factors: x and b may be the same
+// Solve each cell's system with its factors, and with z (the rank-1 rest,
+// sparse_lu_form_factor_cells') the Sherman-Morrison formula's: x and b may
+// be the same
 template <typename LU, typename Stride>
 void
 sparse_lu_solve_cells(
   const int ncells,
   const amrex::Real* lu,
+  const amrex::Real* z,
   amrex::Real* x,
   const amrex::Real* b,
   const Stride stride)
 {
-  const amrex::Long cell_stride =
-    std::is_same_v<Stride, SparseLUContiguous> ? LU::nnz : 1;
+  constexpr bool contiguous = std::is_same_v<Stride, SparseLUContiguous>;
+  const amrex::Long cell_stride = contiguous ? LU::nnz : 1;
+  const amrex::Long z_stride = contiguous ? LU::n : 1;
   amrex::ParallelFor(ncells, [=] AMREX_GPU_DEVICE(int icell) noexcept {
+    amrex::Real* xc = x + static_cast<amrex::Long>(icell) * LU::n;
     sparse_lu_solve<LU>(
-      lu + icell * cell_stride, x + static_cast<amrex::Long>(icell) * LU::n,
-      b + static_cast<amrex::Long>(icell) * LU::n, stride);
+      lu + icell * cell_stride, xc, b + static_cast<amrex::Long>(icell) * LU::n,
+      stride);
+    if (z != nullptr) {
+      sparse_lu_rank1_solve<LU>(
+        z + icell * z_stride, xc, JacobianRank1V{}, stride);
+    }
   });
 }
 
@@ -366,6 +427,11 @@ public:
     m_consP = static_cast<int>(reactor_type == ReactorTypes::h_reactor_type);
     m_jac.resize(static_cast<std::size_t>(ncells) * sparse_lu_jac_size<LU>());
     m_lu.resize(static_cast<std::size_t>(ncells) * LU::nnz);
+    // the rank-1 rest of J at constant volume (LU::rank1)
+    if (rank1()) {
+      m_u.resize(static_cast<std::size_t>(ncells) * LU::n);
+      m_z.resize(static_cast<std::size_t>(ncells) * LU::n);
+    }
     m_failed.resize(1);
     constexpr int zero = 0;
     amrex::Gpu::htod_memcpy(m_failed.data(), &zero, sizeof(int));
@@ -374,7 +440,9 @@ public:
   // J of each cell at y
   void evaluate(const amrex::Real* y)
   {
-    sparse_lu_jacobian<LU>(m_ncells, m_consP, y, m_jac.data(), stride());
+    sparse_lu_jacobian<LU>(
+      m_ncells, m_consP, y, m_jac.data(), rank1() ? m_u.data() : nullptr,
+      stride());
   }
 
   // Form and factor each cell's I - gamma J; returns whether a cell met a
@@ -382,7 +450,9 @@ public:
   bool factor(const amrex::Real gamma)
   {
     sparse_lu_form_factor_cells<LU>(
-      m_ncells, gamma, m_jac.data(), m_lu.data(), m_failed.data(), stride());
+      m_ncells, gamma, m_jac.data(), m_lu.data(),
+      rank1() ? m_u.data() : nullptr, rank1() ? m_z.data() : nullptr,
+      m_failed.data(), stride());
     // the flag stays 0 until a failure, so that only then is it written
     int failed = 0;
     amrex::Gpu::dtoh_memcpy(&failed, m_failed.data(), sizeof(int));
@@ -396,10 +466,14 @@ public:
   // Solve each cell's system with its factors: x and b may be the same
   void solve(amrex::Real* x, const amrex::Real* b) const
   {
-    sparse_lu_solve_cells<LU>(m_ncells, m_lu.data(), x, b, stride());
+    sparse_lu_solve_cells<LU>(
+      m_ncells, m_lu.data(), rank1() ? m_z.data() : nullptr, x, b, stride());
   }
 
 private:
+  // whether J has a rank-1 rest: at constant volume, with LU::rank1
+  bool rank1() const { return LU::rank1 && m_consP == 0; }
+
   // the stride between a cell's entries: the number of cells, interleaved
   SparseLUCellStride stride() const
   {
@@ -414,6 +488,8 @@ private:
   int m_consP = 0;
   amrex::Gpu::DeviceVector<amrex::Real> m_jac;
   amrex::Gpu::DeviceVector<amrex::Real> m_lu;
+  amrex::Gpu::DeviceVector<amrex::Real> m_u;
+  amrex::Gpu::DeviceVector<amrex::Real> m_z;
   amrex::Gpu::DeviceVector<int> m_failed;
 };
 

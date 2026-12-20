@@ -509,10 +509,23 @@ rodas_rhs(
   ydot[NUM_SPECIES] = src / (rhocv * Ru);
 }
 
+// The values a thread keeps for its matrix, in J and in W: LU::nnz in the
+// pattern of the factors, then, with a rank-1 rest (LU::rank1), n more: u
+// in J's (J = J_pattern + u v^T at constant volume), z in W's (the
+// Sherman-Morrison formula's, sparse_lu_rank1_factor)
+template <typename LU>
+constexpr int
+rodas_matrix_size() noexcept
+{
+  return LU::nnz + (LU::rank1 ? LU::n : 0);
+}
+
 // J of the cells of y (rho Y then T; R: a cell or a pack of them) in the
 // pattern of LU's factors, entry s at A[s * stride], scaled to the reactor's
-// variables (cvode::jacobian_scale). LU is the exact Jacobian's (SystemLU)
-// or the approximate one's (PrecondLU, aJacobian_precond).
+// variables (cvode::jacobian_scale); with LU::rank1, at constant volume, the
+// rank-1 rest's u after them, unknown i at A[(LU::nnz + i) * stride]. LU is
+// the exact Jacobian's (SystemLU) or the approximate one's (PrecondLU,
+// aJacobian_precond).
 template <typename LU, typename R, typename Stride>
 PELE_RODAS_CALLEE void
 rodas_jacobian(
@@ -526,12 +539,18 @@ rodas_jacobian(
     for (int k = 0; k < NUM_SPECIES; ++k) {
       c[k] = y[k] * (imw(k) * 1.0e6);
     }
-    LU::jacobian_lu(A, c, y[NUM_SPECIES], consP, stride);
+    R* u = (LU::rank1 && consP == 0) ? A + LU::nnz * stride : nullptr;
+    LU::jacobian_lu(A, u, c, y[NUM_SPECIES], consP, stride);
     const int* row_ptr = LU::row_ptr();
     const int* col_idx = LU::col_idx();
     for (int i = 0; i < LU::n; ++i) {
       for (int s = row_ptr[i]; s < row_ptr[i + 1]; ++s) {
         A[s * stride] *= cvode::jacobian_scale(i, col_idx[s]);
+      }
+    }
+    if (u != nullptr) {
+      for (int i = 0; i < LU::n; ++i) {
+        u[i * stride] *= cvode::jacobian_rank1_u_scale(i);
       }
     }
   } else {
@@ -581,9 +600,10 @@ rodas_activity(
 // accepts or rejects its own steps; a lane whose cell is done takes the
 // next. When none is left, it integrates its last cell again, discarded, so
 // that every lane's arithmetic stays valid. A is scratch for the system
-// matrix: LU::nnz values of F, entry s at A[s * stride] (on GPUs, the
-// threads' interleaved); Jk keeps J. Both are in R's numbers, amrex::Real:
-// a single-precision build runs in single precision throughout.
+// matrix, entry s at A[s * stride] (on GPUs, the threads' interleaved); Jk
+// keeps J; rodas_matrix_size values each. Both are in R's numbers,
+// amrex::Real: a single-precision build runs in single precision
+// throughout.
 //
 // Errors are measured as CVODE's: the weighted RMS norm, weights 1 / (rtol
 // |y_i| + atol), with |y_i| the larger of the step's start and end values
@@ -618,6 +638,8 @@ rodas_integrate(
   constexpr int W = pk::is_pack<R> ? pk::lanes<R>::value : 1;
   const int consP =
     static_cast<int>(reactor_type == ReactorTypes::h_reactor_type);
+  // J's rank-1 rest at constant volume (rodas_jacobian)
+  const bool rank1 = LU::rank1 && consP == 0;
   const int* diag = LU::diag();
 
   R y[n];
@@ -757,9 +779,25 @@ rodas_integrate(
     for (int i = 0; i < n; ++i) {
       A[diag[i] * stride] += inv_gh;
     }
-    // x = W^-1 x, with the factors
-    const auto solve = [&](R* x) { sparse_lu_solve<LU, R>(A, x, x, stride); };
-    if (sparse_lu_factor<LU, R>(A, stride) != 0) {
+    // W = B - u v^T at constant volume with a rank-1 rest, B in the
+    // pattern: z = B^-1 u / (1 - v.B^-1 u), after the factors
+    R* z = rank1 ? A + LU::nnz * stride : nullptr;
+    // x = W^-1 x, with the factors (and z)
+    const auto solve = [&](R* x) {
+      sparse_lu_solve<LU, R>(A, x, x, stride);
+      if (z != nullptr) {
+        sparse_lu_rank1_solve<LU, R>(z, x, cvode::JacobianRank1V{}, stride);
+      }
+    };
+    int singular = sparse_lu_factor<LU, R>(A, stride);
+    if (singular == 0 && z != nullptr) {
+      for (int i = 0; i < n; ++i) {
+        z[i * stride] = Jk[(LU::nnz + i) * stride];
+      }
+      singular =
+        sparse_lu_rank1_factor<LU, R>(A, z, cvode::JacobianRank1V{}, stride);
+    }
+    if (singular != 0) {
       for (int w = 0; w < W; ++w) {
         ++stats[w].zero_pivots;
         h[w] = 0.25 * hs[w];

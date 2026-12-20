@@ -102,6 +102,18 @@ class JacobianPattern:
     where only the factorization fills in. The CEPTR solvers form and factor
     I - gamma J in place in it.
 
+    The LU layout of "f" (JacobianLU) holds the entries of the
+    constant-pressure form only (system): with the mixture concentration
+    held fixed, a collider's derivative by species k is its efficiency less
+    the reaction's default, eff_k - d, nonzero for few species. The
+    constant-volume form takes eff_k for every k: it is the constant-pressure
+    one plus, for each species row m, sum_r nu_mr d_r X_r in every species
+    column, a rank-1 term u 1^T (X_r: the collider's factor of reaction r).
+    jacobian_lu writes the constant-pressure part in the LU layout and, at
+    constant volume, u apart (rank1); the solvers add it with the
+    Sherman-Morrison formula. Entries only the constant-volume form writes
+    (written with consv set) join the CSR layout of "f" but not system.
+
     The template writes each position as a placeholder (entry and row_entry),
     which resolve() replaces once every entry is known.
 
@@ -118,6 +130,12 @@ class JacobianPattern:
         # the rows (m) with an entry left out
         self.dropped_rows = {m for _, m in self.drop}
         self.entries = {v: cgjs.arrow_entries(n + 1) for v in cgjs.VARIANTS}
+        # the entries of "f" in the constant-pressure form (JacobianLU), and
+        # whether the entries being written are the constant-volume form's
+        self.system = cgjs.arrow_entries(n + 1)
+        self.consv = False
+        # whether the constant-volume form has a rank-1 part
+        self.rank1 = False
         # the CSR forms of aJacobian and aJacobian_precond abort
         self.qss = qss
         if qss:
@@ -139,8 +157,15 @@ class JacobianPattern:
                 return "jac_dropped"
         for v in variants:
             self.entries[v].add((k, m))
-        lvalue = f"J[el(at(@E{k}_{m}_{variants}@))]"
+        lu = self._lu_variants(variants)
+        if "f" in lu:
+            self.system.add((k, m))
+        lvalue = f"J[el(at(@E{k}_{m}_{variants}_{lu}@))]"
         return f"(Precond ? jac_dropped : {lvalue})" if dropped else lvalue
+
+    def _lu_variants(self, variants):
+        """Return the variants whose LU layout holds what is written."""
+        return variants.replace("f", "") if self.consv else variants
 
     def row_entry(self, m, variants="fp"):
         """Return the C++ lvalue of entry (k, m) for the loop variable k.
@@ -150,7 +175,10 @@ class JacobianPattern:
         """
         for v in variants:
             self.entries[v].update((k, m) for k in range(self.n_species))
-        return f"J[el(at(@R{m}_{variants}@))]"
+        lu = self._lu_variants(variants)
+        if "f" in lu:
+            self.system.update((k, m) for k in range(self.n_species))
+        return f"J[el(at(@R{m}_{variants}_{lu}@))]"
 
     def layout(self, variant):
         """Return the CSR row pointers, column indices and slots (base 0)."""
@@ -164,9 +192,13 @@ class JacobianPattern:
     def lu(self, variant):
         """Return the symbolic LU factorization (gjs.SparseLU) of a variant."""
         if variant not in self._lus:
-            self._lus[variant] = cgjs.SparseLU(
-                self.n_species + 1, self.entries[variant]
+            # the template's system matrix: the constant-pressure form
+            entries = (
+                self.system
+                if variant == "f" and self.has_template
+                else self.entries[variant]
             )
+            self._lus[variant] = cgjs.SparseLU(self.n_species + 1, entries)
         return self._lus[variant]
 
     def lu_slot(self, variant, k, m):
@@ -187,12 +219,16 @@ class JacobianPattern:
         The arguments of at(): dense, then the CSR layouts of full and
         precond, then their LU layouts. A position that one variant never
         writes is only reached in code that variant does not run; it takes the
-        other variant's value. A row of row_entry holds every column, so in
-        the LU layout column k is at its step in the order (lu_col).
+        other variant's value (0 in an LU layout that neither holds: code of
+        the constant-volume form, which the LU layout never runs). A row of
+        row_entry holds every column, so in the LU layout column k is at its
+        step in the order (lu_col).
         """
         n = self.n_species
 
         def positions(variants, position):
+            if not variants:
+                return ", ".join("0" for _ in cgjs.VARIANTS)
             values = {v: position(v) for v in variants}
             return ", ".join(
                 str(values.get(v, next(iter(values.values())))) for v in cgjs.VARIANTS
@@ -211,7 +247,7 @@ class JacobianPattern:
                     f"{k * (n + 1) + m}, "
                     + positions(match.group(4), lambda v: self.slot(v, k, m))
                     + ", "
-                    + positions(match.group(4), lambda v: self.lu_slot(v, k, m))
+                    + positions(match.group(5), lambda v: self.lu_slot(v, k, m))
                 )
             m = int(a)
             return (
@@ -219,11 +255,11 @@ class JacobianPattern:
                 + positions(match.group(4), lambda v: f"{self.layout(v)[0][m]} + k")
                 + ", "
                 + positions(
-                    match.group(4), lambda v: f"{self.lu(v).row_ptr[m]} + lu_col(k)"
+                    match.group(5), lambda v: f"{self.lu(v).row_ptr[m]} + lu_col(k)"
                 )
             )
 
-        return re.sub(r"@(NNZ|E|R)(\d*)_?(\d*)_?([fp]*)@", replace, text)
+        return re.sub(r"@(NNZ|E|R)(\d*)_?(\d*)_?([fp]*)_?([fp]*)@", replace, text)
 
 
 def ajac(
@@ -498,7 +534,8 @@ def write_ajac_template(
         fstream,
         f"void aJacobian_impl({real} * AMREX_RESTRICT J,"
         f" const {real} * AMREX_RESTRICT sc, const {temperature} T,"
-        " const int consP, [[maybe_unused]] const Stride stride = Stride{})",
+        " const int consP, [[maybe_unused]] const Stride stride = Stride{},"
+        f" [[maybe_unused]] {real} * AMREX_RESTRICT jac_u = nullptr)",
     )
     cw.writer(fstream, "{")
     cw.writer(fstream)
@@ -558,6 +595,21 @@ def write_ajac_template(
     cw.writer(fstream, "constexpr int n_entries = at(@NNZ@);")
     cw.writer(fstream, "for (int i=0; i<n_entries; i++) {")
     cw.writer(fstream, "J[el(i)] = 0.0;")
+    cw.writer(fstream, "}")
+    cw.writer(
+        fstream,
+        cw.comment(
+            "the LU layout of the full Jacobian, at constant volume: the rank-1"
+            " rest of J, u 1^T over the species columns, u in jac_u (n+1"
+            " values, stride apart)"
+        ),
+    )
+    cw.writer(fstream, "if constexpr (Layout == 2 && !Precond) {")
+    cw.writer(fstream, "if (consP == 0 && jac_u != nullptr) {")
+    cw.writer(fstream, f"for (int i=0; i<{n_species + 1}; i++) {{")
+    cw.writer(fstream, "jac_u[el(i)] = 0.0;")
+    cw.writer(fstream, "}")
+    cw.writer(fstream, "}")
     cw.writer(fstream, "}")
     cw.writer(fstream)
 
@@ -789,6 +841,22 @@ def write_temperature_row(fstream, n_species, pattern):
     cw.writer(fstream, "}")
     cw.writer(fstream, cw.comment("dTdot/dT"))
     cw.writer(fstream, f"Jt[el({n})] = -tmp1 + tmp2*dcmixdT - tmp3*dehmixdT;")
+    cw.writer(
+        fstream,
+        cw.comment(
+            "u's temperature row, as the species columns' of Jt: dTdot/d[X]"
+            " takes -tmp3 sum eh_RT[m] u[m] from the rank-1 rest"
+        ),
+    )
+    cw.writer(fstream, "if constexpr (Layout == 2 && !Precond) {")
+    cw.writer(fstream, "if (consP == 0 && jac_u != nullptr) {")
+    cw.writer(fstream, "amrex::Real ueh = 0.0;")
+    cw.writer(fstream, f"for (int m = 0; m < {n}; ++m) {{")
+    cw.writer(fstream, "ueh += eh_RT[m]*jac_u[el(m)];")
+    cw.writer(fstream, "}")
+    cw.writer(fstream, f"jac_u[el({n})] = -tmp3*ueh;")
+    cw.writer(fstream, "}")
+    cw.writer(fstream, "}")
     cw.writer(fstream, "} else {")
     mixture_sums(f"{dense_t}+k")
     cw.writer(fstream)
@@ -1513,7 +1581,10 @@ def ajac_reaction_d(
 
     if has_alpha or falloff:
         # the approximation always takes the consP == 0 form, without the
-        # falloff's dependence on the concentrations: then only the mass action
+        # falloff's dependence on the concentrations: then only the mass
+        # action. The LU layout of the full Jacobian always takes the consP ==
+        # 1 form, and at constant volume the rank-1 rest apart, in jac_u
+        # (JacobianPattern)
         if falloff:
             cw.writer(fstream, "if constexpr (Precond) {")
             ajac_mass_action_d(
@@ -1527,9 +1598,9 @@ def ajac_reaction_d(
                 pattern,
                 "p",
             )
-            cw.writer(fstream, "} else if (consP == 1) {")
+            cw.writer(fstream, "} else if (consP == 1 || Layout == 2) {")
         else:
-            cw.writer(fstream, "if (!Precond && consP == 1) {")
+            cw.writer(fstream, "if (!Precond && (consP == 1 || Layout == 2)) {")
 
         for k in range(n_species):
             dqdc_s = denhancement_d(mechanism, species_info, reaction, k, True)
@@ -1571,8 +1642,28 @@ def ajac_reaction_d(
                         s2 = cw.comment(f"dwdot[{all_dict[m][0]}]/d[{symb_k}]")
                         cw.writer(fstream, s1.ljust(30) + s2)
 
+        # the constant-volume form's rest: d X_r in every species column of
+        # the rows of the reaction's species, nu_mr d X_r into u_m
+        default = reaction.third_body.default_efficiency
+        rows = [m for m in sorted(all_dict.keys()) if all_dict[m][1] != 0]
+        if default != 0 and rows:
+            pattern.rank1 = True
+            factor = "dcdc_fac" if falloff else "q_nocor"
+            cw.writer(fstream, "if constexpr (Layout == 2 && !Precond) {")
+            cw.writer(fstream, "if (consP == 0) {")
+            cw.writer(fstream, f"dqdci = {default:.15g} * {factor};")
+            for m in rows:
+                cw.writer(
+                    fstream,
+                    accumulate(f"jac_u[el({m})]", all_dict[m][1], "dqdci"),
+                )
+            cw.writer(fstream, "}")
+            cw.writer(fstream, "}")
+
         cw.writer(fstream, "}")
         cw.writer(fstream, "else {")
+        # the constant-volume form's entries: not in the LU layout
+        pattern.consv = True
 
         for k in range(n_species):
             # for k in range(len(species_info.all_species_list)):
@@ -1638,6 +1729,7 @@ def ajac_reaction_d(
                         pattern.entry(k, m, variants), all_dict[m][1], f"dqdc[{k}]"
                     ),
                 )
+        pattern.consv = False
 
         cw.writer(fstream, "}")
 

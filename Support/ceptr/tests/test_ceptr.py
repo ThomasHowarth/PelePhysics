@@ -146,7 +146,8 @@ def test_jacobian_pattern_layout():
     assert cgjs.arrow_entries(3) == base
     assert pattern.entries["f"] == base
     assert pattern.entries["p"] == base
-    assert pattern.entry(1, 0, "f") == "J[el(at(@E1_0_f@))]"
+    # the placeholder: the CSR variants, then those whose LU layout holds it
+    assert pattern.entry(1, 0, "f") == "J[el(at(@E1_0_f_f@))]"
     row_ptr, col_idx, _ = pattern.layout("f")
     assert row_ptr == [0, 3, 5, 8]
     assert col_idx == [0, 1, 2, 1, 2, 0, 1, 2]
@@ -156,20 +157,45 @@ def test_jacobian_pattern_layout():
     # the pattern of their LU factors; a position only the full Jacobian
     # writes takes its value for both. The order is natural here, so the LU
     # rows are the CSR rows (precond has no fill-in either).
-    text = "@E1_0_f@ @E2_0_fp@ @NNZ@"
+    text = "@E1_0_f_f@ @E2_0_fp_fp@ @NNZ@"
     assert pattern.resolve(text) == "3, 1, 1, 1, 1 6, 2, 1, 2, 1 9, 8, 7, 8, 7"
 
 
 def test_jacobian_pattern_rows():
     """A row the loop over dqdc writes holds every species column."""
     pattern = cj.JacobianPattern(3)
-    assert "@R1_fp@" in pattern.row_entry(1)
+    assert "@R1_fp_fp@" in pattern.row_entry(1)
     assert {(k, 1) for k in range(3)} <= pattern.entries["f"]
     # row 0 holds the diagonal and the temperature column before row 1; in
     # the LU layout, column k of the full row is at its step in the order
-    assert pattern.resolve("@R1_fp@") == (
+    assert pattern.resolve("@R1_fp_fp@") == (
         "4*k + 1, 2 + k, 2 + k, 2 + lu_col(k), 2 + lu_col(k)"
     )
+
+
+def test_jacobian_pattern_constant_volume():
+    """The constant-volume form's entries stay out of JacobianLU's pattern.
+
+    They join aJacobian's CSR pattern, and the precond variant's LU layout
+    when it writes them, but the full Jacobian's LU layout holds the
+    constant-pressure form only (its rank-1 rest is written apart): their
+    position there is 0, in code the LU layout never runs.
+    """
+    pattern = cj.JacobianPattern(3)
+    pattern.consv = True
+    assert pattern.entry(1, 0, "fp") == "J[el(at(@E1_0_fp_p@))]"
+    assert "@R2_f_@" in pattern.row_entry(2, "f")
+    pattern.consv = False
+    assert (1, 0) in pattern.entries["f"]
+    assert (1, 0) in pattern.entries["p"]
+    assert (1, 0) not in pattern.system
+    assert not {(k, 2) for k in range(3)} - pattern.entries["f"]
+    assert (0, 2) not in pattern.system
+    pattern.has_template = True
+    assert (1, 0) not in pattern.lu("f").slots
+    assert (1, 0) in pattern.lu("p").slots
+    # the full LU position falls back to the precond's; with neither, 0
+    assert pattern.resolve("@E0_2_f_@").endswith(", 0, 0")
 
 
 def test_jacobian_pattern_lu_slots():

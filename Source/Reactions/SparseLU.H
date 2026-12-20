@@ -193,44 +193,49 @@ sparse_lu_dot(
   return (s0 + s1) + (s2 + s3);
 }
 
-template <typename T, typename Stride>
+template <typename T, typename Stride, typename XStride>
 AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE T
 sparse_lu_dot(
   const T* AMREX_RESTRICT a,
   const Stride stride,
   const int* AMREX_RESTRICT idx,
   const T* x,
+  const XStride xs,
   const int n) noexcept
 {
   T s0{}, s1{}, s2{}, s3{};
   int j = 0;
   for (; j + 4 <= n; j += 4) {
-    s0 += a[j * stride] * x[idx[j]];
-    s1 += a[(j + 1) * stride] * x[idx[j + 1]];
-    s2 += a[(j + 2) * stride] * x[idx[j + 2]];
-    s3 += a[(j + 3) * stride] * x[idx[j + 3]];
+    s0 += a[j * stride] * x[idx[j] * xs];
+    s1 += a[(j + 1) * stride] * x[idx[j + 1] * xs];
+    s2 += a[(j + 2) * stride] * x[idx[j + 2] * xs];
+    s3 += a[(j + 3) * stride] * x[idx[j + 3] * xs];
   }
   for (; j < n; ++j) {
-    s0 += a[j * stride] * x[idx[j]];
+    s0 += a[j * stride] * x[idx[j] * xs];
   }
   return (s0 + s1) + (s2 + s3);
 }
 
 // Solve A x = b with the factors of sparse_lu_factor (entry s at
-// A[s * stride]); x and b are contiguous, and x may be b. The unknowns of
-// the dense block are kept in elimination order (xb), so that the block's
-// sums are contiguous. T as sparse_lu_factor's: with packs of cells, x[i]
-// and b[i] are unknown i of the pack's cells.
+// A[s * stride]); unknown i of x and b at x[i * xs] and b[i * xs] (xs 1, or
+// on GPUs the number of cells, when the vectors are interleaved as the
+// factors are), and x may be b. The unknowns of the dense block are kept in
+// elimination order (xb), so that the block's sums are contiguous. T as
+// sparse_lu_factor's: with packs of cells, x[i] and b[i] are unknown i of
+// the pack's cells.
 template <
   typename Pattern,
   typename T = amrex::Real,
-  typename Stride = SparseLUContiguous>
+  typename Stride = SparseLUContiguous,
+  typename XStride = SparseLUContiguous>
 AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void
 sparse_lu_solve(
   const T* AMREX_RESTRICT A,
   T* x,
   const T* b,
-  const Stride stride = Stride{}) noexcept
+  const Stride stride = Stride{},
+  const XStride xs = XStride{}) noexcept
 {
   constexpr int nb = Pattern::dense_n;
   constexpr int start = Pattern::n - nb;
@@ -243,9 +248,9 @@ sparse_lu_solve(
   for (int t = 0; t < start; ++t) {
     const int i = order[t];
     const int begin = row_ptr[i];
-    x[i] =
-      b[i] - sparse_lu_dot(
-               A + begin * stride, stride, col_idx + begin, x, diag[i] - begin);
+    x[i * xs] = b[i * xs] - sparse_lu_dot(
+                              A + begin * stride, stride, col_idx + begin, x,
+                              xs, diag[i] - begin);
   }
   if constexpr (nb > 0) {
     for (int t = start; t < Pattern::n; ++t) {
@@ -253,11 +258,11 @@ sparse_lu_solve(
       const int begin = row_ptr[i];
       const int end = row_ptr[i + 1];
       const T* AMREX_RESTRICT ai = A + (end - nb) * stride;
-      xb[t - start] =
-        b[i] -
-        sparse_lu_dot(
-          A + begin * stride, stride, col_idx + begin, x, end - nb - begin) -
-        sparse_lu_dot(ai, stride, xb, t - start);
+      xb[t - start] = b[i * xs] -
+                      sparse_lu_dot(
+                        A + begin * stride, stride, col_idx + begin, x, xs,
+                        end - nb - begin) -
+                      sparse_lu_dot(ai, stride, xb, t - start);
     }
     // backward, in the block
     for (int t = Pattern::n - 1; t >= start; --t) {
@@ -268,17 +273,82 @@ sparse_lu_solve(
         (xb[q] -
          sparse_lu_dot(ai + (q + 1) * stride, stride, xb + q + 1, nb - q - 1)) *
         ai[q * stride];
-      x[i] = xb[q];
+      x[i * xs] = xb[q];
     }
   }
   // backward: the upper factor
   for (int t = start - 1; t >= 0; --t) {
     const int i = order[t];
     const int u = diag[i] + 1;
-    x[i] =
-      (x[i] - sparse_lu_dot(
-                A + u * stride, stride, col_idx + u, x, row_ptr[i + 1] - u)) *
-      A[diag[i] * stride];
+    x[i * xs] = (x[i * xs] - sparse_lu_dot(
+                               A + u * stride, stride, col_idx + u, x, xs,
+                               row_ptr[i + 1] - u)) *
+                A[diag[i] * stride];
+  }
+}
+
+// A matrix of Pattern plus a rank-1 term, M = B - w v^T, solved with B's
+// factors (the Sherman-Morrison formula): M^-1 b = y + z (v.y) / (1 - v.z),
+// with y = B^-1 b and z = B^-1 w. For the constant-volume Jacobian, the
+// constant-pressure one plus the colliders' u 1^T (Pattern::rank1), whose
+// pattern holds far fewer entries.
+//
+// sparse_lu_rank1_factor: z holds w on entry (unknown i at z[i * stride],
+// as the factors' entries); on return z / (1 - v.z), which is all the
+// solves need. v(i) gives v's unknown i. Returns 0, or 1 when 1 - v.z is
+// zero (M singular): as a zero pivot.
+template <
+  typename Pattern,
+  typename T = amrex::Real,
+  typename V,
+  typename Stride = SparseLUContiguous>
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE int
+sparse_lu_rank1_factor(
+  const T* AMREX_RESTRICT A,
+  T* AMREX_RESTRICT z,
+  const V& v,
+  const Stride stride = Stride{}) noexcept
+{
+  sparse_lu_solve<Pattern, T>(A, z, z, stride, stride);
+  // 1 - v.z (a vector type takes a number in arithmetic, not in its
+  // initialization)
+  T d{};
+  d += sparse_lu_one<T>();
+  for (int i = 0; i < Pattern::n; ++i) {
+    d -= v(i) * z[i * stride];
+  }
+  if (sparse_lu_any_zero(d)) {
+    return 1;
+  }
+  const T s = sparse_lu_one<T>() / d;
+  for (int i = 0; i < Pattern::n; ++i) {
+    z[i * stride] *= s;
+  }
+  return 0;
+}
+
+// x = y + z (v.y) on y = B^-1 b (sparse_lu_solve's x), z from
+// sparse_lu_rank1_factor (stride apart), x's unknowns xs apart
+template <
+  typename Pattern,
+  typename T = amrex::Real,
+  typename V,
+  typename Stride = SparseLUContiguous,
+  typename XStride = SparseLUContiguous>
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void
+sparse_lu_rank1_solve(
+  const T* AMREX_RESTRICT z,
+  T* AMREX_RESTRICT x,
+  const V& v,
+  const Stride stride = Stride{},
+  const XStride xs = XStride{}) noexcept
+{
+  T vy{};
+  for (int i = 0; i < Pattern::n; ++i) {
+    vy += v(i) * x[i * xs];
+  }
+  for (int i = 0; i < Pattern::n; ++i) {
+    x[i * xs] += z[i * stride] * vy;
   }
 }
 

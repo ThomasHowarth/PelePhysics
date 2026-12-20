@@ -4,6 +4,9 @@
 // cell of a factorization of I - gamma J and of a solve, for random states of
 // the mechanism, as the reactors form the matrix.
 //   cell     one cell at a time (the CPU solvers today)
+//   cell+r1  the same at constant volume, for a pattern with a rank-1 rest
+//            (LU::rank1): the Sherman-Morrison formula's z after the
+//            factors, and its update after each solve
 //   pack W   W cells at a time: a vector of W values per entry (GCC and
 //            Clang vector extensions), each operation on the W cells
 //   dense    SUNDIALS' pivoted dense LU (denseAJ_direct), for scale
@@ -33,6 +36,8 @@ namespace {
 
 using Real = amrex::Real;
 using pele::physics::reactions::sparse_lu_factor;
+using pele::physics::reactions::sparse_lu_rank1_factor;
+using pele::physics::reactions::sparse_lu_rank1_solve;
 using pele::physics::reactions::sparse_lu_solve;
 
 typedef double Pack2 __attribute__((vector_size(2 * sizeof(double))));
@@ -85,6 +90,9 @@ bench(const char* label, const Real gamma, const int ncell)
   const std::size_t nnz = LU::nnz;
   std::vector<Real> A0(ncell * nnz), rhs(static_cast<std::size_t>(ncell) * N);
   std::vector<Real> Jl(LU::njac);
+  // gamma u, the rank-1 rest at constant volume (LU::rank1)
+  std::vector<Real> u0(LU::rank1 ? static_cast<std::size_t>(ncell) * N : 0);
+  std::vector<Real> Jr(LU::rank1 ? nnz : 0);
   for (int c = 0; c < ncell; ++c) {
     Real sc[NUM_SPECIES];
     for (auto& v : sc) {
@@ -98,6 +106,12 @@ bench(const char* label, const Real gamma, const int ncell)
         const int e = LU::jac_entry()[s];
         A0[c * nnz + s] =
           (LU::col_idx()[s] == i ? 1.0 : 0.0) - (e < 0 ? 0.0 : gamma * Jl[e]);
+      }
+    }
+    if constexpr (LU::rank1) {
+      LU::jacobian_lu(Jr.data(), u0.data() + c * N, sc, T, 0);
+      for (int i = 0; i < N; ++i) {
+        u0[c * N + i] *= gamma;
       }
     }
     for (int i = 0; i < N; ++i) {
@@ -156,6 +170,39 @@ bench(const char* label, const Real gamma, const int ncell)
       std::printf("cell: zero pivot\n");
     }
     report("cell", tf, ts, 0.0);
+  }
+  if constexpr (LU::rank1) {
+    // v: 1 in the species columns (the mechanism's variables)
+    const auto v = [](const int i) { return i < NUM_SPECIES ? 1.0 : 0.0; };
+    std::vector<Real> z(u0.size()), x(rhs.size());
+    int fail = 0;
+    const double tcopy = copy_time(A, A0) + copy_time(z, u0);
+    const double tf =
+      best([&] {
+        for (int r = 0; r < reps; ++r) {
+          std::memcpy(A.data(), A0.data(), A0.size() * sizeof(Real));
+          std::memcpy(z.data(), u0.data(), u0.size() * sizeof(Real));
+          for (int c = 0; c < ncell; ++c) {
+            fail |= sparse_lu_factor<LU>(A.data() + c * nnz);
+            fail |= sparse_lu_rank1_factor<LU>(
+              A.data() + c * nnz, z.data() + c * N, v);
+          }
+        }
+      }) -
+      tcopy;
+    const double ts = best([&] {
+      for (int r = 0; r < reps; ++r) {
+        for (int c = 0; c < ncell; ++c) {
+          sparse_lu_solve<LU>(
+            A.data() + c * nnz, x.data() + c * N, rhs.data() + c * N);
+          sparse_lu_rank1_solve<LU>(z.data() + c * N, x.data() + c * N, v);
+        }
+      }
+    });
+    if (fail != 0) {
+      std::printf("cell+r1: zero pivot\n");
+    }
+    report("cell+r1", tf, ts, 0.0);
   }
 
   // W cells at a time

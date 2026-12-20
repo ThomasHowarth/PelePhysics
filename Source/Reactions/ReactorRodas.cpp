@@ -137,8 +137,8 @@ ReactorRodas::integrate_impl(
   const auto next = [&]() { return counter < ncells ? order[counter++] : -1; };
   const auto run = [&](auto r) {
     using R = decltype(r);
-    std::vector<R> A(LU::nnz);
-    std::vector<R> Jk(LU::nnz);
+    std::vector<R> A(rodas_matrix_size<LU>());
+    std::vector<R> Jk(rodas_matrix_size<LU>());
     rodas_integrate<Method, LU, R>(
       next, load, store, dt, m_reactor_type, relTol, absTol, m_max_steps,
       m_jac_reuse, m_pi_control, A.data(), Jk.data());
@@ -251,11 +251,11 @@ ReactorRodas::integrate_device_impl(
   const amrex::Long budget =
     static_cast<amrex::Long>(m_gpu_scratch_mb) * 1024 * 1024;
   const amrex::Long per_thread =
-    static_cast<amrex::Long>(LU::nnz) * 2 * sizeof(amrex::Real);
+    static_cast<amrex::Long>(rodas_matrix_size<LU>()) * 2 * sizeof(amrex::Real);
   const amrex::Long nth = std::max<amrex::Long>(
     1, std::min<amrex::Long>(ncells, budget / per_thread));
-  amrex::Gpu::DeviceVector<amrex::Real> v_A(LU::nnz * nth);
-  amrex::Gpu::DeviceVector<amrex::Real> v_J(LU::nnz * nth);
+  amrex::Gpu::DeviceVector<amrex::Real> v_A(rodas_matrix_size<LU>() * nth);
+  amrex::Gpu::DeviceVector<amrex::Real> v_J(rodas_matrix_size<LU>() * nth);
   amrex::Gpu::DeviceVector<int> v_counter(1, 0);
   amrex::Real* A = v_A.data();
   amrex::Real* Jk = v_J.data();

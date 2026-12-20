@@ -194,9 +194,13 @@ lu_pattern_ok(const Pattern& jac)
   auto has = [&rows](const int i, const int k) {
     return std::find(rows[i].begin(), rows[i].end(), k) != rows[i].end();
   };
+  // every entry of J, but with a rank-1 rest (LU::rank1: the
+  // constant-pressure pattern) those of the species block it holds apart
   for (int m = 0; m < N; ++m) {
     for (int i = jac.row_ptr[m]; i < jac.row_ptr[m + 1]; ++i) {
-      if (!has(m, jac.col_idx[i])) {
+      const bool apart =
+        LU::rank1 && m < NUM_SPECIES && jac.col_idx[i] < NUM_SPECIES;
+      if (!has(m, jac.col_idx[i]) && !apart) {
         return false;
       }
     }
@@ -230,8 +234,16 @@ lu_pattern_ok(const Pattern& jac)
       ++used[e];
     }
   }
-  return std::all_of(
-    used.begin(), used.end(), [](const int u) { return u == 1; });
+  for (int m = 0; m < N; ++m) {
+    for (int e = jac.row_ptr[m]; e < jac.row_ptr[m + 1]; ++e) {
+      const bool apart =
+        LU::rank1 && m < NUM_SPECIES && jac.col_idx[e] < NUM_SPECIES;
+      if (used[e] > 1 || (used[e] == 0 && !apart)) {
+        return false;
+      }
+    }
+  }
+  return true;
 }
 
 // x solves the dense M x = b (M row-major), by Gaussian elimination with
@@ -332,7 +344,9 @@ struct LuResult
   bool interleaved_ok = true;
   // and with packs of cells (a vector type: one operation for the pack)
   bool pack_ok = true;
-  // jacobian_lu writes, entry by entry, what jac_entry gathers (0 at fill-in)
+  // jacobian_lu writes, entry by entry, what jac_entry gathers (0 at fill-in;
+  // with a rank-1 rest, J less u v^T, to rounding, and J is u v^T outside
+  // the pattern)
   bool direct_ok = true;
   double worst_residual = 0.0;
   double worst_error = 0.0;
@@ -342,7 +356,10 @@ struct LuResult
 // sparse_lu_factor and sparse_lu_solve, on the pattern LU, solve
 // M x = b for M = I - gamma J: the residual relative to |M| |x| + |b|, and
 // the error relative to the largest |x| of a pivoted dense solve in long
-// double, stay small; solving in place (x is b) gives the same x
+// double, stay small; solving in place (x is b) gives the same x. With a
+// rank-1 rest (LU::rank1, consP 0), J = J_pattern + u v^T: the factors are
+// I - gamma J_pattern's, and the Sherman-Morrison formula
+// (sparse_lu_rank1_factor and sparse_lu_rank1_solve) adds the rest.
 template <typename LU, typename Dense>
 void
 check_lu(
@@ -355,20 +372,21 @@ check_lu(
   Dense dense)
 {
   using pele::physics::reactions::sparse_lu_factor;
+  using pele::physics::reactions::sparse_lu_rank1_factor;
+  using pele::physics::reactions::sparse_lu_rank1_solve;
   using pele::physics::reactions::sparse_lu_solve;
   std::vector<amrex::Real> J(N * N);
   dense(J.data(), sc, T, consP);
+  // the rank-1 rest's u (from jacobian_lu), and v: 1 in the species columns
+  constexpr bool has_rank1 = LU::rank1;
+  const bool rank1 = has_rank1 && consP == 0;
+  const auto v = [](const int i) { return i < NUM_SPECIES ? 1.0 : 0.0; };
+  std::vector<amrex::Real> u(N, 0.0);
   // M = I - gamma J, row-major, and in the LU layout
   std::vector<long double> M(N * N);
   for (int m = 0; m < N; ++m) {
     for (int k = 0; k < N; ++k) {
       M[m * N + k] = (m == k ? 1.0L : 0.0L) - gamma * J[k * N + m];
-    }
-  }
-  std::vector<amrex::Real> A(LU::nnz);
-  for (int m = 0; m < N; ++m) {
-    for (int i = LU::row_ptr()[m]; i < LU::row_ptr()[m + 1]; ++i) {
-      A[i] = static_cast<amrex::Real>(M[m * N + LU::col_idx()[i]]);
     }
   }
   // the same, from LU::jacobian through jac_entry, as the reactors form it
@@ -379,22 +397,71 @@ check_lu(
   LU::jacobian(Jl.data(), c.data(), T, consP);
   if constexpr (LU::direct) {
     std::vector<amrex::Real> Jd(LU::nnz, -1.0);
-    LU::jacobian_lu(Jd.data(), c.data(), T, consP);
-    for (int s = 0; s < LU::nnz; ++s) {
-      const int e = LU::jac_entry()[s];
-      if (Jd[s] != (e < 0 ? 0.0 : Jl[e])) {
-        result.direct_ok = false;
+    std::vector<amrex::Real> ud(N, -1.0);
+    LU::jacobian_lu(Jd.data(), rank1 ? ud.data() : nullptr, c.data(), T, consP);
+    if (rank1) {
+      u = ud;
+    }
+    // each row's largest |J|, the scale of its rounding
+    std::vector<double> jmax(N, 0.0);
+    for (int m = 0; m < N; ++m) {
+      for (int k = 0; k < N; ++k) {
+        jmax[m] = std::max(jmax[m], std::abs(J[k * N + m]));
+      }
+    }
+    for (int m = 0; m < N; ++m) {
+      for (int s = LU::row_ptr()[m]; s < LU::row_ptr()[m + 1]; ++s) {
+        const int e = LU::jac_entry()[s];
+        const amrex::Real j = e < 0 ? 0.0 : Jl[e];
+        if (
+          rank1
+            ? std::abs(Jd[s] + u[m] * v(LU::col_idx()[s]) - j) > 1e-13 * jmax[m]
+            : Jd[s] != j) {
+          result.direct_ok = false;
+        }
+      }
+    }
+    // outside the pattern, J is the rank-1 rest
+    for (int m = 0; m < N; ++m) {
+      for (int k = 0; k < N; ++k) {
+        bool in = false;
+        for (int s = LU::row_ptr()[m]; s < LU::row_ptr()[m + 1]; ++s) {
+          in = in || LU::col_idx()[s] == k;
+        }
+        if (!in && std::abs(J[k * N + m] - u[m] * v(k)) > 1e-13 * jmax[m]) {
+          result.direct_ok = false;
+        }
       }
     }
     // the same as cell 1 of 3, interleaved (the GPUs' layout), leaving the
     // other cells' entries as they were
     std::vector<amrex::Real> Ji(static_cast<std::size_t>(LU::nnz) * 3, -1.0);
-    LU::jacobian_lu(Ji.data() + 1, c.data(), T, consP, amrex::Long{3});
+    std::vector<amrex::Real> ui(static_cast<std::size_t>(N) * 3, -1.0);
+    LU::jacobian_lu(
+      Ji.data() + 1, rank1 ? ui.data() + 1 : nullptr, c.data(), T, consP,
+      amrex::Long{3});
     for (int s = 0; s < LU::nnz; ++s) {
       const std::size_t at = static_cast<std::size_t>(s) * 3;
       if (Ji[at + 1] != Jd[s] || Ji[at] != -1.0 || Ji[at + 2] != -1.0) {
         result.direct_ok = false;
       }
+    }
+    if (rank1) {
+      for (int i = 0; i < N; ++i) {
+        const std::size_t at = static_cast<std::size_t>(i) * 3;
+        if (ui[at + 1] != u[i] || ui[at] != -1.0 || ui[at + 2] != -1.0) {
+          result.direct_ok = false;
+        }
+      }
+    }
+  }
+  // I - gamma J_pattern, J_pattern = J - u v^T, in the LU layout
+  std::vector<amrex::Real> A(LU::nnz);
+  for (int m = 0; m < N; ++m) {
+    for (int i = LU::row_ptr()[m]; i < LU::row_ptr()[m + 1]; ++i) {
+      const int k = LU::col_idx()[i];
+      A[i] = static_cast<amrex::Real>(
+        M[m * N + k] + static_cast<long double>(gamma * u[m] * v(k)));
     }
   }
   for (int m = 0; m < N; ++m) {
@@ -404,13 +471,23 @@ check_lu(
     }
     for (int i = LU::row_ptr()[m]; i < LU::row_ptr()[m + 1]; ++i) {
       const int e = LU::jac_entry()[i];
-      const amrex::Real a =
-        (LU::col_idx()[i] == m ? 1.0 : 0.0) - (e < 0 ? 0.0 : gamma * Jl[e]);
+      const int k = LU::col_idx()[i];
+      const amrex::Real a = (k == m ? 1.0 : 0.0) -
+                            (e < 0 ? 0.0 : gamma * Jl[e]) + gamma * u[m] * v(k);
       if (std::abs(a - A[i]) > 1e-13 * row_max) {
         result.ok = false;
       }
     }
   }
+  // z of the Sherman-Morrison formula on the factors F (entry s at
+  // F[s * st]): gamma u, then sparse_lu_rank1_factor's, in zs (st apart)
+  const auto rank1_factor =
+    [&](const amrex::Real* F, amrex::Real* zs, const auto st) {
+      for (int i = 0; i < N; ++i) {
+        zs[i * st] = gamma * u[i];
+      }
+      return sparse_lu_rank1_factor<LU>(F, zs, v, st);
+    };
   std::vector<long double> b(N);
   std::vector<amrex::Real> br(N);
   for (int i = 0; i < N; ++i) {
@@ -447,17 +524,45 @@ check_lu(
       }
     }
   }
-  if (sparse_lu_factor<LU>(A.data()) != 0) {
+  std::vector<amrex::Real> z(N);
+  if (
+    sparse_lu_factor<LU>(A.data()) != 0 ||
+    (rank1 && rank1_factor(A.data(), z.data(), 1) != 0)) {
     result.ok = false;
     return;
   }
   std::vector<amrex::Real> x(N);
   sparse_lu_solve<LU>(A.data(), x.data(), br.data());
+  if (rank1) {
+    sparse_lu_rank1_solve<LU>(z.data(), x.data(), v);
+  }
   std::vector<amrex::Real> xi(N);
-  if (sparse_lu_factor<LU>(Ai.data() + 1, stride) != 0) {
+  // and z interleaved as the factors, and x and b as they are on GPUs
+  // with their unknowns interleaved too (unknown i of cell 1 at i * 3 + 1)
+  std::vector<amrex::Real> zi(static_cast<std::size_t>(nc) * N, 0.0);
+  std::vector<amrex::Real> bi(static_cast<std::size_t>(nc) * N, 0.0);
+  std::vector<amrex::Real> xii(static_cast<std::size_t>(nc) * N, 0.0);
+  for (int i = 0; i < N; ++i) {
+    bi[static_cast<std::size_t>(i) * nc + 1] = br[i];
+  }
+  if (
+    sparse_lu_factor<LU>(Ai.data() + 1, stride) != 0 ||
+    (rank1 && rank1_factor(Ai.data() + 1, zi.data() + 1, stride) != 0)) {
     result.interleaved_ok = false;
   } else {
     sparse_lu_solve<LU>(Ai.data() + 1, xi.data(), br.data(), stride);
+    sparse_lu_solve<LU>(
+      Ai.data() + 1, xii.data() + 1, bi.data() + 1, stride, stride);
+    if (rank1) {
+      sparse_lu_rank1_solve<LU>(zi.data() + 1, xi.data(), v, stride);
+      sparse_lu_rank1_solve<LU>(
+        zi.data() + 1, xii.data() + 1, v, stride, stride);
+    }
+    for (int i = 0; i < N; ++i) {
+      if (xii[static_cast<std::size_t>(i) * nc + 1] != x[i]) {
+        result.interleaved_ok = false;
+      }
+    }
     for (int s = 0; s < LU::nnz; ++s) {
       if (Ai[static_cast<std::size_t>(s) * nc + 1] != A[s]) {
         result.interleaved_ok = false;
@@ -474,10 +579,28 @@ check_lu(
       bp[i][lane] = br[i];
     }
   }
-  if (sparse_lu_factor<LU>(Ap.data()) != 0) {
+  // z: the other cells' rank-1 rest is 0
+  std::vector<Pack4> zp(N);
+  bool zp_ok = true;
+  if (rank1) {
+    for (int i = 0; i < N; ++i) {
+      for (int lane = 0; lane < 4; ++lane) {
+        zp[i][lane] = lane == 2 ? gamma * u[i] : 0.0;
+      }
+    }
+  }
+  if (
+    sparse_lu_factor<LU>(Ap.data()) != 0 ||
+    (rank1 && sparse_lu_rank1_factor<LU>(Ap.data(), zp.data(), v) != 0)) {
+    zp_ok = false;
+  }
+  if (!zp_ok) {
     result.pack_ok = false;
   } else {
     sparse_lu_solve<LU>(Ap.data(), xpack.data(), bp.data());
+    if (rank1) {
+      sparse_lu_rank1_solve<LU>(zp.data(), xpack.data(), v);
+    }
     for (int s = 0; s < LU::nnz; ++s) {
       if (Ap[s][2] != A[s]) {
         result.pack_ok = false;
@@ -494,6 +617,9 @@ check_lu(
   }
   std::vector<amrex::Real> y(br);
   sparse_lu_solve<LU>(A.data(), y.data(), y.data());
+  if (rank1) {
+    sparse_lu_rank1_solve<LU>(z.data(), y.data(), v);
+  }
   if (x != y) {
     result.ok = false;
   }
@@ -633,7 +759,9 @@ run()
       lu_full.direct_ok && lu_simplified.direct_ok,
       "jacobian_lu writes, in the pattern of the factors, the values "
       "aJacobian_csr and aJacobian_precond_csr give (bit for bit; 0 where "
-      "only the factorization fills in), also interleaved with other cells");
+      "only the factorization fills in; at constant volume with a rank-1 "
+      "rest, J less u v^T to rounding, and J is u v^T outside the pattern), "
+      "also interleaved with other cells");
   } else {
     amrex::Print() << "  (jacobian_lu not generated: J is gathered)\n";
   }
@@ -644,7 +772,7 @@ run()
   check(
     lu_full.interleaved_ok && lu_simplified.interleaved_ok,
     "sparse_lu_factor and sparse_lu_solve give the same, bit for bit, with "
-    "the cells interleaved (the GPUs' layout)");
+    "the cells interleaved (the GPUs' layout), the vectors too");
   amrex::Print() << "LU nonzeros: " << JacobianLU::nnz << ", precond "
                  << JacobianPrecondLU::nnz << "\n";
   amrex::Print() << "nonzeros: aJacobian " << NUM_JAC_ENTRIES

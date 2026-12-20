@@ -338,11 +338,23 @@ def write_pattern(fstream, pattern, variant, available):
         ),
     )
     cw.writer(fstream, f"static constexpr bool direct = {cw.cpp_bool(direct)};")
+    rank1 = direct and variant == "f" and pattern.rank1
+    cw.writer(
+        fstream,
+        cw.comment(
+            "whether, at constant volume (consP 0), J is the matrix of this"
+            " pattern plus a rank-1 rest u v^T, u from jacobian_lu (n values),"
+            " v 1 in each species column and 0 in T's (JacobianPattern in"
+            " CEPTR's jacobian.py); at constant pressure J is the pattern's"
+        ),
+    )
+    cw.writer(fstream, f"static constexpr bool rank1 = {cw.cpp_bool(rank1)};")
     cw.writer(
         fstream,
         cw.comment(
             "entry s at A[s * stride]: stride 1 for one cell's entries in a"
-            " row, or the number of cells when they are interleaved"
+            " row, or the number of cells when they are interleaved; with"
+            " rank1 and consP 0, u[i * stride] (n values; ignored otherwise)"
         ),
     )
     cw.writer(
@@ -358,14 +370,17 @@ def write_pattern(fstream, pattern, variant, available):
 
     cw.writer(
         fstream,
-        f"jacobian_lu(R * AMREX_RESTRICT {arg('A')}, const R * AMREX_RESTRICT"
+        f"jacobian_lu(R * AMREX_RESTRICT {arg('A')},"
+        f" [[maybe_unused]] R * AMREX_RESTRICT u, const R * AMREX_RESTRICT"
         f" {arg('sc')}, const {cw.PACK_T} {arg('T')}, const int {arg('consP')},"
         f" const Stride {arg('stride')} = Stride{{}}) noexcept {{",
     )
     if direct:
         p = cw.cpp_bool(variant == "p")
+        u = "u" if rank1 else "static_cast<R*>(nullptr)"
         cw.writer(
-            fstream, f"aJacobian_impl<{p}, 2, {struct}>(A, sc, T, consP, stride);"
+            fstream,
+            f"aJacobian_impl<{p}, 2, {struct}>(A, sc, T, consP, stride, {u});",
         )
     else:
         cw.writer(

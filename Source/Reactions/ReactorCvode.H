@@ -204,7 +204,12 @@ private:
                      << " entries with the factorization's fill-in, "
                      << 100.0 * static_cast<amrex::Real>(LU::nnz) /
                           static_cast<amrex::Real>(LU::n * LU::n)
-                     << " % of the dense matrix\n";
+                     << " % of the dense matrix"
+                     << (LU::rank1 && m_reactor_type ==
+                                        ReactorTypes::e_reactor_type
+                           ? ", and a rank-1 rest (constant volume)"
+                           : "")
+                     << "\n";
     }
   }
 
