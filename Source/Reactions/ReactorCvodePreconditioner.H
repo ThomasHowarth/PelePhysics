@@ -6,7 +6,7 @@
 #include <sunlinsol/sunlinsol_dense.h>
 #include "PelePhysics.H"
 #include "mechanism.H"
-#include "ReactorCvodeCustomLinSolver.H"
+#include "ReactorCvodeCeptrLinSolver.H"
 #include "ReactorCvodeUtils.H"
 
 #ifdef AMREX_USE_HIP
@@ -43,9 +43,9 @@ int PSolve(
   int lr,
   void* user_data);
 
-// The custom preconditioner (custom_simplified_AJacobian, CPUs and GPUs): the
+// The CEPTR preconditioner (ceptr_simplified_AJacobian, CPUs and GPUs): the
 // sparse LU factors of each cell's I - gamma J, with J aJacobian_precond
-int PSolve_custom(
+int PSolve_ceptr(
   amrex::Real tn,
   N_Vector u,
   N_Vector fu,
@@ -56,7 +56,7 @@ int PSolve_custom(
   int lr,
   void* user_data);
 
-int Precond_custom(
+int Precond_ceptr(
   amrex::Real tn,
   N_Vector u,
   N_Vector fu,

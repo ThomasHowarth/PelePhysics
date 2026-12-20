@@ -203,15 +203,15 @@ if(PELE_DIM EQUAL 2)
   set(re ReactEval.drm19)
   set(cvode chem_integrator=ReactorCvode ode.dt=1.e-05 ode.ndt=10)
   # CVODE's linear solvers and preconditioners that need YCOrder, which only
-  # the CPU builds use (the GPU builds have GMRES; they compile the custom
+  # the CPU builds use (the GPU builds have GMRES; they compile the CEPTR
   # solvers, which are the same code on CPUs and GPUs): not KLU's (not built
   # here)
   if(AMReX_GPU_BACKEND STREQUAL "NONE")
-    foreach(solve fixed_point dense_direct denseAJ_direct custom_direct)
+    foreach(solve fixed_point dense_direct denseAJ_direct ceptr_direct)
       pele_test_run(${re}.Cvode.${solve} ReactEval-drm19 inputs.3d_Array4 ${cvode}
                     cvode.solve_type=${solve})
     endforeach()
-    foreach(precond dense custom)
+    foreach(precond dense ceptr)
       pele_test_run(${re}.Cvode.precGMRES.${precond} ReactEval-drm19 inputs.3d_Array4
                     ${cvode} cvode.solve_type=precGMRES
                     cvode.precond_type=${precond}_simplified_AJacobian)
@@ -314,7 +314,7 @@ if(PELE_DIM EQUAL 2 AND AMReX_GPU_BACKEND STREQUAL "NONE")
     set_target_properties(${exe} PROPERTIES
       RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/${dir} PELE_TEST_DIR ${dir}
       PELE_TEST_AREAS ceptr)
-    # the mechanism, TestCheck.H, the custom solvers' SparseLU.H and the
+    # the mechanism, TestCheck.H, the CEPTR solvers' SparseLU.H and the
     # mechanisms' PackMath.H
     target_include_directories(${exe} SYSTEM PRIVATE ${mdir})
     target_include_directories(${exe} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}

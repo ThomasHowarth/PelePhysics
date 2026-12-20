@@ -458,12 +458,12 @@ PSolve_sparse(
 
 #endif
 
-// Preconditioner setup for GMRES with the custom preconditioner: evaluate the
+// Preconditioner setup for GMRES with the CEPTR preconditioner: evaluate the
 // approximate J of each cell unless CVODE says it can be reused (jok), form
 // P = I - gamma J and factor it. A zero pivot is a recoverable failure: CVODE
 // retries with a smaller step.
 int
-Precond_custom(
+Precond_ceptr(
   amrex::Real /* tn */,
   N_Vector u,
   N_Vector /* fu */,
@@ -472,7 +472,7 @@ Precond_custom(
   amrex::Real gamma,
   void* user_data)
 {
-  BL_PROFILE("Pele::ReactorCvode::Precond_custom()");
+  BL_PROFILE("Pele::ReactorCvode::Precond_ceptr()");
   auto& cells = static_cast<CVODEUserData*>(user_data)->precond;
   if (jok == SUNFALSE) {
     cells.evaluate(vector_data(u));
@@ -486,9 +486,9 @@ Precond_custom(
   return failed ? 1 : 0;
 }
 
-// Solve P z = r with the factors of Precond_custom
+// Solve P z = r with the factors of Precond_ceptr
 int
-PSolve_custom(
+PSolve_ceptr(
   amrex::Real /* tn */,
   N_Vector /* u */,
   N_Vector /* fu */,
@@ -499,7 +499,7 @@ PSolve_custom(
   int /* lr */,
   void* user_data)
 {
-  BL_PROFILE("Pele::ReactorCvode::PSolve_custom()");
+  BL_PROFILE("Pele::ReactorCvode::PSolve_ceptr()");
   static_cast<CVODEUserData*>(user_data)->precond.solve(
     vector_data(z), vector_data(r));
   return (0);

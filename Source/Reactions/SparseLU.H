@@ -2,8 +2,8 @@
 #define PELE_SPARSELU_H
 
 // LU factorization and solve of one cell's system matrix (I - gamma J), for
-// the custom linear solvers (solve_type custom_direct, precond_type
-// custom_simplified_AJacobian), on the CPU and in GPU kernels.
+// the CEPTR linear solvers (solve_type ceptr_direct, precond_type
+// ceptr_simplified_AJacobian), on the CPU and in GPU kernels.
 //
 // CEPTR writes the pattern of the factors in mechanism.H (JacobianLU for
 // aJacobian, JacobianPrecondLU for aJacobian_precond): the matrix's pattern

@@ -31,7 +31,7 @@ case "$BACKEND" in
   cpu) args=(COMP="$COMP") ;;
   *) echo "BACKEND must be cuda or cpu" >&2; exit 1 ;;
 esac
-# the custom solvers need YCOrder; TINY_PROFILE gives the times run.sh reads
+# the CEPTR solvers need YCOrder; TINY_PROFILE gives the times run.sh reads
 args+=(DIM=3 TINY_PROFILE=TRUE PELE_CVODE_FORCE_YCORDER=TRUE)
 variant=$BACKEND
 if [ "${PELE_BATCHED_EXP:-}" = TRUE ]; then

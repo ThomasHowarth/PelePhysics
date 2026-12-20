@@ -2,7 +2,7 @@
 // against the dense ones, and the SPARSITY_* functions against their
 // patterns, at random states with both consP. Also the patterns of the LU
 // factors (JacobianLU, JacobianPrecondLU): their map from the Jacobian
-// (jac_entry, each Jacobian entry used once), and the custom solvers' sparse
+// (jac_entry, each Jacobian entry used once), and the CEPTR solvers' sparse
 // LU (Source/Reactions/SparseLU.H) on I - gamma J, assembled through that map,
 // against a pivoted dense solve.
 

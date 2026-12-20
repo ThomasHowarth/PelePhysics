@@ -9,7 +9,7 @@
 #include <sunmatrix/sunmatrix_dense.h>
 #include <sunmatrix/sunmatrix_sparse.h>
 #include "ReactorUtils.H"
-#include "ReactorCvodeCustomLinSolver.H"
+#include "ReactorCvodeCeptrLinSolver.H"
 
 #ifdef AMREX_USE_CUDA
 #include <cusolverSp.h>
@@ -105,8 +105,8 @@ struct CVODEUserData
   amrex::Real gamma;    // System Chem. jacobian coefficient
   int nbBlocks;         // GPU kernel launch parameter
   int nbThreads;        // GPU kernel launch parameter
-  // custom_simplified_AJacobian: each cell's approximate J and the factors of
-  // P = I - gamma J (ReactorCvodeCustomLinSolver.H)
+  // ceptr_simplified_AJacobian: each cell's approximate J and the factors of
+  // P = I - gamma J (ReactorCvodeCeptrLinSolver.H)
   cvode::SparseLUCells<cvode::PrecondLU> precond;
 
 #ifdef AMREX_USE_GPU
@@ -156,24 +156,24 @@ namespace cvode {
 enum linSolveType {
   fixedPoint,
   sparseDirect,
-  customDirect,
+  ceptrDirect,
   magmaDirect,
   GMRES,
   precGMRES
 };
-enum precondType { sparseSimpleAJac, customSimpleAJac };
+enum precondType { sparseSimpleAJac, ceptrSimpleAJac };
 #else
 enum linSolveType {
   fixedPoint,
   denseFDDirect,
   denseDirect,
   sparseDirect,
-  customDirect,
+  ceptrDirect,
   GMRES,
   precGMRES,
   hackDumpSparsePattern
 };
-enum precondType { denseSimpleAJac, sparseSimpleAJac, customSimpleAJac };
+enum precondType { denseSimpleAJac, sparseSimpleAJac, ceptrSimpleAJac };
 #endif
 
 // CVode return flag indicating a failed integration. CV_TOO_CLOSE (tout too

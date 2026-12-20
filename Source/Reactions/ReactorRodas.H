@@ -7,7 +7,7 @@
 // the error). Each step evaluates J and factors the system matrix once, then
 // solves one linear system for each of the 6 stages: there is no Newton
 // iteration, so the control flow is the same for every cell. The linear
-// algebra is the custom direct solver's: J written straight in the pattern
+// algebra is the CEPTR direct solver's: J written straight in the pattern
 // of its LU factors (CEPTR's JacobianLU), factored in place by SparseLU.H.
 //
 // The state is rho Y then T, as ReactorCvode's, but T is integrated as a
@@ -26,7 +26,7 @@
 // the cells.
 
 #include "ReactorBase.H"
-#include "ReactorCvodeCustomLinSolver.H"
+#include "ReactorCvodeCeptrLinSolver.H"
 #include "SparseLU.H"
 
 #include <type_traits>

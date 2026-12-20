@@ -6,7 +6,7 @@
 #include "ReactorCvodeUtils.H"
 #include "ReactorCvodePreconditioner.H"
 #include "ReactorCvodeJacobian.H"
-#include "ReactorCvodeCustomLinSolver.H"
+#include "ReactorCvodeCeptrLinSolver.H"
 #include <cvode/cvode.h>
 #include <nvector/nvector_serial.h>
 #include <sunmatrix/sunmatrix_dense.h>
@@ -192,15 +192,15 @@ private:
 #endif
   ) const;
   static void freeUserData(CVODEUserData* data_wk);
-  // Attach the custom direct solver (a_A from cvode::SUNMatrix_SparseLU)
+  // Attach the CEPTR direct solver (a_A from cvode::SUNMatrix_SparseLU)
   static int
-  setCustomDirect(SUNMatrix a_A, SUNLinearSolver& a_LS, void* a_cvode_mem);
-  // Print the size of the factors of a custom solver
+  setCeptrDirect(SUNMatrix a_A, SUNLinearSolver& a_LS, void* a_cvode_mem);
+  // Print the size of the factors of a CEPTR solver
   template <typename LU>
   void printSparseLU(const std::string& a_what) const
   {
     if (verbose > 0) {
-      amrex::Print() << "--> custom sparse LU " << a_what << " -- " << LU::nnz
+      amrex::Print() << "--> CEPTR sparse LU " << a_what << " -- " << LU::nnz
                      << " entries with the factorization's fill-in, "
                      << 100.0 * static_cast<amrex::Real>(LU::nnz) /
                           static_cast<amrex::Real>(LU::n * LU::n)
@@ -227,7 +227,7 @@ private:
   int m_precond_type{-1};
   bool m_clean_init_massfrac{false};
   bool m_abort_on_failure{true};
-  // cvode.lu_layout: the custom solvers' factors interleaved on GPUs
+  // cvode.lu_layout: the CEPTR solvers' factors interleaved on GPUs
   bool m_sparse_lu_interleaved{true};
 };
 } // namespace pele::physics::reactions

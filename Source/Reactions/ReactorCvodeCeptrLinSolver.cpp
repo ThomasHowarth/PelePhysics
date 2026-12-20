@@ -1,4 +1,4 @@
-#include "ReactorCvodeCustomLinSolver.H"
+#include "ReactorCvodeCeptrLinSolver.H"
 
 namespace pele::physics::reactions::cvode {
 

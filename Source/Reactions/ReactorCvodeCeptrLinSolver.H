@@ -1,5 +1,5 @@
-#ifndef REACTORCVODECUSTOMLINSOLVER_H
-#define REACTORCVODECUSTOMLINSOLVER_H
+#ifndef REACTORCVODECEPTRLINSOLVER_H
+#define REACTORCVODECEPTRLINSOLVER_H
 
 #include <AMReX_BLProfiler.H>
 #include <AMReX_Gpu.H>
@@ -15,8 +15,8 @@
 #include "SparseLU.H"
 #include "mechanism.H"
 
-// The custom solvers: solve_type custom_direct and precond_type
-// custom_simplified_AJacobian. Each factors I - gamma J, cell by cell, with
+// The CEPTR solvers: solve_type ceptr_direct and precond_type
+// ceptr_simplified_AJacobian. Each factors I - gamma J, cell by cell, with
 // the sparse LU of SparseLU.H in the pattern CEPTR writes (JacobianLU and
 // JacobianPrecondLU, mechanism.H). The same code runs on CPUs and on every
 // GPU backend: kernels over the cells, one cell per thread. For each cell, J
@@ -29,7 +29,7 @@
 namespace pele::physics::reactions::cvode {
 
 // Stands in for the patterns of a mechanism that predates them, so that the
-// custom solvers compile; check_sparse_lu stops them before they use it
+// CEPTR solvers compile; check_sparse_lu stops them before they use it
 struct MissingSparseLU
 {
   static constexpr int n = NUM_SPECIES + 1;
@@ -65,12 +65,12 @@ struct MissingSparseLU
     const amrex::Real /*T*/,
     const int /*consP*/) noexcept
   {
-    amrex::Abort("The mechanism predates the custom solvers' LU patterns");
+    amrex::Abort("The mechanism predates the CEPTR solvers' LU patterns");
   }
 };
 
-// The patterns of the custom direct solver and of the custom preconditioner.
-// Mechanisms generated before CEPTR wrote them still build: the custom
+// The patterns of the CEPTR direct solver and of the CEPTR preconditioner.
+// Mechanisms generated before CEPTR wrote them still build: the CEPTR
 // solvers then compile against MissingSparseLU, and check_sparse_lu stops a
 // run that asks for one.
 #ifdef PELE_MECHANISM_HAS_SPARSE_LU
@@ -83,13 +83,13 @@ using SystemLU = MissingSparseLU;
 using PrecondLU = MissingSparseLU;
 #endif
 
-// Stop if the mechanism or the EOS cannot give what a custom solver needs
+// Stop if the mechanism or the EOS cannot give what a CEPTR solver needs
 inline void
 check_sparse_lu(const bool precond)
 {
-  const std::string option =
-    precond ? "cvode.precond_type=custom_simplified_AJacobian"
-            : "cvode.solve_type=custom_direct";
+  const std::string option = precond
+                               ? "cvode.precond_type=ceptr_simplified_AJacobian"
+                               : "cvode.solve_type=ceptr_direct";
 #if defined(AMREX_USE_HIP) && !defined(PELE_COMPILE_AJACOBIAN)
   amrex::Abort(
     option +
@@ -346,7 +346,7 @@ sparse_lu_solve_cells(
   });
 }
 
-// The custom solvers' data: J and the factors of I - gamma J of each cell,
+// The CEPTR solvers' data: J and the factors of I - gamma J of each cell,
 // in the layout of cvode.lu_layout (interleaved, the default on GPUs, or
 // contiguous; on CPUs always contiguous). The direct solver's matrix holds
 // one, for JacobianLU; the user data another, for the preconditioner's
@@ -427,7 +427,7 @@ private:
   amrex::Gpu::DeviceVector<int> m_failed;
 };
 
-// custom_direct: the matrix, which holds the cells' J and factors and the
+// ceptr_direct: the matrix, which holds the cells' J and factors and the
 // gamma of the linear system; the linear system function CVODE calls in place
 // of a Jacobian function (CVodeSetLinSysFn), which evaluates J and keeps
 // gamma; and the linear solver, whose setup forms and factors I - gamma J and

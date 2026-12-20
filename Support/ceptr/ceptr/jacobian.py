@@ -99,7 +99,7 @@ class JacobianPattern:
     The LU layout of a variant stores the entries in the pattern of the LU
     factors of I - gamma J (gjs.SparseLU, JacobianLU and JacobianPrecondLU):
     row after row, each row's columns in the order of elimination, with zeros
-    where only the factorization fills in. The custom solvers form and factor
+    where only the factorization fills in. The CEPTR solvers form and factor
     I - gamma J in place in it.
 
     The template writes each position as a placeholder (entry and row_entry),

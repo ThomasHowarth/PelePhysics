@@ -1,7 +1,7 @@
-"""Patterns of the LU factors of the system matrices (custom solvers).
+"""Patterns of the LU factors of the system matrices (CEPTR solvers).
 
-The custom linear solvers (solve_type custom_direct and precond_type
-custom_simplified_AJacobian) factor I - gamma J, where J is aJacobian or
+The CEPTR linear solvers (solve_type ceptr_direct and precond_type
+ceptr_simplified_AJacobian) factor I - gamma J, where J is aJacobian or
 aJacobian_precond, with sparse_lu_factor and sparse_lu_solve
 (Source/Reactions/SparseLU.H). CEPTR writes what those need, for each:
 JacobianLU and JacobianPrecondLU, the compressed sparse row (CSR) pattern
@@ -239,8 +239,8 @@ def sparse_lu(fstream, pattern, available):
     cw.writer(
         fstream,
         cw.comment(
-            "the custom CVODE solvers need these patterns; mechanisms without"
-            " them still build, and ask for regeneration if a custom solver"
+            "the CEPTR CVODE solvers need these patterns; mechanisms without"
+            " them still build, and ask for regeneration if a CEPTR solver"
             " is chosen"
         ),
     )

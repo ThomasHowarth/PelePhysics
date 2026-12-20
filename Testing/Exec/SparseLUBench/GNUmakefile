@@ -1,4 +1,4 @@
-# The sparse LU kernels of the custom CVODE solvers (Source/Reactions/
+# The sparse LU kernels of the CEPTR CVODE solvers (Source/Reactions/
 # SparseLU.H), one core: see main.cpp. Compiled for the build machine's
 # instruction set (XTRA_CXXFLAGS), so that the packs of cells use its widest
 # vectors: build on the machine, or the kind of node, it runs on.
