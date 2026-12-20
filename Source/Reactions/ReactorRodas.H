@@ -446,13 +446,17 @@ struct Rodas6p
   static constexpr amrex::Real err_order = 6.0;
 };
 
-// Large functions that the integrator calls a few times a step: out of line
-// on CPUs, where it is instantiated for each method, matrix and value type
-// (inlined, they would multiply the compile time); inlined on GPUs
-#ifdef AMREX_USE_GPU
+// Large functions that the integrator calls a few times a step (the
+// mechanism's productionRate and Jacobian within): out of line, since the
+// integrator is instantiated for each method, matrix and precision (and on
+// CPUs value type), and each would otherwise hold its own copy. Inlined on
+// GPUs, NUIGalway's CUDA build took more than 4 hours (24 to 35 minutes
+// before ReactorRodas) and HIP's ran out of the runner's memory.
+// -DPELE_RODAS_FORCE_INLINE inlines them on GPUs, to compare.
+#if defined(AMREX_USE_GPU) && defined(PELE_RODAS_FORCE_INLINE)
 #define PELE_RODAS_CALLEE AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE
 #else
-#define PELE_RODAS_CALLEE AMREX_NO_INLINE
+#define PELE_RODAS_CALLEE AMREX_GPU_HOST_DEVICE AMREX_NO_INLINE
 #endif
 
 // What one cell's integration did
