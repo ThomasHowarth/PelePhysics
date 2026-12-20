@@ -74,11 +74,7 @@ solver_free(SUNLinearSolver S)
 } // namespace
 
 SUNMatrix
-SUNMatrix_SparseLU(
-  const int ncells,
-  const int reactor_type,
-  const bool interleaved,
-  SUNContext sunctx)
+SUNMatrix_SparseLU(const int ncells, const int reactor_type, SUNContext sunctx)
 {
   SUNMatrix A = SUNMatNewEmpty(sunctx);
   if (A == nullptr) {
@@ -87,7 +83,7 @@ SUNMatrix_SparseLU(
   A->ops->getid = matrix_id;
   A->ops->destroy = matrix_destroy;
   auto* content = new SparseLUMatrixContent;
-  content->cells.define(ncells, reactor_type, interleaved);
+  content->cells.define(ncells, reactor_type);
   A->content = content;
   return A;
 }

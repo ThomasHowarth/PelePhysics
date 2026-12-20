@@ -28,8 +28,8 @@ per run and profiled region), with the logs.
 
 The solvers (`SOLVERS`, `name:input=value,input=value,...`: ReactEval's inputs for
 each, `chem_integrator=ReactorCvode` unless given): cuSolver's batched sparse QR
-(`sparse_direct`, the reference), the CEPTR sparse LU with the cells' factors
-interleaved (`cvode.lu_layout`), GMRES preconditioned by cuSparse and by the CEPTR
+(`sparse_direct`, the reference), the CEPTR sparse LU (the cells' factors
+interleaved), GMRES preconditioned by cuSparse and by the CEPTR
 LU, and ReactorRodas (Rodas4P2 and Rodas5P; Rodas5P also with the cells in their
 order, and with four times the scratch for the matrices of the threads in
 flight, `rodas.gpu_scratch_mb`). Sizes (`SIZES`):

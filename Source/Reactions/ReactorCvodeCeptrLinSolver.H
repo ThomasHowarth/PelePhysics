@@ -195,12 +195,17 @@ sparse_lu_jacobian_direct(
   }
 }
 
-// The cells' values in one of two layouts. Contiguous: each cell's values
-// together (entry s of cell c at c * size + s), on CPUs always. Interleaved
-// (GPUs): entry s of cell c at s * ncells + c, so that neighbouring threads,
-// one cell each, touch neighbouring addresses. The stride between a cell's
-// entries is a compile-time 1 when contiguous.
+// The cells' values in one of two layouts, fixed by the build. On CPUs,
+// contiguous: each cell's values together (entry s of cell c at
+// c * size + s), the stride between a cell's entries a compile-time 1. On
+// GPUs, interleaved: entry s of cell c at s * ncells + c, so that
+// neighbouring threads, one cell each, touch neighbouring addresses.
 using SparseLUInterleaved = amrex::Long;
+#ifdef AMREX_USE_GPU
+using SparseLUCellStride = SparseLUInterleaved;
+#else
+using SparseLUCellStride = SparseLUContiguous;
+#endif
 
 // J of each cell at y (YCOrder: rho Y then T, cell by cell), scaled to the
 // system's variables (jacobian_scale), so that forming I - gamma J, which
@@ -347,23 +352,18 @@ sparse_lu_solve_cells(
 }
 
 // The CEPTR solvers' data: J and the factors of I - gamma J of each cell,
-// in the layout of cvode.lu_layout (interleaved, the default on GPUs, or
-// contiguous; on CPUs always contiguous). The direct solver's matrix holds
+// interleaved on GPUs and contiguous on CPUs (SparseLUCellStride). The
+// direct solver's matrix holds
 // one, for JacobianLU; the user data another, for the preconditioner's
 // JacobianPrecondLU.
 template <typename LU>
 class SparseLUCells
 {
 public:
-  void define(const int ncells, const int reactor_type, const bool interleaved)
+  void define(const int ncells, const int reactor_type)
   {
     m_ncells = ncells;
     m_consP = static_cast<int>(reactor_type == ReactorTypes::h_reactor_type);
-#ifdef AMREX_USE_GPU
-    m_interleaved = interleaved;
-#else
-    amrex::ignore_unused(interleaved);
-#endif
     m_jac.resize(static_cast<std::size_t>(ncells) * sparse_lu_jac_size<LU>());
     m_lu.resize(static_cast<std::size_t>(ncells) * LU::nnz);
     m_failed.resize(1);
@@ -374,28 +374,15 @@ public:
   // J of each cell at y
   void evaluate(const amrex::Real* y)
   {
-    if (m_interleaved) {
-      sparse_lu_jacobian<LU>(
-        m_ncells, m_consP, y, m_jac.data(), SparseLUInterleaved{m_ncells});
-    } else {
-      sparse_lu_jacobian<LU>(
-        m_ncells, m_consP, y, m_jac.data(), SparseLUContiguous{});
-    }
+    sparse_lu_jacobian<LU>(m_ncells, m_consP, y, m_jac.data(), stride());
   }
 
   // Form and factor each cell's I - gamma J; returns whether a cell met a
   // zero pivot
   bool factor(const amrex::Real gamma)
   {
-    if (m_interleaved) {
-      sparse_lu_form_factor_cells<LU>(
-        m_ncells, gamma, m_jac.data(), m_lu.data(), m_failed.data(),
-        SparseLUInterleaved{m_ncells});
-    } else {
-      sparse_lu_form_factor_cells<LU>(
-        m_ncells, gamma, m_jac.data(), m_lu.data(), m_failed.data(),
-        SparseLUContiguous{});
-    }
+    sparse_lu_form_factor_cells<LU>(
+      m_ncells, gamma, m_jac.data(), m_lu.data(), m_failed.data(), stride());
     // the flag stays 0 until a failure, so that only then is it written
     int failed = 0;
     amrex::Gpu::dtoh_memcpy(&failed, m_failed.data(), sizeof(int));
@@ -409,19 +396,22 @@ public:
   // Solve each cell's system with its factors: x and b may be the same
   void solve(amrex::Real* x, const amrex::Real* b) const
   {
-    if (m_interleaved) {
-      sparse_lu_solve_cells<LU>(
-        m_ncells, m_lu.data(), x, b, SparseLUInterleaved{m_ncells});
-    } else {
-      sparse_lu_solve_cells<LU>(
-        m_ncells, m_lu.data(), x, b, SparseLUContiguous{});
-    }
+    sparse_lu_solve_cells<LU>(m_ncells, m_lu.data(), x, b, stride());
   }
 
 private:
+  // the stride between a cell's entries: the number of cells, interleaved
+  SparseLUCellStride stride() const
+  {
+#ifdef AMREX_USE_GPU
+    return SparseLUCellStride{m_ncells};
+#else
+    return SparseLUCellStride{};
+#endif
+  }
+
   int m_ncells = 0;
   int m_consP = 0;
-  bool m_interleaved = false;
   amrex::Gpu::DeviceVector<amrex::Real> m_jac;
   amrex::Gpu::DeviceVector<amrex::Real> m_lu;
   amrex::Gpu::DeviceVector<int> m_failed;
@@ -438,8 +428,7 @@ struct SparseLUMatrixContent
   amrex::Real gamma = 0.0;
 };
 
-SUNMatrix SUNMatrix_SparseLU(
-  int ncells, int reactor_type, bool interleaved, SUNContext sunctx);
+SUNMatrix SUNMatrix_SparseLU(int ncells, int reactor_type, SUNContext sunctx);
 
 int cLinSys_SparseLU(
   amrex::Real t,

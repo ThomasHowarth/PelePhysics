@@ -45,9 +45,9 @@ ro=chem_integrator=ReactorRodas
 if [ "$BACKEND" = cuda ]; then
   SIZES=${SIZES:-"16x16x16 32x32x32 64x64x64"}
   SOLVERS=${SOLVERS:-"cusolver:$cv,cvode.solve_type=sparse_direct
-    ceptr:$cv,cvode.solve_type=ceptr_direct,cvode.lu_layout=interleaved
+    ceptr:$cv,cvode.solve_type=ceptr_direct
     gmres_cusparse:$cv,cvode.solve_type=precGMRES,cvode.precond_type=cuSparse_simplified_AJacobian
-    gmres_ceptr:$cv,cvode.solve_type=precGMRES,cvode.precond_type=ceptr_simplified_AJacobian,cvode.lu_layout=interleaved
+    gmres_ceptr:$cv,cvode.solve_type=precGMRES,cvode.precond_type=ceptr_simplified_AJacobian
     rodas4p2:$ro,rodas.method=rodas4p2
     rodas5p:$ro,rodas.method=rodas5p
     rodas5p_unordered:$ro,rodas.method=rodas5p,rodas.order_cells=0

@@ -137,16 +137,6 @@ ReactorCvode::init(int reactor_type, int /*ncells*/)
       "implemented; ceptr_simplified_AJacobian is the sparse LU "
       "preconditioner");
   }
-  // the CEPTR solvers' factors on GPUs: interleaved across the cells (the
-  // default) or contiguous, cell by cell (always, on CPUs)
-  std::string lu_layout = "interleaved";
-  ppcv.query("lu_layout", lu_layout);
-  if (lu_layout != "interleaved" && lu_layout != "contiguous") {
-    amrex::Abort(
-      "cvode.lu_layout must be 'interleaved' or 'contiguous', not '" +
-      lu_layout + "'");
-  }
-  m_sparse_lu_interleaved = lu_layout == "interleaved";
 
   // Checks
   checkCvodeOptions(
@@ -467,8 +457,7 @@ ReactorCvode::initCvode(
   } else if (a_udata->solve_type == cvode::ceptrDirect) {
 #ifdef PELE_CVODE_FORCE_YCORDER
     a_A = cvode::SUNMatrix_SparseLU(
-      ncells, m_reactor_type, m_sparse_lu_interleaved,
-      *amrex::sundials::The_Sundials_Context());
+      ncells, m_reactor_type, *amrex::sundials::The_Sundials_Context());
     if (setCeptrDirect(a_A, a_LS, a_cvode_mem) != 0) {
       return (1);
     }
@@ -1062,8 +1051,7 @@ ReactorCvode::allocUserData(
 #endif
   } else if (udata->solve_type == cvode::ceptrDirect) {
     a_A = cvode::SUNMatrix_SparseLU(
-      a_ncells, m_reactor_type, m_sparse_lu_interleaved,
-      *amrex::sundials::The_Sundials_Context());
+      a_ncells, m_reactor_type, *amrex::sundials::The_Sundials_Context());
   } else if (udata->solve_type == cvode::magmaDirect) {
 #ifdef PELE_USE_MAGMA
     a_A = SUNMatrix_MagmaDenseBlock(
@@ -1244,7 +1232,7 @@ ReactorCvode::allocUserData(
 
   // The CEPTR preconditioner, on CPUs and GPUs
   if (udata->precond_type == cvode::ceptrSimpleAJac) {
-    udata->precond.define(a_ncells, m_reactor_type, m_sparse_lu_interleaved);
+    udata->precond.define(a_ncells, m_reactor_type);
   }
 }
 
