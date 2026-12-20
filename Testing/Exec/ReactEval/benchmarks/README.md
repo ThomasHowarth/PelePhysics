@@ -26,18 +26,22 @@ clean, and give the job the same modules:
 Results: `results/cuda-<date>/runs.csv` (one row per run) and `times.csv` (one row
 per run and profiled region), with the logs.
 
-The solvers (`SOLVERS`, `name:solve_type:precond_type:lu_layout`): cuSolver's batched
-sparse QR (`sparse_direct`, the reference), the custom sparse LU with the cells'
-factors interleaved and contiguous (`cvode.lu_layout`), and GMRES preconditioned by
-cuSparse and by the custom LU. Sizes (`SIZES`): 16^3, 32^3 and 64^3 cells, one box,
-so one batch.
+The solvers (`SOLVERS`, `name:input=value,input=value,...`: ReactEval's inputs for
+each, `chem_integrator=ReactorCvode` unless given): cuSolver's batched sparse QR
+(`sparse_direct`, the reference), the custom sparse LU with the cells' factors
+interleaved (`cvode.lu_layout`), GMRES preconditioned by cuSparse and by the custom
+LU, and ReactorRodas (Rodas4P2 and Rodas5P; Rodas5P also with the cells in their
+order, with its factors in single precision, and with four times the scratch for
+the matrices of the threads in flight, `rodas.gpu_scratch_mb`). Sizes (`SIZES`):
+16^3, 32^3 and 64^3 cells, one box, so one batch. `runs.csv` has the steps: of the
+batch for CVODE on GPUs, the mean and the largest a cell for ReactorRodas.
 
 ## CPU
 
     BACKEND=cpu ./build.sh
     BACKEND=cpu ./run.sh             # one core; SIZES=8x8x16 by default
 
-The reference is `denseAJ_direct`.
+The reference is `denseAJ_direct`; ReactorRodas runs on the target's packs of cells.
 
 ## Comparing commits
 

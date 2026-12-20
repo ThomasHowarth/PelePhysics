@@ -8,8 +8,10 @@
 #            isooctane_lu)
 #   SIZES    the boxes, nx x ny x nz (default on GPUs 16x16x16 32x32x32
 #            64x64x64, on CPUs 8x8x16)
-#   SOLVERS  the solvers, name:solve_type:precond_type:lu_layout (defaults
-#            below); the first is the reference the others are compared with
+#   SOLVERS  the solvers, name:input=value,input=value,... (defaults below):
+#            ReactEval's inputs for each, chem_integrator=ReactorCvode where
+#            none is given. The first is the reference the others are
+#            compared with
 #   NDT      the steps (default 30)
 #   LAUNCH   what launches each run (default none; gpu.sbatch sets srun)
 #   OUT      the results' directory (default results/<backend>-<date>)
@@ -20,8 +22,9 @@
 #            (bin/<backend>-batched)
 #
 # Results: OUT/times.csv (one row per run and profiled region: exclusive
-# time) and OUT/runs.csv (one row per run: status, total time, and the
-# largest differences of the final state from the reference's: absolute over
+# time) and OUT/runs.csv (one row per run: status, total time, the steps
+# summed over the calls (CVODE on GPUs: the batch's; CVODE on CPUs and
+# ReactorRodas: the mean and the largest a cell), and the largest differences of the final state from the reference's: absolute over
 # the species, relative over the species whose largest value is above
 # MAJOR (default 1e-6: relative differences of trace species mean nothing),
 # and absolute in temperature). Logs in OUT/logs.
@@ -37,12 +40,26 @@ MAJOR=${MAJOR:-1e-6}
 variant=$BACKEND
 [ "${PELE_BATCHED_EXP:-}" = TRUE ] && variant=$BACKEND-batched
 bin="$here/bin/$variant"
+cv=chem_integrator=ReactorCvode
+ro=chem_integrator=ReactorRodas
 if [ "$BACKEND" = cuda ]; then
   SIZES=${SIZES:-"16x16x16 32x32x32 64x64x64"}
-  SOLVERS=${SOLVERS:-"cusolver:sparse_direct:: custom:custom_direct::interleaved custom_contiguous:custom_direct::contiguous gmres_cusparse:precGMRES:cuSparse_simplified_AJacobian: gmres_custom:precGMRES:custom_simplified_AJacobian:interleaved"}
+  SOLVERS=${SOLVERS:-"cusolver:$cv,cvode.solve_type=sparse_direct
+    custom:$cv,cvode.solve_type=custom_direct,cvode.lu_layout=interleaved
+    gmres_cusparse:$cv,cvode.solve_type=precGMRES,cvode.precond_type=cuSparse_simplified_AJacobian
+    gmres_custom:$cv,cvode.solve_type=precGMRES,cvode.precond_type=custom_simplified_AJacobian,cvode.lu_layout=interleaved
+    rodas4p2:$ro,rodas.method=rodas4p2
+    rodas5p:$ro,rodas.method=rodas5p
+    rodas5p_unordered:$ro,rodas.method=rodas5p,rodas.order_cells=0
+    rodas5p_single:$ro,rodas.method=rodas5p,rodas.precision=single
+    rodas5p_scratch4g:$ro,rodas.method=rodas5p,rodas.gpu_scratch_mb=4096"}
 else
   SIZES=${SIZES:-"8x8x16"}
-  SOLVERS=${SOLVERS:-"dense:denseAJ_direct:: custom:custom_direct:: gmres_custom:precGMRES:custom_simplified_AJacobian:"}
+  SOLVERS=${SOLVERS:-"dense:$cv,cvode.solve_type=denseAJ_direct
+    custom:$cv,cvode.solve_type=custom_direct
+    gmres_custom:$cv,cvode.solve_type=precGMRES,cvode.precond_type=custom_simplified_AJacobian
+    rodas4p2:$ro,rodas.method=rodas4p2
+    rodas5p:$ro,rodas.method=rodas5p"}
 fi
 OUT=${OUT:-"$here/results/$variant-$(date +%Y%m%d-%H%M)"}
 mkdir -p "$OUT/logs" "$OUT/plt"
@@ -65,7 +82,7 @@ fuel_of() {
 times="$OUT/times.csv"
 runs="$OUT/runs.csv"
 echo "commit,mechanism,size,cells,solver,region,calls,seconds" > "$times"
-echo "commit,mechanism,size,cells,solver,status,total_seconds,species_abs_diff,major_species_rel_diff,major_species,temp_abs_diff" > "$runs"
+echo "commit,mechanism,size,cells,solver,status,total_seconds,steps,steps_max,species_abs_diff,major_species_rel_diff,major_species,temp_abs_diff" > "$runs"
 
 for m in $MECHS; do
   exe="$bin/$m.ex"
@@ -78,15 +95,19 @@ for m in $MECHS; do
     mgs=$(printf '%s\n' "$nx" "$ny" "$nz" | sort -n | tail -1)
     ref=""
     for spec in $SOLVERS; do
-      IFS=: read -r name solve precond layout <<< "$spec"
+      name=${spec%%:*}
+      inputs=${spec#*:}
       tag="${m}_${size}_${name}"
       log="$OUT/logs/$tag.log"
       plt="$OUT/plt/$tag"
-      opts=(chem_integrator=ReactorCvode "cvode.solve_type=$solve"
-        "ncells=$nx $ny $nz" "max_grid_size=$mgs" "fuel_name=$(fuel_of "$m")"
-        "ode.ndt=$NDT" "plotfile=$plt" ode.verbose=1 amrex.v=1)
-      [ -n "$precond" ] && opts+=("cvode.precond_type=$precond")
-      [ -n "$layout" ] && opts+=("cvode.lu_layout=$layout")
+      opts=("ncells=$nx $ny $nz" "max_grid_size=$mgs" "fuel_name=$(fuel_of "$m")"
+        "ode.ndt=$NDT" "plotfile=$plt" ode.verbose=2 amrex.v=1)
+      case ",$inputs," in
+        *,chem_integrator=*) ;;
+        *) opts+=("$cv") ;;
+      esac
+      IFS=, read -r -a extra <<< "$inputs"
+      opts+=("${extra[@]}")
       # shellcheck disable=SC2206 # ARGS splits into inputs
       [ -n "${ARGS:-}" ] && opts+=($ARGS)
       echo "== $tag"
@@ -99,6 +120,13 @@ for m in $MECHS; do
         status="wrong_mechanism_$seen"
       fi
       total=$(grep -m1 'TinyProfiler total time' "$log" | awk '{print $(NF)}')
+      # CVODE (GPU): "nSteps = N" a call, for the whole batch; ReactorRodas:
+      # "steps <total> <mean> (min <a>, max <b>)" a call
+      steps=$(awk '
+        $1 == "nSteps" {s += $3; seen = 1}
+        $1 == "steps" && $4 == "(min" {s += $3; mx += $7 + 0; seen = 1; r = 1}
+        END {if (seen) printf "%g,%s", s, (r ? mx : "")}' "$log")
+      [ -z "$steps" ] && steps=","
       # the exclusive-time table: the first after its header
       awk -v pre="$commit,$m,$size,$cells,$name" '
         /Excl. Min/ && !done {inside = 1; next}
@@ -122,7 +150,7 @@ for m in $MECHS; do
             END {printf "%s,%s,%s,%s", a + 0, r + 0, v, t}')
         fi
       fi
-      echo "$commit,$m,$size,$cells,$name,$status,$total,$diff" >> "$runs"
+      echo "$commit,$m,$size,$cells,$name,$status,$total,$steps,$diff" >> "$runs"
     done
     if [ "$KEEP" != 1 ]; then
       rm -rf "$OUT"/plt/"${m}_${size}_"*

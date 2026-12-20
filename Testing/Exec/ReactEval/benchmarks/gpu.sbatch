@@ -7,7 +7,7 @@
 # the modules to load, which must be those of the build.
 #SBATCH --job-name=sparse-lu-bench
 #SBATCH --partition=gpu
-#SBATCH --time=4:00:00
+#SBATCH --time=10:00:00
 #SBATCH --nodes=1
 #SBATCH --ntasks-per-node=1
 #SBATCH --gres=gpu:1

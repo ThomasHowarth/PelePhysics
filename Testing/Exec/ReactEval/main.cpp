@@ -117,6 +117,7 @@ main(int argc, char* argv[])
                    << (ode_iE == 1 ? "e (PeleC)" : "h (PeleLM)")
                    << "\n"; // <---- FIXME
     amrex::Print() << "Fuel: " << fuel_name << ", Oxy: O2\n";
+    amrex::Print() << "Number of species in mech is " << NUM_SPECIES << "\n";
 
     /* Mixture info */
     int fuel_idx = -1;
