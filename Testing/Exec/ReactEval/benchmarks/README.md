@@ -31,8 +31,8 @@ each, `chem_integrator=ReactorCvode` unless given): cuSolver's batched sparse QR
 (`sparse_direct`, the reference), the CEPTR sparse LU with the cells' factors
 interleaved (`cvode.lu_layout`), GMRES preconditioned by cuSparse and by the CEPTR
 LU, and ReactorRodas (Rodas4P2 and Rodas5P; Rodas5P also with the cells in their
-order, with its factors in single precision, and with four times the scratch for
-the matrices of the threads in flight, `rodas.gpu_scratch_mb`). Sizes (`SIZES`):
+order, and with four times the scratch for the matrices of the threads in
+flight, `rodas.gpu_scratch_mb`). Sizes (`SIZES`):
 16^3, 32^3 and 64^3 cells, one box, so one batch. `runs.csv` has the steps: of the
 batch for CVODE on GPUs, the mean and the largest a cell for ReactorRodas.
 

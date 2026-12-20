@@ -51,7 +51,6 @@ if [ "$BACKEND" = cuda ]; then
     rodas4p2:$ro,rodas.method=rodas4p2
     rodas5p:$ro,rodas.method=rodas5p
     rodas5p_unordered:$ro,rodas.method=rodas5p,rodas.order_cells=0
-    rodas5p_single:$ro,rodas.method=rodas5p,rodas.precision=single
     rodas5p_scratch4g:$ro,rodas.method=rodas5p,rodas.gpu_scratch_mb=4096"}
 else
   SIZES=${SIZES:-"8x8x16"}

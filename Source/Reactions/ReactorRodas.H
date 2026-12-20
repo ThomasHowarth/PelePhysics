@@ -41,50 +41,6 @@
 
 namespace pele::physics::reactions {
 
-// The factors' numbers in single precision (rodas.precision = single): float
-// for a number, and for a pack of doubles a vector of as many floats (GCC
-// drops a vector_size that depends on a template parameter: one
-// specialization each)
-template <typename R>
-struct rodas_single
-{
-  using type = float;
-};
-#ifdef PELE_RODAS_PACKS
-template <>
-struct rodas_single<pele::physics::pack::Pack2>
-{
-  typedef float type __attribute__((vector_size(8)));
-};
-template <>
-struct rodas_single<pele::physics::pack::Pack4>
-{
-  typedef float type __attribute__((vector_size(16)));
-};
-template <>
-struct rodas_single<pele::physics::pack::Pack8>
-{
-  typedef float type __attribute__((vector_size(32)));
-};
-#endif
-template <typename R>
-using rodas_single_t = typename rodas_single<R>::type;
-
-// x in To's numbers: a number cast, a vector converted element by element
-template <typename To, typename From>
-AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE To
-rodas_convert(const From x) noexcept
-{
-#ifdef PELE_RODAS_PACKS
-  if constexpr (!std::is_arithmetic_v<From>) {
-    return __builtin_convertvector(x, To);
-  } else
-#endif
-  {
-    return static_cast<To>(x);
-  }
-}
-
 // The Rosenbrock methods, in the form of Hairer and Wanner's RODAS code:
 // with W = I / (gamma h) - J, stage i solves
 //   W u_i = f(y + sum_j a(i, j) u_j) + sum_j (c(i, j) / h) u_j   (j < i)
@@ -448,8 +404,8 @@ struct Rodas6p
 
 // Large functions that the integrator calls a few times a step (the
 // mechanism's productionRate and Jacobian within): out of line, since the
-// integrator is instantiated for each method, matrix and precision (and on
-// CPUs value type), and each would otherwise hold its own copy. Inlined on
+// integrator is instantiated for each method and matrix (and on CPUs value
+// type), and each would otherwise hold its own copy. Inlined on
 // GPUs, NUIGalway's CUDA build took more than 4 hours (24 to 35 minutes
 // before ReactorRodas) and HIP's ran out of the runner's memory.
 // -DPELE_RODAS_FORCE_INLINE inlines them on GPUs, to compare.
@@ -626,11 +582,8 @@ rodas_activity(
 // next. When none is left, it integrates its last cell again, discarded, so
 // that every lane's arithmetic stays valid. A is scratch for the system
 // matrix: LU::nnz values of F, entry s at A[s * stride] (on GPUs, the
-// threads' interleaved); Jk keeps J, in R. F is R, or R in single precision
-// (rodas_single_t): W is then factored in floats and each solve refined
-// refine times, the residual of W = I / (gamma h) - J taken in R with J
-// from Jk, which converges to the solution with W in R (so RODAS4, which
-// needs W exact, keeps its order).
+// threads' interleaved); Jk keeps J. Both are in R's numbers, amrex::Real:
+// a single-precision build runs in single precision throughout.
 //
 // Errors are measured as CVODE's: the weighted RMS norm, weights 1 / (rtol
 // |y_i| + atol), with |y_i| the larger of the step's start and end values
@@ -639,7 +592,6 @@ template <
   typename Method,
   typename LU,
   typename R,
-  typename F,
   typename Next,
   typename Load,
   typename Store,
@@ -655,9 +607,8 @@ rodas_integrate(
   const amrex::Real atol,
   const int max_steps,
   const int jac_reuse,
-  const int refine,
   const bool pi_control,
-  F* AMREX_RESTRICT A,
+  R* AMREX_RESTRICT A,
   R* AMREX_RESTRICT Jk,
   const Stride stride = Stride{})
 {
@@ -801,45 +752,14 @@ rodas_integrate(
     }
     ++jac_age;
     for (int s = 0; s < LU::nnz; ++s) {
-      A[s * stride] = rodas_convert<F>(-Jk[s * stride]);
+      A[s * stride] = -Jk[s * stride];
     }
     for (int i = 0; i < n; ++i) {
-      A[diag[i] * stride] += rodas_convert<F>(inv_gh);
+      A[diag[i] * stride] += inv_gh;
     }
-    // x = W^-1 x: with the factors, or in single precision with refinement
-    const auto solve = [&](R* x) {
-      if constexpr (std::is_same_v<F, R>) {
-        sparse_lu_solve<LU, R>(A, x, x, stride);
-      } else {
-        const int* row_ptr = LU::row_ptr();
-        const int* col_idx = LU::col_idx();
-        R b[n];
-        F xf[n];
-        for (int i = 0; i < n; ++i) {
-          b[i] = x[i];
-          xf[i] = rodas_convert<F>(x[i]);
-        }
-        sparse_lu_solve<LU, F>(A, xf, xf, stride);
-        for (int i = 0; i < n; ++i) {
-          x[i] = rodas_convert<R>(xf[i]);
-        }
-        for (int it = 0; it < refine; ++it) {
-          // the residual b - W x, then x += W^-1 of it
-          for (int i = 0; i < n; ++i) {
-            R r = b[i] - inv_gh * x[i];
-            for (int s = row_ptr[i]; s < row_ptr[i + 1]; ++s) {
-              r += Jk[s * stride] * x[col_idx[s]];
-            }
-            xf[i] = rodas_convert<F>(r);
-          }
-          sparse_lu_solve<LU, F>(A, xf, xf, stride);
-          for (int i = 0; i < n; ++i) {
-            x[i] += rodas_convert<R>(xf[i]);
-          }
-        }
-      }
-    };
-    if (sparse_lu_factor<LU, F>(A, stride) != 0) {
+    // x = W^-1 x, with the factors
+    const auto solve = [&](R* x) { sparse_lu_solve<LU, R>(A, x, x, stride); };
+    if (sparse_lu_factor<LU, R>(A, stride) != 0) {
       for (int w = 0; w < W; ++w) {
         ++stats[w].zero_pivots;
         h[w] = 0.25 * hs[w];
@@ -1061,9 +981,9 @@ public:
     RodasCellStats* stats,
     amrex::Real dt);
 
-  // integrate_device for a method, a matrix and the factors' precision
-  // (public as integrate_device)
-  template <typename Method, typename LU, bool Single>
+  // integrate_device for a method and a matrix (public as
+  // integrate_device)
+  template <typename Method, typename LU>
   void integrate_device_impl(
     int ncells,
     amrex::Real* y,
@@ -1076,53 +996,32 @@ public:
 private:
   enum class Method { rodas4, rodas4p, rodas4p2, rodas5p, rodas6p, ros34pw2 };
 
-  // f(method, matrix, single) for the settings: the method and LU as
-  // std::type_identity, single as std::bool_constant
+  // f(method, matrix) for the settings: the method and LU as
+  // std::type_identity
   template <typename Fn>
   void dispatch(const Fn& f) const
   {
-    const auto by_precision = [&](auto method, auto lu) {
-      if (m_single) {
-        f(method, lu, std::true_type{});
-      } else {
-        f(method, lu, std::false_type{});
-      }
-    };
     if (m_method == Method::rodas4) {
-      by_precision(
-        std::type_identity<Rodas4>{}, std::type_identity<cvode::SystemLU>{});
+      f(std::type_identity<Rodas4>{}, std::type_identity<cvode::SystemLU>{});
     } else if (m_method == Method::rodas4p) {
-      by_precision(
-        std::type_identity<Rodas4p>{}, std::type_identity<cvode::SystemLU>{});
+      f(std::type_identity<Rodas4p>{}, std::type_identity<cvode::SystemLU>{});
     } else if (m_method == Method::rodas4p2 && m_precond) {
-      by_precision(
-        std::type_identity<Rodas4p2>{}, std::type_identity<cvode::PrecondLU>{});
+      f(std::type_identity<Rodas4p2>{}, std::type_identity<cvode::PrecondLU>{});
     } else if (m_method == Method::rodas4p2) {
-      by_precision(
-        std::type_identity<Rodas4p2>{}, std::type_identity<cvode::SystemLU>{});
+      f(std::type_identity<Rodas4p2>{}, std::type_identity<cvode::SystemLU>{});
     } else if (m_method == Method::rodas5p) {
-      by_precision(
-        std::type_identity<Rodas5p>{}, std::type_identity<cvode::SystemLU>{});
+      f(std::type_identity<Rodas5p>{}, std::type_identity<cvode::SystemLU>{});
     } else if (m_method == Method::rodas6p) {
-      by_precision(
-        std::type_identity<Rodas6p>{}, std::type_identity<cvode::SystemLU>{});
+      f(std::type_identity<Rodas6p>{}, std::type_identity<cvode::SystemLU>{});
     } else if (m_precond) {
-      by_precision(
-        std::type_identity<Ros34pw2>{}, std::type_identity<cvode::PrecondLU>{});
+      f(std::type_identity<Ros34pw2>{}, std::type_identity<cvode::PrecondLU>{});
     } else {
-      by_precision(
-        std::type_identity<Ros34pw2>{}, std::type_identity<cvode::SystemLU>{});
+      f(std::type_identity<Ros34pw2>{}, std::type_identity<cvode::SystemLU>{});
     }
   }
 
-  // integrate for a method, a matrix and the factors' precision, the cells
-  // taken in order
-  template <
-    typename Method,
-    typename LU,
-    bool Single,
-    typename Load,
-    typename Store>
+  // integrate for a method and a matrix, the cells taken in order
+  template <typename Method, typename LU, typename Load, typename Store>
   void integrate_impl(
     const std::vector<int>& order,
     const Load& load,
@@ -1165,10 +1064,7 @@ private:
   Method m_method{Method::rodas4};
   bool m_precond{false};
   int m_jac_reuse{1};
-  // rodas.precision (single: the factors in floats, each solve refined
-  // rodas.refine times), rodas.order_cells (the fastest-moving cells first)
-  bool m_single{false};
-  int m_refine{1};
+  // rodas.order_cells (the fastest-moving cells first)
   // rodas.controller: pi (Gustafsson's predictive controller) or standard
   bool m_pi_control{true};
   // on by default on GPUs, where a warp's threads wait for its slowest; on

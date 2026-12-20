@@ -68,16 +68,6 @@ ReactorRodas::init(int reactor_type, int /*ncells*/)
   }
   m_precond = jacobian == "precond";
   pr.query("jac_reuse", m_jac_reuse);
-  std::string precision = "double";
-  pr.query("precision", precision);
-  if (precision != "double" && precision != "single") {
-    amrex::Abort("ReactorRodas: rodas.precision is double or single");
-  }
-  m_single = precision == "single";
-  pr.query("refine", m_refine);
-  if (m_refine < 0) {
-    amrex::Abort("ReactorRodas: rodas.refine is at least 0");
-  }
   pr.query("order_cells", m_order_cells);
   std::string controller = "pi";
   pr.query("controller", controller);
@@ -118,10 +108,6 @@ ReactorRodas::init(int reactor_type, int /*ncells*/)
             ? " kept for up to " + std::to_string(m_jac_reuse) + " attempts"
             : std::string(""))
       << ", " << pack_width() << " cell(s) at a time"
-      << (m_single ? ", factors in single precision, solves "
-                     "refined " +
-                       std::to_string(m_refine) + " time(s)"
-                   : std::string(""))
       << (m_order_cells ? ", fastest cells first" : std::string("")) << "\n";
   }
   return (0);
@@ -138,12 +124,7 @@ ReactorRodas::pack_width() const
   return 1;
 }
 
-template <
-  typename Method,
-  typename LU,
-  bool Single,
-  typename Load,
-  typename Store>
+template <typename Method, typename LU, typename Load, typename Store>
 void
 ReactorRodas::integrate_impl(
   const std::vector<int>& order,
@@ -156,12 +137,11 @@ ReactorRodas::integrate_impl(
   const auto next = [&]() { return counter < ncells ? order[counter++] : -1; };
   const auto run = [&](auto r) {
     using R = decltype(r);
-    using F = std::conditional_t<Single, rodas_single_t<R>, R>;
-    std::vector<F> A(LU::nnz);
+    std::vector<R> A(LU::nnz);
     std::vector<R> Jk(LU::nnz);
-    rodas_integrate<Method, LU, R, F>(
+    rodas_integrate<Method, LU, R>(
       next, load, store, dt, m_reactor_type, relTol, absTol, m_max_steps,
-      m_jac_reuse, m_refine, m_pi_control, A.data(), Jk.data());
+      m_jac_reuse, m_pi_control, A.data(), Jk.data());
   };
 #ifdef PELE_RODAS_PACKS
   if (pack_width() > 1) {
@@ -192,10 +172,10 @@ ReactorRodas::integrate(
       return key[a] > key[b];
     });
   }
-  dispatch([&](auto method, auto lu, auto single) {
+  dispatch([&](auto method, auto lu) {
     integrate_impl<
-      typename decltype(method)::type, typename decltype(lu)::type,
-      decltype(single)::value>(order, load, store, dt);
+      typename decltype(method)::type, typename decltype(lu)::type>(
+      order, load, store, dt);
   });
 }
 
@@ -210,14 +190,14 @@ ReactorRodas::integrate_device(
   const amrex::Real dt)
 {
   BL_PROFILE("Pele::ReactorRodas::integrate_device()");
-  dispatch([&](auto method, auto lu, auto single) {
+  dispatch([&](auto method, auto lu) {
     integrate_device_impl<
-      typename decltype(method)::type, typename decltype(lu)::type,
-      decltype(single)::value>(ncells, y, rYsrc, rhoesrc, stats, dt);
+      typename decltype(method)::type, typename decltype(lu)::type>(
+      ncells, y, rYsrc, rhoesrc, stats, dt);
   });
 }
 
-template <typename Method, typename LU, bool Single>
+template <typename Method, typename LU>
 void
 ReactorRodas::integrate_device_impl(
   const int ncells,
@@ -228,7 +208,6 @@ ReactorRodas::integrate_device_impl(
   const amrex::Real dt)
 {
   constexpr int neq = NUM_SPECIES + 1;
-  using F = std::conditional_t<Single, float, amrex::Real>;
   const int reactor_type = m_reactor_type;
   const amrex::Real rtol = relTol;
   const amrex::Real atol = absTol;
@@ -272,16 +251,15 @@ ReactorRodas::integrate_device_impl(
   const amrex::Long budget =
     static_cast<amrex::Long>(m_gpu_scratch_mb) * 1024 * 1024;
   const amrex::Long per_thread =
-    static_cast<amrex::Long>(LU::nnz) * (sizeof(F) + sizeof(amrex::Real));
+    static_cast<amrex::Long>(LU::nnz) * 2 * sizeof(amrex::Real);
   const amrex::Long nth = std::max<amrex::Long>(
     1, std::min<amrex::Long>(ncells, budget / per_thread));
-  amrex::Gpu::DeviceVector<F> v_A(LU::nnz * nth);
+  amrex::Gpu::DeviceVector<amrex::Real> v_A(LU::nnz * nth);
   amrex::Gpu::DeviceVector<amrex::Real> v_J(LU::nnz * nth);
   amrex::Gpu::DeviceVector<int> v_counter(1, 0);
-  F* A = v_A.data();
+  amrex::Real* A = v_A.data();
   amrex::Real* Jk = v_J.data();
   const int jac_reuse = m_jac_reuse;
-  const int refine = m_refine;
   const bool pi_control = m_pi_control;
   int* counter = v_counter.data();
   const int max_steps = m_max_steps;
@@ -308,9 +286,9 @@ ReactorRodas::integrate_device_impl(
         }
         stats[c] = sc;
       };
-    rodas_integrate<Method, LU, amrex::Real, F>(
+    rodas_integrate<Method, LU, amrex::Real>(
       next, load, store, dt, reactor_type, rtol, atol, max_steps, jac_reuse,
-      refine, pi_control, A + t, Jk + t, nth);
+      pi_control, A + t, Jk + t, nth);
   });
   amrex::Gpu::streamSynchronize();
 }
