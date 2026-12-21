@@ -777,8 +777,9 @@ private:
   Method m_method{Method::rodas5p};
   // rodas.controller: pi (Gustafsson's predictive controller) or standard
   bool m_pi_control{true};
-  // rodas.order_cells (the fastest-moving cells first): on by default on GPUs, where a warp's threads wait for its slowest; on
-  // CPUs, whose lanes are refilled, it costs its right-hand sides for little
+  // rodas.order_cells (the fastest-moving cells first): on by default on
+  // GPUs, where a warp's threads wait for its slowest; on CPUs, whose lanes
+  // are refilled, it costs its right-hand sides for little
 #ifdef AMREX_USE_GPU
   bool m_order_cells{true};
 #else
