@@ -42,32 +42,15 @@ ReactorRodas::init(int reactor_type, int /*ncells*/)
   pr.query("abort_on_failure", m_abort_on_failure);
   pr.query("pack", m_pack);
   pr.query("gpu_scratch_mb", m_gpu_scratch_mb);
-  std::string method = "rodas4";
+  std::string method = "rodas5p";
   pr.query("method", method);
-  if (method == "rodas4") {
-    m_method = Method::rodas4;
-  } else if (method == "rodas4p") {
-    m_method = Method::rodas4p;
-  } else if (method == "rodas4p2") {
+  if (method == "rodas4p2") {
     m_method = Method::rodas4p2;
   } else if (method == "rodas5p") {
     m_method = Method::rodas5p;
-  } else if (method == "rodas6p") {
-    m_method = Method::rodas6p;
-  } else if (method == "ros34pw2") {
-    m_method = Method::ros34pw2;
   } else {
-    amrex::Abort(
-      "ReactorRodas: rodas.method is rodas4, rodas4p, rodas4p2, rodas5p, "
-      "rodas6p or ros34pw2");
+    amrex::Abort("ReactorRodas: rodas.method is rodas5p or rodas4p2");
   }
-  std::string jacobian = "exact";
-  pr.query("jacobian", jacobian);
-  if (jacobian != "exact" && jacobian != "precond") {
-    amrex::Abort("ReactorRodas: rodas.jacobian is exact or precond");
-  }
-  m_precond = jacobian == "precond";
-  pr.query("jac_reuse", m_jac_reuse);
   pr.query("order_cells", m_order_cells);
   std::string controller = "pi";
   pr.query("controller", controller);
@@ -75,40 +58,15 @@ ReactorRodas::init(int reactor_type, int /*ncells*/)
     amrex::Abort("ReactorRodas: rodas.controller is pi or standard");
   }
   m_pi_control = controller == "pi";
-  if (m_jac_reuse < 1) {
-    amrex::Abort("ReactorRodas: rodas.jac_reuse is at least 1");
-  }
-  // with an approximate J or one kept between steps, ROS34PW2 keeps its
-  // order 3, Rodas4P2 order 2; the others fall to order 1
-  if (
-    m_method != Method::ros34pw2 && m_method != Method::rodas4p2 &&
-    (m_precond || m_jac_reuse > 1)) {
-    amrex::Abort(
-      "ReactorRodas: " + method +
-      " needs the exact Jacobian of each step: for an "
-      "approximate one (rodas.jacobian = precond) or one kept between steps "
-      "(rodas.jac_reuse > 1), choose ros34pw2 (order 3 with any J) or "
-      "rodas4p2 (order 2)");
-  }
-  if (m_precond) {
-    cvode::check_sparse_lu(true);
-    if constexpr (!cvode::PrecondLU::direct) {
-      amrex::Abort(
-        "ReactorRodas: rodas.jacobian = precond needs aJacobian_precond "
-        "written in the pattern of its LU factors: regenerate the mechanism");
-    }
-  }
   if (m_pack != 0 && m_pack != 1) {
     amrex::Abort("ReactorRodas: rodas.pack is 0 (the target's packs) or 1");
   }
   if (verbose > 0) {
-    amrex::Print()
-      << "ReactorRodas: " << method << ", " << jacobian << " Jacobian"
-      << (m_jac_reuse > 1
-            ? " kept for up to " + std::to_string(m_jac_reuse) + " attempts"
-            : std::string(""))
-      << ", " << pack_width() << " cell(s) at a time"
-      << (m_order_cells ? ", fastest cells first" : std::string("")) << "\n";
+    amrex::Print() << "ReactorRodas: " << method << ", " << pack_width()
+                   << " cell(s) at a time"
+                   << (m_order_cells ? ", fastest cells first"
+                                     : std::string(""))
+                   << "\n";
   }
   return (0);
 }
@@ -141,7 +99,7 @@ ReactorRodas::integrate_impl(
     std::vector<R> Jk(rodas_matrix_size<LU>());
     rodas_integrate<Method, LU, R>(
       next, load, store, dt, m_reactor_type, relTol, absTol, m_max_steps,
-      m_jac_reuse, m_pi_control, A.data(), Jk.data());
+      m_pi_control, A.data(), Jk.data());
   };
 #ifdef PELE_RODAS_PACKS
   if (pack_width() > 1) {
@@ -259,7 +217,6 @@ ReactorRodas::integrate_device_impl(
   amrex::Gpu::DeviceVector<int> v_counter(1, 0);
   amrex::Real* A = v_A.data();
   amrex::Real* Jk = v_J.data();
-  const int jac_reuse = m_jac_reuse;
   const bool pi_control = m_pi_control;
   int* counter = v_counter.data();
   const int max_steps = m_max_steps;
@@ -287,8 +244,8 @@ ReactorRodas::integrate_device_impl(
         stats[c] = sc;
       };
     rodas_integrate<Method, LU, amrex::Real>(
-      next, load, store, dt, reactor_type, rtol, atol, max_steps, jac_reuse,
-      pi_control, A + t, Jk + t, nth);
+      next, load, store, dt, reactor_type, rtol, atol, max_steps, pi_control,
+      A + t, Jk + t, nth);
   });
   amrex::Gpu::streamSynchronize();
 }
@@ -354,12 +311,7 @@ ReactorRodas::print_stats() const
   const auto mean = [this](const long v) {
     return static_cast<double>(v) / static_cast<double>(m_ncells);
   };
-  amrex::Print() << (m_method == Method::rodas4     ? "RODAS4"
-                     : m_method == Method::rodas4p  ? "RODAS4P"
-                     : m_method == Method::rodas4p2 ? "RODAS4P2"
-                     : m_method == Method::rodas5p  ? "RODAS5P"
-                     : m_method == Method::rodas6p  ? "RODAS6P"
-                                                    : "ROS34PW2")
+  amrex::Print() << (m_method == Method::rodas4p2 ? "RODAS4P2" : "RODAS5P")
                  << " statistics over " << m_ncells
                  << " cells (total, mean a cell):\n"
                  << "  steps                " << m_steps << "  "

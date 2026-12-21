@@ -1,11 +1,11 @@
 #ifndef REACTORRODAS_H
 #define REACTORRODAS_H
 
-// ReactorRodas: the chemistry integrated by a Rosenbrock method, RODAS4
-// (Hairer and Wanner, Solving Ordinary Differential Equations II, IV.7: 4th
-// order, L-stable, stiffly accurate, with an embedded 3rd order solution for
-// the error). Each step evaluates J and factors the system matrix once, then
-// solves one linear system for each of the 6 stages: there is no Newton
+// ReactorRodas: the chemistry integrated by a Rosenbrock method, Rodas5P
+// (5th order, 8 stages) by default, or Rodas4P2 (4th order, 6 stages); both
+// L-stable and stiffly accurate, with an embedded solution of one order
+// lower for the error. Each step evaluates J and factors the system matrix
+// once, then solves one linear system for each stage: there is no Newton
 // iteration, so the control flow is the same for every cell. The linear
 // algebra is the CEPTR direct solver's: J written straight in the pattern
 // of its LU factors (CEPTR's JacobianLU), factored in place by SparseLU.H.
@@ -41,7 +41,10 @@
 
 namespace pele::physics::reactions {
 
-// The Rosenbrock methods, in the form of Hairer and Wanner's RODAS code:
+// The Rosenbrock methods (Rodas4P2 and Rodas5P; RODAS4, Rodas4P, Rodas6P
+// and the W-method ROS34PW2 were tried and dropped: on NUIGalway, Rodas5P
+// was fastest, and ROS34PW2 took six times its steps, with J kept between
+// steps or approximate or not), in the form of Hairer and Wanner's RODAS code:
 // with W = I / (gamma h) - J, stage i solves
 //   W u_i = f(y + sum_j a(i, j) u_j) + sum_j (c(i, j) / h) u_j   (j < i)
 // Both are stiffly accurate: the step's solution is the last stage's
@@ -49,108 +52,15 @@ namespace pele::physics::reactions {
 // functions rather than arrays: device code cannot index a static constexpr
 // member array at run time.
 
-// RODAS4 (Hairer and Wanner, Solving ODEs II, IV.7): 4th order, 6 stages,
-// L-stable, with a 3rd order embedded solution. J must be exact.
-struct Rodas4
-{
-  static constexpr int stages = 6;
-  static constexpr amrex::Real gamma = 0.25;
-  static constexpr bool w_method = false;
-  AMREX_GPU_HOST_DEVICE static constexpr amrex::Real
-  a(const int i, const int j) noexcept
-  {
-    constexpr amrex::Real t[stages][stages - 1] = {
-      {},
-      {1.544},
-      {0.9466785280815826, 0.2557011698983284},
-      {3.314825187068521, 2.896124015972201, 0.9986419139977817},
-      {1.221224509226641, 6.019134481288629, 12.53708332932087,
-       -0.6878860361058950},
-      {1.221224509226641, 6.019134481288629, 12.53708332932087,
-       -0.6878860361058950, 1.0}};
-    return t[i][j];
-  }
-  AMREX_GPU_HOST_DEVICE static constexpr amrex::Real
-  c(const int i, const int j) noexcept
-  {
-    constexpr amrex::Real t[stages][stages - 1] = {
-      {},
-      {-5.6688},
-      {-2.430093356833875, -0.2063599157091915},
-      {-0.1073529058151375, -9.594562251023355, -20.47028614809616},
-      {7.496443313967647, -10.24680431464352, -33.99990352819905,
-       11.70890893206160},
-      {8.083246795921522, -7.981132988064893, -31.52159432874371,
-       16.31930543123136, -6.058818238834054}};
-    return t[i][j];
-  }
-  // the error: u_6 alone
-  AMREX_GPU_HOST_DEVICE static constexpr amrex::Real e(const int i) noexcept
-  {
-    return i == stages - 1 ? 1.0 : 0.0;
-  }
-  // the order of the embedded solution, plus one: the step size
-  // controller's exponent is -1/err_order
-  static constexpr amrex::Real err_order = 4.0;
-};
-
-// Rodas4P (Steinebach 1995): RODAS4's form (order 4, 6 stages, L-stable,
-// stiffly accurate, the error u_6 of order 3), with the order conditions
-// that keep its order on very stiff (parabolic) problems; J must be exact.
-// Coefficients as OrdinaryDiffEq.jl's (RODAS4PA, RODAS4PC), checked here:
-// orders 4 and 3, and Robertson's problem.
-struct Rodas4p
-{
-  static constexpr int stages = 6;
-  static constexpr amrex::Real gamma = 0.25;
-  static constexpr bool w_method = false;
-  AMREX_GPU_HOST_DEVICE static constexpr amrex::Real
-  a(const int i, const int j) noexcept
-  {
-    constexpr amrex::Real t[stages][stages - 1] = {
-      {},
-      {3.0},
-      {1.831036793486759, 0.4955183967433795},
-      {2.304376582692669, -0.05249275245743001, -1.176798761832782},
-      {-7.170454962423024, -4.741636671481785, -16.31002631330971,
-       -1.062004044111401},
-      {-7.170454962423024, -4.741636671481785, -16.31002631330971,
-       -1.062004044111401, 1.0}};
-    return t[i][j];
-  }
-  AMREX_GPU_HOST_DEVICE static constexpr amrex::Real
-  c(const int i, const int j) noexcept
-  {
-    constexpr amrex::Real t[stages][stages - 1] = {
-      {},
-      {-12.0},
-      {-8.791795173947035, -2.207865586973518},
-      {10.81793056857153, 6.780270611428266, 19.5348594464241},
-      {34.19095006749676, 15.49671153725963, 54.7476087596413,
-       14.16005392148534},
-      {34.62605830930532, 15.30084976114473, 56.99955578662667,
-       18.40807009793095, -5.714285714285717}};
-    return t[i][j];
-  }
-  // the error: u_6 alone
-  AMREX_GPU_HOST_DEVICE static constexpr amrex::Real e(const int i) noexcept
-  {
-    return i == stages - 1 ? 1.0 : 0.0;
-  }
-  static constexpr amrex::Real err_order = 4.0;
-};
-
 // Rodas4P2 (Steinebach, Progress in Differential-Algebraic Equations II,
-// 2020): Rodas4P improved, with more of those conditions met; it also keeps
-// order 2 with an approximate J or one kept between steps (RODAS4 and
-// Rodas4P fall to 1), so that it may take them (rodas.jacobian = precond,
-// rodas.jac_reuse). As Rodas4P otherwise; coefficients as OrdinaryDiffEq.jl's
-// (RODAS4P2A, RODAS4P2C), checked in the same way.
+// 2020): order 4, 6 stages, L-stable, stiffly accurate, the error u_6 of
+// order 3, with the order conditions that keep its order on very stiff
+// (parabolic) problems (Rodas4P's, and more); J must be exact. Coefficients
+// as OrdinaryDiffEq.jl's (RODAS4P2A, RODAS4P2C).
 struct Rodas4p2
 {
   static constexpr int stages = 6;
   static constexpr amrex::Real gamma = 0.25;
-  static constexpr bool w_method = false;
   AMREX_GPU_HOST_DEVICE static constexpr amrex::Real
   a(const int i, const int j) noexcept
   {
@@ -187,46 +97,6 @@ struct Rodas4p2
   static constexpr amrex::Real err_order = 4.0;
 };
 
-// ROS34PW2 (Rang and Angermann, BIT 45, 2005): 3rd order, 4 stages,
-// L-stable, with a 2nd order embedded solution; a W-method, whose order holds
-// with any matrix in place of J (an approximation, or one kept from an
-// earlier step). Its coefficients converted to the form above from theirs
-// (alpha, gamma, b, bhat): a = alpha Gamma^-1, c = diag(1/gamma) - Gamma^-1,
-// e = (b - bhat) Gamma^-1.
-struct Ros34pw2
-{
-  static constexpr int stages = 4;
-  static constexpr amrex::Real gamma = 0.4358665215084590;
-  static constexpr bool w_method = true;
-  AMREX_GPU_HOST_DEVICE static constexpr amrex::Real
-  a(const int i, const int j) noexcept
-  {
-    constexpr amrex::Real t[stages][stages - 1] = {
-      {},
-      {2.0},
-      {1.4192173174557652, -0.2592322116729697},
-      {4.184760482319161, -0.285192017355496, 2.2942803602790423}};
-    return t[i][j];
-  }
-  AMREX_GPU_HOST_DEVICE static constexpr amrex::Real
-  c(const int i, const int j) noexcept
-  {
-    constexpr amrex::Real t[stages][stages - 1] = {
-      {},
-      {-4.588560720558084},
-      {-4.184760482319161, 0.285192017355496},
-      {-6.36817920012836, -6.795620944466837, 2.870098604331055}};
-    return t[i][j];
-  }
-  AMREX_GPU_HOST_DEVICE static constexpr amrex::Real e(const int i) noexcept
-  {
-    constexpr amrex::Real t[stages] = {
-      0.27774994764796945, -1.4032398951759986, 1.7726301276675511, 0.5};
-    return t[i];
-  }
-  static constexpr amrex::Real err_order = 3.0;
-};
-
 // Rodas5P (Steinebach, BIT 63, 2023): 5th order, 8 stages, L-stable,
 // stiffly accurate, with a 4th order embedded solution, the error u_8; J
 // must be exact. Coefficients as OrdinaryDiffEq.jl's (RODAS5PA, RODAS5PC),
@@ -236,7 +106,6 @@ struct Rodas5p
 {
   static constexpr int stages = 8;
   static constexpr amrex::Real gamma = 0.21193756319429014;
-  static constexpr bool w_method = false;
   AMREX_GPU_HOST_DEVICE static constexpr amrex::Real
   a(const int i, const int j) noexcept
   {
@@ -279,127 +148,6 @@ struct Rodas5p
     return i == stages - 1 ? 1.0 : 0.0;
   }
   static constexpr amrex::Real err_order = 5.0;
-};
-
-// Rodas6P (Steinebach, arXiv:2511.21252, 2025): order 6, L-stable, stiffly
-// accurate, 16 stages a step (its three more stages are for dense output,
-// not used here), the error u_16 of order 5; J must be exact. Coefficients
-// as OrdinaryDiffEq.jl's (RODAS6PA, RODAS6PC), checked here: orders 6 and 5.
-struct Rodas6p
-{
-  static constexpr int stages = 16;
-  static constexpr amrex::Real gamma = 0.26;
-  static constexpr bool w_method = false;
-  AMREX_GPU_HOST_DEVICE static constexpr amrex::Real
-  a(const int i, const int j) noexcept
-  {
-    constexpr amrex::Real t[stages][stages - 1] = {
-      {},
-      {1.7111784962693573},
-      {3.338661438538325, 1.7785154948506772},
-      {2.936071270275081, 0.9182685464146361, 0.3700626437020361},
-      {4.659498341685848, 1.750740798902701, 0.5870646872926452,
-       0.8880273208834594},
-      {4.0197306615530755, 2.839611966871549, -0.5985886977898102,
-       0.08804800108767567, 1.5622259206803966},
-      {1.988416726724047, -0.379547946940864, 0.9004347186464728,
-       1.4277449221484224, -0.7433508015345144, -0.042432590368607255},
-      {1.8376133238441654, 1.9114959548124457, -0.6715227349230231,
-       0.2358079620635186, 3.6095202089874117, 0.8151701113738031,
-       0.9206065341545108},
-      {-0.766306772356088, 3.209956697664864, -3.3123779344961592,
-       -3.0203200762095332, 4.800864725315542, 1.1604579105760842,
-       0.4424812765132964, 0.3706918590956091},
-      {6.232416226700401, 2.6089061288608786, -0.6004565639275875,
-       -3.3845987889094653, 0.42397260663019737, 0.35421155529651493,
-       0.30716464971632756, 1.5008969261275715, 0.5102657561692372},
-      {0.023392109748070492, 1.4081998520657641, -0.7199787823918794,
-       0.7361286083371824, 2.4632772861278043, 0.46923886035475726,
-       0.1205787235019629, -0.8578747086506138, -0.2588726092696778,
-       -0.4397748045492015},
-      {2.953951852943472, -0.5094757863221286, 0.3109577019600045,
-       -3.5298051247141733, -3.545755924579993, -0.33681829638738314,
-       -0.5663219967973026, 1.1332773651373889, 0.15030559921640937,
-       0.25755454716019555, 0.29836356640198125},
-      {3.613614004197333, 0.6635854700997046, 0.021719370087612728,
-       -1.4950066071478674, 0.7257768429136315, -0.05542296424699332,
-       0.6617050893162496, 1.5916006835996634, 0.004468857383033254,
-       0.3492741589610665, -0.20270398239783438, 0.6407744206145284},
-      {0.6650675322630164, 3.8649437891996143, -3.5568168140908862,
-       0.30445082364848014, 6.687033712252074, 1.7577448564663951,
-       0.7252352806302017, 0.8340620415656512, 0.288756122559755,
-       -0.014344518613253377, -0.9202387269679146, 0.1235675186947092,
-       0.5210532009614854},
-      {0.6650675322630163, 3.864943789199614, -3.5568168140908876,
-       0.30445082364847914, 6.687033712252074, 1.7577448564663951,
-       0.7252352806302018, 0.834062041565651, 0.2887561225597551,
-       -0.014344518613253487, -0.9202387269679145, 0.12356751869470915,
-       0.5210532009614851, 1.0},
-      {0.6650675322630177, 3.864943789199614, -3.5568168140908876,
-       0.30445082364847964, 6.687033712252074, 1.7577448564663947,
-       0.7252352806302018, 0.8340620415656512, 0.2887561225597553,
-       -0.014344518613253388, -0.9202387269679146, 0.12356751869470915,
-       0.5210532009614847, 0.9999999999999998, 1.0}};
-    return t[i][j];
-  }
-  AMREX_GPU_HOST_DEVICE static constexpr amrex::Real
-  c(const int i, const int j) noexcept
-  {
-    constexpr amrex::Real t[stages][stages - 1] = {
-      {},
-      {-6.581455754882143},
-      {-17.99898897860265, -8.573983492685619},
-      {-9.381383431453385, -3.147640353879416, -1.3459246069197102},
-      {-2.6265331637613007, -4.114341661049238, 2.3552716210903446,
-       0.7916860595752533},
-      {13.234071865054425, -6.5531726714288245, 10.73126008968739,
-       7.881893740344428, -12.771533510641573},
-      {2.830906994202388, 0.2604988641272497, 1.2537810312593667,
-       -3.3671244579321455, -10.786563365589606, -1.9308385166591397},
-      {-11.060311196714387, -1.3456656966931244, -0.7657970115506183,
-       6.107723730659436, 2.2037867523584938, -0.07238767937020778,
-       -0.8050462039096485},
-      {-18.12844382677043, -8.753725825758918, 2.21059342699439,
-       11.608007179779365, -0.05812583279366939, -0.5568300956262869,
-       0.22469855334210373, -3.2370311176417705},
-      {-27.976343920035056, -8.591555353546772, 0.7281452536154736,
-       17.638493457476986, -5.306189757628467, -3.0476569146401444,
-       -5.904770682441327, -11.929084037829442, -5.050568446376497},
-      {16.354749252471326, 1.4669223994142209, 5.928484441955681,
-       10.74513480723443, 10.673355125609953, 3.688805562318594,
-       9.180717730517506, 10.247712646451996, 1.465303310058304,
-       2.6508985881732774},
-      {6.914935441832399, 5.38984958631352, 5.862037438875566,
-       5.348681436005972, -7.013382408252529, -1.0246660674824237,
-       -2.9837100715597376, -5.836566084094612, -1.6109549842142277,
-       -1.1760399923017764, 1.9280128334739643},
-      {4.198711896534994, 0.6181084056782703, 0.8167077246607498,
-       -11.236495255410707, -4.824409089261172, 0.7728367826492113,
-       1.3033341851336357, 3.1220057171705977, 1.917167519177393,
-       0.740911936448596, 2.3884839541537675, -1.0646261824518854},
-      {8.439457273665866, -12.395217711948733, 8.717809686910918,
-       -22.620864451522902, -20.113605406532766, -4.689776805197894,
-       1.6982447341017708, 4.543406791431926, 1.613366829028557,
-       1.9707273458768597, 5.732578765805261, 1.7624664316708778,
-       -5.245856774591262},
-      {1.71450490512272, -13.840042084553074, 6.437347401872298,
-       -39.22048912909508, -25.603335547270504, -8.064795628637777,
-       -0.0416146802576695, 1.2346482358729156, 2.7009872115209252,
-       0.896525973043981, 11.303609670096813, 1.7547024586563815,
-       -10.02276713006834, -6.93945857648056},
-      {19.61213176916848, -14.311603723508286, 12.96694128305561,
-       -28.107332490598257, -27.192311861144052, -4.26577843330566,
-       4.2210733410202135, 10.487402162301366, 0.8300940888935481,
-       2.8025411207314455, 8.878715452726594, 1.4612348690788786,
-       -9.853595041510669, -7.6808377648250294, -6.870056791600298}};
-    return t[i][j];
-  }
-  // the error: u_16 alone
-  AMREX_GPU_HOST_DEVICE static constexpr amrex::Real e(const int i) noexcept
-  {
-    return i == stages - 1 ? 1.0 : 0.0;
-  }
-  static constexpr amrex::Real err_order = 6.0;
 };
 
 // Large functions that the integrator calls a few times a step (the
@@ -524,8 +272,7 @@ rodas_matrix_size() noexcept
 // pattern of LU's factors, entry s at A[s * stride], scaled to the reactor's
 // variables (cvode::jacobian_scale); with LU::rank1, at constant volume, the
 // rank-1 rest's u after them, unknown i at A[(LU::nnz + i) * stride]. LU is
-// the exact Jacobian's (SystemLU) or the approximate one's (PrecondLU,
-// aJacobian_precond).
+// the Jacobian's (SystemLU).
 template <typename LU, typename R, typename Stride>
 PELE_RODAS_CALLEE void
 rodas_jacobian(
@@ -626,7 +373,6 @@ rodas_integrate(
   const amrex::Real rtol,
   const amrex::Real atol,
   const int max_steps,
-  const int jac_reuse,
   const bool pi_control,
   R* AMREX_RESTRICT A,
   R* AMREX_RESTRICT Jk,
@@ -661,14 +407,12 @@ rodas_integrate(
   amrex::Real err_acc[W]; // and its error (0: none yet)
   RodasCellStats stats[W];
 
-  // J, kept in Jk: evaluated again only once a lane's state has moved (a
-  // step accepted) and it has served jac_reuse attempts (1 but for
-  // W-methods), or a lane has taken another cell. After a rejection or a zero
+  // J, kept in Jk: evaluated again once a lane's state has moved (a step
+  // accepted) or a lane has taken another cell. After a rejection or a zero
   // pivot, with the states where they were, only W is factored again, for
-  // the new h; unless J came from older states (reused), then J is too.
+  // the new h.
   bool jac_new = true; // J must be evaluated
   bool moved = false;  // a lane's state has moved since J was
-  int jac_age = 0;     // the attempts J has served
 
   const auto load_lane = [&](const int w, const int c) {
     jac_new = true;
@@ -763,16 +507,14 @@ rodas_integrate(
 
     // W = I / (gamma h) - J, in the pattern of its factors, factored in
     // place, J evaluated on R (a pack: every lane at once)
-    if (jac_new || (moved && jac_age >= jac_reuse)) {
+    if (jac_new || moved) {
       rodas_jacobian<LU>(y, consP, Jk, stride);
       for (int w = 0; w < W; ++w) {
         ++stats[w].nje;
       }
       jac_new = false;
       moved = false;
-      jac_age = 0;
     }
-    ++jac_age;
     for (int s = 0; s < LU::nnz; ++s) {
       A[s * stride] = -Jk[s * stride];
     }
@@ -873,8 +615,6 @@ rodas_integrate(
           any_acc = true;
         } else {
           ++stats[w].rejects;
-          // J from older states (reused): evaluate it where they are
-          jac_new = jac_new || jac_age > 1;
         }
         rejected[w] = !ok;
         h[w] = hs[w] * fac;
@@ -1032,29 +772,17 @@ public:
 #endif
 
 private:
-  enum class Method { rodas4, rodas4p, rodas4p2, rodas5p, rodas6p, ros34pw2 };
+  enum class Method { rodas4p2, rodas5p };
 
   // f(method, matrix) for the settings: the method and LU as
   // std::type_identity
   template <typename Fn>
   void dispatch(const Fn& f) const
   {
-    if (m_method == Method::rodas4) {
-      f(std::type_identity<Rodas4>{}, std::type_identity<cvode::SystemLU>{});
-    } else if (m_method == Method::rodas4p) {
-      f(std::type_identity<Rodas4p>{}, std::type_identity<cvode::SystemLU>{});
-    } else if (m_method == Method::rodas4p2 && m_precond) {
-      f(std::type_identity<Rodas4p2>{}, std::type_identity<cvode::PrecondLU>{});
-    } else if (m_method == Method::rodas4p2) {
+    if (m_method == Method::rodas4p2) {
       f(std::type_identity<Rodas4p2>{}, std::type_identity<cvode::SystemLU>{});
-    } else if (m_method == Method::rodas5p) {
-      f(std::type_identity<Rodas5p>{}, std::type_identity<cvode::SystemLU>{});
-    } else if (m_method == Method::rodas6p) {
-      f(std::type_identity<Rodas6p>{}, std::type_identity<cvode::SystemLU>{});
-    } else if (m_precond) {
-      f(std::type_identity<Ros34pw2>{}, std::type_identity<cvode::PrecondLU>{});
     } else {
-      f(std::type_identity<Ros34pw2>{}, std::type_identity<cvode::SystemLU>{});
+      f(std::type_identity<Rodas5p>{}, std::type_identity<cvode::SystemLU>{});
     }
   }
 
@@ -1096,12 +824,8 @@ private:
   bool m_abort_on_failure{true};
   // the cells integrated together: 1, or the target's packs (0)
   int m_pack{0};
-  // rodas.method, rodas.jacobian (precond: aJacobian_precond's, in the
-  // pattern of JacobianPrecondLU), rodas.jac_reuse (W-methods: the attempts a
-  // Jacobian serves at most)
-  Method m_method{Method::rodas4};
-  bool m_precond{false};
-  int m_jac_reuse{1};
+  // rodas.method
+  Method m_method{Method::rodas5p};
   // rodas.order_cells (the fastest-moving cells first)
   // rodas.controller: pi (Gustafsson's predictive controller) or standard
   bool m_pi_control{true};
