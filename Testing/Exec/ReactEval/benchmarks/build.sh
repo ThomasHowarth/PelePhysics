@@ -32,8 +32,9 @@
 # (the commit and options), which run.sh writes into its results; the
 # build's output to bin/<variant>/build.log.
 #
-# ./build.sh clean removes the backend's build and executables: needed after
-# a change of compiler or CUDA.
+# ./build.sh clean removes the backend's build and executables. A change of
+# compiler, CUDA, CMake or options since the last build (other modules
+# loaded) is seen, and the build starts from clean.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 # several instruction sets: one build each
@@ -102,6 +103,29 @@ mkdir -p "$out"
 log="$out/build.log"
 start=$SECONDS
 
+# The toolchain and options this build is configured with: a build tree of
+# others (other modules loaded since: CMake keeps the compilers it found
+# first) is removed, so that objects and libraries of two compilers do not
+# meet at the link (e.g. "undefined reference to __cxa_call_terminate")
+toolchain() {
+  # not the mechanisms: those only add targets
+  printf '%s\n' "${args[@]}" | grep -v '^-DPELE_BENCH_\(CY\|YC\)='
+  for c in "$cc" "$cxx" cmake; do
+    command -v "$c"
+    "$c" --version 2> /dev/null | head -1
+  done
+  if [ "$BACKEND" = cuda ]; then
+    command -v nvcc
+    nvcc --version 2> /dev/null | tail -1
+  fi
+  command -v ld
+}
+stamp="$tree/pele-bench-toolchain"
+if [ -d "$tree" ] && ! toolchain | cmp -s - "$stamp"; then
+  echo "== the toolchain or options changed: building $variant from clean"
+  rm -rf "$tree"
+fi
+
 # The build's output to the log; to the terminal, a line each time the share
 # done passes a whole percent (Ninja's [done/total], Make's [ n%]), with the
 # time taken and what is being built
@@ -131,6 +155,7 @@ progress() {
 echo "== configure ($variant): cy: ${cy:-none}; yc: ${yc:-none}"
 cmake -S "$here/../../../.." -B "$tree" "${args[@]}" > "$log" 2>&1 ||
   { tail -30 "$log"; exit 1; }
+toolchain > "$stamp"
 echo "== build, $JOBS jobs (output in $log)"
 if ! cmake --build "$tree" --parallel "$JOBS" --target pele-bench 2>&1 | progress; then
   echo "build failed: the end of $log" >&2
