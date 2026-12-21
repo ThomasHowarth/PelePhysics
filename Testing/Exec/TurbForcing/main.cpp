@@ -1,16 +1,16 @@
 // TurbForcing: the forcing term of addTurbVelForces(), on the boxes the codes
 // pass it and on others.
 //
-// - The force at a few cells, for a cubic domain, a 4:1 domain (with the
-//   symmetry-breaking modes), hack_lz and other options, is the value the
-//   code gave before the forcing was refactored: the random seed and the
-//   order in which the modes draw from it decide the whole field, so a
-//   change to either changes these values by O(1).
+// - The field, for a cubic domain, a 4:1 domain (with the symmetry-breaking
+//   modes), hack_lz and other options, is the one the code gave before it
+//   evaluated the field exactly: with ff_factor = 1, that code interpolated
+//   the exact field from the cell corners to the centres, i.e. averaged the
+//   8 corners, and its values at a few cells are the references here. The
+//   random seed and the order in which the modes draw from it decide the
+//   whole field, so a change to either changes these values by O(1).
 // - The force does not depend on the boxes it is computed in: a whole
-//   domain in one box, in aligned 8^3 tiles, in boxes whose corners are not
-//   multiples of ff_factor, and with ff_factor larger than the tiles or not
-//   dividing them, all give the same field; on ghost cells the field is the
-//   periodic image of the domain's.
+//   domain in one box, in 8^3 tiles and in boxes cut anywhere give the same
+//   field; on ghost cells the field is the periodic image of the domain's.
 // - A uniform density gives the incompressible force, and the force is
 //   added to what the array holds; init() again gives the same field.
 // - A 16:1 domain, with more modes in z than the fixed-size tables the
@@ -52,7 +52,6 @@ set_options(const std::vector<std::pair<std::string, std::string>>& opts)
     {"time_offset", "0.0"},
     {"hack_lz", "0"},
     {"force_scale_fudge", "1.0"},
-    {"ff_factor", "4"},
     {"nmodes", "4"},
     {"forcing_epsilon", "0.1"},
     {"spectrum_type", "2"},
@@ -173,9 +172,11 @@ struct Reference
   amrex::Real f[3];
 };
 
-// The force at t = 0.37, incompressible with density 1, as the code gave it
-// before the forcing was refactored (8^3 tiles), for 16 x 16 x nz cells on
-// [0,1] x [0,1] x [0,lz]
+// The force at t = 0.37, incompressible with density 1, averaged over the 8
+// corners of each reference cell, against the values the code gave with
+// ff_factor = 1 before it evaluated the field exactly (its coarse nodes
+// were the cell corners), for 16 x 16 x nz cells on [0,1] x [0,1] x [0,lz].
+// The corners are the cell centres of the same mesh shifted by half a cell.
 void
 check_reference(
   pele::testing::Checker& check,
@@ -187,8 +188,13 @@ check_reference(
 {
   const auto geom = geometry(lz, NX, nz);
   const auto tf = make_forcing(geom, opts);
-  const amrex::Box& dom = geom.Domain();
-  const auto f = force(*tf, geom, dom, tiles(dom, 8), 0.37);
+  const amrex::Real* dx = geom.CellSize();
+  const amrex::Real half = 0.5;
+  const amrex::RealBox shifted(
+    {-half * dx[0], -half * dx[1], -half * dx[2]},
+    {amrex::Real(1.0) - half * dx[0], amrex::Real(1.0) - half * dx[1],
+     lz - half * dx[2]});
+  const amrex::Geometry corners(geom.Domain(), shifted, 0, {1, 1, 1});
   // the fields are O(1-100); the tolerance allows for other compilers' and
   // devices' sin and cos, the seed and the modes change them by O(1)
   amrex::Real scale = 0.0;
@@ -199,8 +205,14 @@ check_reference(
   }
   amrex::Real err = 0.0;
   for (const auto& r : refs) {
+    const amrex::Box cb(r.cell, r.cell + 1);
+    const auto f = force(*tf, corners, cb, amrex::BoxList(cb), 0.37);
     for (int n = 0; n < 3; ++n) {
-      err = amrex::max(err, amrex::Math::abs(f(r.cell, n) - r.f[n]) / scale);
+      amrex::Real avg = 0.0;
+      amrex::LoopOnCpu(
+        cb, [&](int i, int j, int k) { avg += f(amrex::IntVect(i, j, k), n); });
+      avg /= 8.0;
+      err = amrex::max(err, amrex::Math::abs(avg - r.f[n]) / scale);
     }
   }
   std::ostringstream what;
@@ -222,36 +234,35 @@ main(int argc, char* argv[])
     amrex::Print() << "Reference values (the seed and the modes)\n";
     check_reference(
       check, "cubic", 1.0, NX, {},
-      {{{0, 0, 0},
-        {4.0410279731169867, 0.15077859305481983, 4.5338446051294241}},
+      {{{0, 0, 0}, {2.4461613111944267, 1.379095605417034, 5.3936913802480273}},
        {{5, 9, 13},
-        {12.186258156999722, 0.27303004285300936, -9.9263970037873523}},
+        {27.410711367394434, -16.814665104201886, -13.671801697390997}},
        {{15, 15, 15},
-        {-1.2727312259532391, -0.35246949696949792, 21.411204725984803}}});
+        {5.718091294240498, -3.4785775615176986, 28.242503325203657}}});
     check_reference(
       check, "4:1", 4.0, 4 * NX, {},
       {{{0, 0, 0},
-        {16.934608207783288, 5.5030773397321999, 3.8155477714870187}},
+        {15.039513271598707, 7.2488282264848802, 3.8345506253388462}},
        {{5, 9, 13},
-        {15.015018643930205, -2.4004124540383613, -10.136487408710824}},
+        {29.282137374403391, -18.336075263631507, -13.412285511538593}},
        {{15, 15, 63},
-        {12.195362755142312, 5.6142828770365663, 18.676530526083862}}});
+        {19.631839806021343, 3.2971548770550072, 24.94943271659892}}});
     check_reference(
       check, "hack_lz = 3", 3.0, 3 * NX, {{"hack_lz", "3"}},
-      {{{0, 0, 0},
-        {4.0410279731169867, 0.15077859305481983, 4.5338446051294241}},
+      {{{0, 0, 0}, {2.4461613111944267, 1.379095605417034, 5.3936913802480273}},
        {{5, 9, 13},
-        {12.186258156999722, 0.27303004285300936, -9.9263970037873523}},
+        {27.410711367394434, -16.814665104201886, -13.671801697390997}},
        {{15, 15, 47},
-        {-1.2727312259532455, -0.35246949696950192, 21.411204725984796}}});
+        {5.7180912942405051, -3.4785775615177359, 28.242503325203661}}});
     check_reference(
       check, "1:2", 0.5, NX / 2, {},
       {{{0, 0, 0},
-        {-0.016495480913367222, -0.59676200262950241, 2.8194513821960121}},
+        {0.82722867232347896, -0.1069805976576452, -2.0715543668378547}},
        {{5, 9, 5},
-        {-1.706185395482952, -1.3198303055536704, 1.3625973714913329}},
+        {-1.3393179212922657, -0.82445203476576512, 7.8568973088129344}},
        {{15, 15, 7},
-        {-0.01649548091337294, -0.59676200262950208, 2.8194513821960214}}});
+        {-0.45328335564900279, -0.67596969248449945, 8.518318719944288}}});
+    // ff_factor is ignored now (with a warning)
     check_reference(
       check, "options", 1.0, NX,
       {{"mode_start", "1"},
@@ -262,46 +273,39 @@ main(int argc, char* argv[])
        {"urms", "2.5"},
        {"force_scale_fudge", "1.3"}},
       {{{0, 0, 0},
-        {-98.113872400556687, 200.70069661007309, 0.012301532013052174}},
+        {-84.600251468642881, 256.16275477714316, -36.059254009082544}},
        {{5, 9, 13},
-        {-49.362697140102512, 87.200787582772691, 4.3211970934575863}},
+        {-105.66669586000917, 106.64138597939919, 33.798626329326126}},
        {{15, 15, 15},
-        {-39.361340110668436, 119.78851917552836, 95.136821350406493}}});
+        {-62.11447410708125, 178.7113310366932, 147.91185481101388}}});
     check_reference(
       check, "4:1, spectrum_type 3", 4.0, 4 * NX,
       {{"spectrum_type", "3"}, {"forcing_epsilon", "0.2"}},
       {{{0, 0, 0},
-        {62.547617796272107, 20.318672981607495, -9.2159562756916493}},
+        {16.466481752283634, 32.173508217772742, 10.753015579575456}},
        {{5, 9, 13},
-        {-2.988929996765231, 8.4529704932776131, -0.18702089204619732}},
+        {71.317009005157402, -121.36615097476142, 5.3234027610376344}},
        {{15, 15, 63},
-        {39.262690183491458, 8.1208287263113377, 7.4569818213845238}}});
+        {128.41144180730538, -21.613821588869424, 10.029799969258374}}});
 
     amrex::Print() << "\nThe force does not depend on the boxes\n";
-    // Positions of the coarse nodes differ by rounding between boxes
     constexpr amrex::Real tol = 1.0e-12;
     constexpr int N = 32;
     const auto geom = geometry(1.0, N, N);
     const amrex::Box& dom = geom.Domain();
-    for (const int ff : {4, 3, 16}) {
-      const auto tf = make_forcing(geom, {{"ff_factor", std::to_string(ff)}});
-      const std::string with = " (ff_factor " + std::to_string(ff) + ")";
+    {
+      const auto tf = make_forcing(geom, {});
       const amrex::Real t = 0.37;
       const auto whole = force(*tf, geom, dom, amrex::BoxList(dom), t);
       const auto tiled = force(*tf, geom, dom, tiles(dom, 8), t);
-      check(
-        max_diff(tiled, whole, dom) < tol, "8^3 tiles, as the whole" + with);
+      check(max_diff(tiled, whole, dom) < tol, "8^3 tiles, as the whole");
       const auto unaligned = force(*tf, geom, dom, cut(dom, {5, 11, 22}), t);
       check(
         max_diff(unaligned, whole, dom) < tol,
-        "boxes cut at 5, 11 and 22, as the whole" + with);
+        "boxes cut at 5, 11 and 22, as the whole");
 
       // A box at the domain's low corner with 3 ghost cells: on the ghost
-      // cells, the periodic images of the domain's (when the coarse nodes
-      // are periodic too)
-      if (N % ff != 0) {
-        continue;
-      }
+      // cells, the periodic images of the domain's
       const amrex::Box corner({0, 0, 0}, {7, 7, 7});
       const amrex::Box grown = amrex::grow(corner, 3);
       const auto g = force(*tf, geom, grown, amrex::BoxList(grown), t);
@@ -317,7 +321,7 @@ main(int argc, char* argv[])
       });
       check(
         diff / scale < tol,
-        "a box with ghost cells: the domain's periodic images" + with);
+        "a box with ghost cells: the domain's periodic images");
     }
 
     amrex::Print() << "\nDensity, accumulation and init() again\n";

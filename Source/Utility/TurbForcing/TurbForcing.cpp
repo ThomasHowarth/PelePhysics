@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <limits>
 #include <random>
+#include <vector>
 
 namespace pele::physics::turbforcing {
 
@@ -25,50 +26,6 @@ constexpr double
 uniform01(const std::uint32_t u)
 {
   return static_cast<double>(u) * (1.0 / 4294967295.0);
-}
-
-// Mode m's contribution to the force at (x, y, z) at time t, added to f:
-// the curl of a vector potential, so divergence-free
-AMREX_GPU_DEVICE AMREX_FORCE_INLINE void
-add_mode(
-  const Mode& m,
-  const amrex::Real x,
-  const amrex::Real y,
-  const amrex::Real z,
-  const amrex::Real t,
-  const amrex::Real Lx,
-  const amrex::Real Ly,
-  const amrex::Real Lz,
-  amrex::Real* f)
-{
-  const int kx = m.kx;
-  const int ky = m.ky;
-  const int kz = m.kz;
-  const amrex::Real xT = std::cos(m.FTX * t + m.TAT);
-
-  f[0] +=
-    xT * (m.FAZ * TwoPi * (ky / Ly) * std::sin(TwoPi * kx * x / Lx + m.FPZX) *
-            std::cos(TwoPi * ky * y / Ly + m.FPZY) *
-            std::sin(TwoPi * kz * z / Lz + m.FPZZ) -
-          m.FAY * TwoPi * (kz / Lz) * std::sin(TwoPi * kx * x / Lx + m.FPYX) *
-            std::sin(TwoPi * ky * y / Ly + m.FPYY) *
-            std::cos(TwoPi * kz * z / Lz + m.FPYZ));
-
-  f[1] +=
-    xT * (m.FAX * TwoPi * (kz / Lz) * std::sin(TwoPi * kx * x / Lx + m.FPXX) *
-            std::sin(TwoPi * ky * y / Ly + m.FPXY) *
-            std::cos(TwoPi * kz * z / Lz + m.FPXZ) -
-          m.FAZ * TwoPi * (kx / Lx) * std::cos(TwoPi * kx * x / Lx + m.FPZX) *
-            std::sin(TwoPi * ky * y / Ly + m.FPZY) *
-            std::sin(TwoPi * kz * z / Lz + m.FPZZ));
-
-  f[2] +=
-    xT * (m.FAY * TwoPi * (kx / Lx) * std::cos(TwoPi * kx * x / Lx + m.FPYX) *
-            std::sin(TwoPi * ky * y / Ly + m.FPYY) *
-            std::sin(TwoPi * kz * z / Lz + m.FPYZ) -
-          m.FAX * TwoPi * (ky / Ly) * std::sin(TwoPi * kx * x / Lx + m.FPXX) *
-            std::cos(TwoPi * ky * y / Ly + m.FPXY) *
-            std::sin(TwoPi * kz * z / Lz + m.FPXZ));
 }
 
 } // namespace
@@ -113,9 +70,17 @@ TurbForcing::init(amrex::GeometryData const& geomdata)
   // or as the factor itself
   pp.query("hack_lz", m_tfp.m_hack_lz);
 
+  // The force was once evaluated on a grid coarser by ff_factor and
+  // interpolated; it is now exact at the cell centres, for less
+  if (pp.contains("ff_factor")) {
+    int ff_factor = 0;
+    pp.query("ff_factor", ff_factor);
+    amrex::Print() << "WARNING: turbforce.ff_factor is no longer used: the "
+                      "turbulent forcing is evaluated exactly at the cell "
+                      "centres\n";
+  }
+
   // Tuned by Andrew Aspden, change at own risk!
-  // fast force coarsening factor
-  pp.query("ff_factor", m_tfp.m_ff_factor);
   // largest mode to force
   pp.query("nmodes", m_tfp.m_nmodes);
   // reduce amplitude of modes used for breaking symmetry
@@ -372,6 +337,12 @@ TurbForcing::init(amrex::GeometryData const& geomdata)
   m_turbforcing_initialized = true;
 }
 
+// The force at the cell centres of bx, exactly: each mode's factor in a
+// direction (a sin or cos of k x + phase) depends on that coordinate only,
+// so the trig functions are evaluated on the box's lines (X, Y and Z: 5
+// factors per mode each), the y and z factors are multiplied once per (j, k)
+// with the amplitudes and the time factor (P: 6 per mode), and a cell sums
+// 6 products per mode.
 void
 TurbForcing::addTurbVelForces(
   amrex::GeometryData const& geomdata,
@@ -390,105 +361,180 @@ TurbForcing::addTurbVelForces(
       "incompressible\n");
   }
 
+#if AMREX_SPACEDIM != 3
+  // 3D only (init() asserts it); compiled in the codes' 2D builds too
+  amrex::ignore_unused(geomdata, bx, time, force, rho);
+  amrex::Abort("TurbForcing is 3D only");
+#else
   const amrex::Real Lx = m_tfp.m_Lx;
   const amrex::Real Ly = m_tfp.m_Ly;
   const amrex::Real Lz = m_tfp.m_Lz;
   const amrex::Real forcetime = time + m_tfp.m_time_offset;
-
   const amrex::Real* problo = geomdata.ProbLo();
-  auto const& dx = geomdata.CellSize();
-
-  //
-  // Construct force at fewer points and then interpolate.
-  // This is much faster on CPU.
-  //
-
+  const amrex::Real* dx = geomdata.CellSize();
+  const amrex::Real x0 = problo[0];
+  const amrex::Real y0 = problo[1];
+  const amrex::Real z0 = problo[2];
   const amrex::Real hx = dx[0];
   const amrex::Real hy = dx[1];
   const amrex::Real hz = dx[2];
 
-  // coarse cell size
-  const int ff_factor = m_tfp.m_ff_factor;
-  const amrex::Real ff_hx = hx * ff_factor;
-  const amrex::Real ff_hy = hy * ff_factor;
-  const amrex::Real ff_hz = hz * ff_factor;
-
-  // The coarse nodes are every ff_factor-th face of the domain's cells:
-  // coarse node I is on the face of fine cell I*ff_factor, whichever box is
-  // filled, so that the force does not depend on the box (a tile, a box with
-  // ghost cells, ...). A fine cell i lies between the coarse nodes
-  // coarsen(i) and coarsen(i)+1 (coarsen rounds down, below index 0 too).
-  const amrex::Box ffbx(
-    amrex::coarsen(bx.smallEnd(), ff_factor),
-    amrex::coarsen(bx.bigEnd(), ff_factor) + 1);
-  const amrex::IntVect ff_lo = ffbx.smallEnd();
-  const int ff_ilo = ff_lo[0];
-  const int ff_jlo = ff_lo[1];
-  const int ff_klo = ff_lo[2];
-  // the fine cell whose low face is the first coarse node, and its position
-  const amrex::IntVect lo = ff_lo * ff_factor;
-  const int ilo = lo[0];
-  const int jlo = lo[1];
-  const int klo = lo[2];
-  const amrex::GpuArray<const amrex::Real, AMREX_SPACEDIM> xlo = {AMREX_D_DECL(
-    problo[0] + hx * static_cast<amrex::Real>(ilo),
-    problo[1] + hy * static_cast<amrex::Real>(jlo),
-    problo[2] + hz * static_cast<amrex::Real>(klo))};
-
-  // allocate coarse force array
-  amrex::FArrayBox ff_force(ffbx, AMREX_SPACEDIM, amrex::The_Async_Arena());
-  const auto& ffarr = ff_force.array();
-
-  // Construct node-based coarse forcing: the sum of the modes
   const Mode* modes = m_modes.data();
-  const auto nmodes = static_cast<int>(m_modes.size());
-  amrex::ParallelFor(ffbx, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
-    const amrex::Real z = xlo[2] + ff_hz * (k - ff_klo);
-    const amrex::Real y = xlo[1] + ff_hy * (j - ff_jlo);
-    const amrex::Real x = xlo[0] + ff_hx * (i - ff_ilo);
+  const auto nm = static_cast<int>(m_modes.size());
+  if (nm == 0) {
+    return;
+  }
+  const amrex::IntVect lo = bx.smallEnd();
+  const amrex::IntVect hi = bx.bigEnd();
 
-    amrex::Real f[AMREX_SPACEDIM] = {0.0};
-    for (int m = 0; m < nmodes; ++m) {
-      add_mode(modes[m], x, y, z, forcetime, Lx, Ly, Lz, f);
-    }
-    for (int n = 0; n < AMREX_SPACEDIM; ++n) {
-      ffarr(i, j, k, n) = f[n];
-    }
-  });
+  // the factors on the lines: X(i, 5 m + c), Y(j, 5 m + c), Z(k, 5 m + c)
+  amrex::FArrayBox xfab(
+    amrex::Box({lo[0], 0, 0}, {hi[0], 5 * nm - 1, 0}), 1,
+    amrex::The_Async_Arena());
+  amrex::FArrayBox yfab(
+    amrex::Box({lo[1], 0, 0}, {hi[1], 5 * nm - 1, 0}), 1,
+    amrex::The_Async_Arena());
+  amrex::FArrayBox zfab(
+    amrex::Box({lo[2], 0, 0}, {hi[2], 5 * nm - 1, 0}), 1,
+    amrex::The_Async_Arena());
+  const auto X = xfab.array();
+  const auto Y = yfab.array();
+  const auto Z = zfab.array();
+  amrex::ParallelFor(
+    amrex::Box({lo[0], 0, 0}, {hi[0], nm - 1, 0}),
+    [=] AMREX_GPU_DEVICE(int i, int m, int) noexcept {
+      const Mode& md = modes[m];
+      const amrex::Real x = x0 + (i + 0.5) * hx;
+      const amrex::Real a = TwoPi * md.kx * x / Lx;
+      X(i, 5 * m + 0, 0) = std::sin(a + md.FPXX);
+      X(i, 5 * m + 1, 0) = std::sin(a + md.FPYX);
+      X(i, 5 * m + 2, 0) = std::cos(a + md.FPYX);
+      X(i, 5 * m + 3, 0) = std::sin(a + md.FPZX);
+      X(i, 5 * m + 4, 0) = std::cos(a + md.FPZX);
+    });
+  amrex::ParallelFor(
+    amrex::Box({lo[1], 0, 0}, {hi[1], nm - 1, 0}),
+    [=] AMREX_GPU_DEVICE(int j, int m, int) noexcept {
+      const Mode& md = modes[m];
+      const amrex::Real y = y0 + (j + 0.5) * hy;
+      const amrex::Real a = TwoPi * md.ky * y / Ly;
+      Y(j, 5 * m + 0, 0) = std::sin(a + md.FPXY);
+      Y(j, 5 * m + 1, 0) = std::cos(a + md.FPXY);
+      Y(j, 5 * m + 2, 0) = std::sin(a + md.FPYY);
+      Y(j, 5 * m + 3, 0) = std::sin(a + md.FPZY);
+      Y(j, 5 * m + 4, 0) = std::cos(a + md.FPZY);
+    });
+  amrex::ParallelFor(
+    amrex::Box({lo[2], 0, 0}, {hi[2], nm - 1, 0}),
+    [=] AMREX_GPU_DEVICE(int k, int m, int) noexcept {
+      const Mode& md = modes[m];
+      const amrex::Real z = z0 + (k + 0.5) * hz;
+      const amrex::Real a = TwoPi * md.kz * z / Lz;
+      Z(k, 5 * m + 0, 0) = std::sin(a + md.FPXZ);
+      Z(k, 5 * m + 1, 0) = std::cos(a + md.FPXZ);
+      Z(k, 5 * m + 2, 0) = std::sin(a + md.FPYZ);
+      Z(k, 5 * m + 3, 0) = std::cos(a + md.FPYZ);
+      Z(k, 5 * m + 4, 0) = std::sin(a + md.FPZZ);
+    });
 
-  // Now interpolate onto fine grid (the same stream: after the coarse force),
-  // times the density: rho_incompressible, or (0 when compressible) rho
+  // the y-z products, with the amplitudes and the time factor: P(6 m + c,
+  // j, k), a mode's 6 values contiguous
+  amrex::FArrayBox pfab(
+    amrex::Box({0, lo[1], lo[2]}, {6 * nm - 1, hi[1], hi[2]}), 1,
+    amrex::The_Async_Arena());
+  const auto P = pfab.array();
+  amrex::ParallelFor(
+    amrex::Box({0, lo[1], lo[2]}, {nm - 1, hi[1], hi[2]}),
+    [=] AMREX_GPU_DEVICE(int m, int j, int k) noexcept {
+      const Mode& md = modes[m];
+      const amrex::Real xT = std::cos(md.FTX * forcetime + md.TAT);
+      const amrex::Real SyXY = Y(j, 5 * m + 0, 0);
+      const amrex::Real CyXY = Y(j, 5 * m + 1, 0);
+      const amrex::Real SyYY = Y(j, 5 * m + 2, 0);
+      const amrex::Real SyZY = Y(j, 5 * m + 3, 0);
+      const amrex::Real CyZY = Y(j, 5 * m + 4, 0);
+      const amrex::Real CzXZ = Z(k, 5 * m + 1, 0);
+      const amrex::Real SzXZ = Z(k, 5 * m + 0, 0);
+      const amrex::Real SzYZ = Z(k, 5 * m + 2, 0);
+      const amrex::Real CzYZ = Z(k, 5 * m + 3, 0);
+      const amrex::Real SzZZ = Z(k, 5 * m + 4, 0);
+      const amrex::Real ax = xT * md.FAX * TwoPi;
+      const amrex::Real ay = xT * md.FAY * TwoPi;
+      const amrex::Real az = xT * md.FAZ * TwoPi;
+      // f0 = SxZX A0 - SxYX B0, f1 = SxXX A1 - CxZX B1, f2 = CxYX A2 - SxXX B2
+      P(6 * m + 0, j, k) = az * (md.ky / Ly) * CyZY * SzZZ;
+      P(6 * m + 1, j, k) = ay * (md.kz / Lz) * SyYY * CzYZ;
+      P(6 * m + 2, j, k) = ax * (md.kz / Lz) * SyXY * CzXZ;
+      P(6 * m + 3, j, k) = az * (md.kx / Lx) * SyZY * SzZZ;
+      P(6 * m + 4, j, k) = ay * (md.kx / Lx) * SyYY * SzYZ;
+      P(6 * m + 5, j, k) = ax * (md.ky / Ly) * CyXY * SzXZ;
+    });
+
   const amrex::Real rho_incompressible =
     (a_incompressible != 0) ? a_rho_incompressible : 0.0;
-  amrex::ParallelFor(
-    bx, AMREX_SPACEDIM,
-    [=] AMREX_GPU_DEVICE(int i, int j, int k, int n) noexcept {
-      const int ff_k = amrex::coarsen(k, ff_factor);
-      const int ff_j = amrex::coarsen(j, ff_factor);
-      const int ff_i = amrex::coarsen(i, ff_factor);
-
-      const amrex::Real zd =
-        (hz * (k - klo + 0.5) - ff_hz * (ff_k - ff_klo)) / ff_hz;
-      const amrex::Real yd =
-        (hy * (j - jlo + 0.5) - ff_hy * (ff_j - ff_jlo)) / ff_hy;
-      const amrex::Real xd =
-        (hx * (i - ilo + 0.5) - ff_hx * (ff_i - ff_ilo)) / ff_hx;
-
-      const amrex::Real ff00 = ffarr(ff_i, ff_j, ff_k, n) * (1. - xd) +
-                               ffarr(ff_i + 1, ff_j, ff_k, n) * xd;
-      const amrex::Real ff01 = ffarr(ff_i, ff_j, ff_k + 1, n) * (1. - xd) +
-                               ffarr(ff_i + 1, ff_j, ff_k + 1, n) * xd;
-      const amrex::Real ff10 = ffarr(ff_i, ff_j + 1, ff_k, n) * (1. - xd) +
-                               ffarr(ff_i + 1, ff_j + 1, ff_k, n) * xd;
-      const amrex::Real ff11 = ffarr(ff_i, ff_j + 1, ff_k + 1, n) * (1. - xd) +
-                               ffarr(ff_i + 1, ff_j + 1, ff_k + 1, n) * xd;
-      const amrex::Real ff = (ff00 * (1. - yd) + ff10 * yd) * (1. - zd) +
-                             (ff01 * (1. - yd) + ff11 * yd) * zd;
-
-      const amrex::Real r =
-        (rho_incompressible > 0.0) ? rho_incompressible : rho(i, j, k);
-      force(i, j, k, n) += r * ff;
-    });
+  if (!amrex::Gpu::inLaunchRegion()) {
+    // On CPU, the modes outside and the cells along x inside, which
+    // vectorizes; each cell sums the modes in the same order
+    const int nx = bx.length(0);
+    std::vector<amrex::Real> acc(3 * static_cast<std::size_t>(nx));
+    amrex::Real* a0 = acc.data();
+    amrex::Real* a1 = a0 + nx;
+    amrex::Real* a2 = a1 + nx;
+    for (int k = lo[2]; k <= hi[2]; ++k) {
+      for (int j = lo[1]; j <= hi[1]; ++j) {
+        std::fill(acc.begin(), acc.end(), 0.0);
+        for (int m = 0; m < nm; ++m) {
+          const amrex::Real p0 = P(6 * m + 0, j, k);
+          const amrex::Real p1 = P(6 * m + 1, j, k);
+          const amrex::Real p2 = P(6 * m + 2, j, k);
+          const amrex::Real p3 = P(6 * m + 3, j, k);
+          const amrex::Real p4 = P(6 * m + 4, j, k);
+          const amrex::Real p5 = P(6 * m + 5, j, k);
+          const amrex::Real* SxXX = &X(lo[0], 5 * m + 0, 0);
+          const amrex::Real* SxYX = &X(lo[0], 5 * m + 1, 0);
+          const amrex::Real* CxYX = &X(lo[0], 5 * m + 2, 0);
+          const amrex::Real* SxZX = &X(lo[0], 5 * m + 3, 0);
+          const amrex::Real* CxZX = &X(lo[0], 5 * m + 4, 0);
+          AMREX_PRAGMA_SIMD
+          for (int ii = 0; ii < nx; ++ii) {
+            a0[ii] += SxZX[ii] * p0 - SxYX[ii] * p1;
+            a1[ii] += SxXX[ii] * p2 - CxZX[ii] * p3;
+            a2[ii] += CxYX[ii] * p4 - SxXX[ii] * p5;
+          }
+        }
+        for (int ii = 0; ii < nx; ++ii) {
+          const int i = lo[0] + ii;
+          const amrex::Real r =
+            (rho_incompressible > 0.0) ? rho_incompressible : rho(i, j, k);
+          force(i, j, k, 0) += r * a0[ii];
+          force(i, j, k, 1) += r * a1[ii];
+          force(i, j, k, 2) += r * a2[ii];
+        }
+      }
+    }
+    return;
+  }
+  amrex::ParallelFor(bx, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+    amrex::Real f0 = 0.0;
+    amrex::Real f1 = 0.0;
+    amrex::Real f2 = 0.0;
+    for (int m = 0; m < nm; ++m) {
+      const amrex::Real SxXX = X(i, 5 * m + 0, 0);
+      const amrex::Real SxYX = X(i, 5 * m + 1, 0);
+      const amrex::Real CxYX = X(i, 5 * m + 2, 0);
+      const amrex::Real SxZX = X(i, 5 * m + 3, 0);
+      const amrex::Real CxZX = X(i, 5 * m + 4, 0);
+      f0 += SxZX * P(6 * m + 0, j, k) - SxYX * P(6 * m + 1, j, k);
+      f1 += SxXX * P(6 * m + 2, j, k) - CxZX * P(6 * m + 3, j, k);
+      f2 += CxYX * P(6 * m + 4, j, k) - SxXX * P(6 * m + 5, j, k);
+    }
+    const amrex::Real r =
+      (rho_incompressible > 0.0) ? rho_incompressible : rho(i, j, k);
+    force(i, j, k, 0) += r * f0;
+    force(i, j, k, 1) += r * f1;
+    force(i, j, k, 2) += r * f2;
+  });
+#endif
 }
 
 } // namespace pele::physics::turbforcing

@@ -24,7 +24,6 @@ struct TurbForcingParm
   int m_hack_lz = 0;
 
   // Tuned by Andrew Aspden, change at own risk!
-  int m_ff_factor = 4;
   int m_nmodes = 4;
   amrex::Real m_forcing_epsilon = 0.1; // suppress symmetry breaking modes
   int m_spectrum_type = 2;
