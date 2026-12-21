@@ -28,10 +28,14 @@
 # Results: OUT/times.csv (one row per run and profiled region: exclusive
 # time) and OUT/runs.csv (one row per run: status, total time, the steps
 # summed over the calls (CVODE on GPUs: the batch's; CVODE on CPUs and
-# ReactorRodas: the mean and the largest a cell), and the largest differences of the final state from the reference's: absolute over
-# the species, relative over the species whose largest value is above
-# MAJOR (default 1e-6: relative differences of trace species mean nothing),
-# and absolute in temperature). Logs in OUT/logs.
+# ReactorRodas: the mean and the largest a cell), the largest differences
+# of the final state from the reference's: absolute over the species,
+# relative over the species whose largest value is above MAJOR (default
+# 1e-6: relative differences of trace species mean nothing), and absolute
+# in temperature; then the memory: the device memory of the reactor's
+# profiled regions (TinyProfiler's "Device Memory Usage", the largest each
+# held, summed: GPUs; MiB), and the process's peak resident memory (MiB,
+# from /usr/bin/time where it has it)). Logs in OUT/logs.
 set -uo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -91,7 +95,32 @@ fuel_of() {
 times="$OUT/times.csv"
 runs="$OUT/runs.csv"
 echo "commit,mechanism,size,cells,solver,region,calls,seconds" > "$times"
-echo "commit,mechanism,size,cells,solver,status,total_seconds,steps,steps_max,species_abs_diff,major_species_rel_diff,major_species,temp_abs_diff" > "$runs"
+echo "commit,mechanism,size,cells,solver,status,total_seconds,steps,steps_max,species_abs_diff,major_species_rel_diff,major_species,temp_abs_diff,reactor_device_mib,max_rss_mib" > "$runs"
+
+# the peak resident memory: GNU time (-v, to a file) or BSD time (-l, in the
+# log), or none
+if /usr/bin/time -v true > /dev/null 2>&1; then
+  time_kind=gnu
+elif /usr/bin/time -l true > /dev/null 2>&1; then
+  time_kind=bsd
+else
+  time_kind=none
+fi
+
+# MiB of the reactor's regions in a log's "Device Memory Usage" table: the
+# MaxMem of each region named Pele::Reactor..., summed (a region counts what
+# is allocated in it, not in the regions it calls; the sum bounds the peak)
+device_mib() {
+  awk '
+    /^Device Memory Usage:/ {t = 1; next}
+    t && /Memory Usage:/ {t = 0}
+    t && $1 ~ /^Pele::Reactor/ && NF >= 6 {
+      v = $(NF - 1); u = $NF
+      f = (u == "GiB") ? 1024 : (u == "MiB") ? 1 : (u == "KiB") ? 1 / 1024 : 1 / 1048576
+      s += v * f; seen = 1
+    }
+    END {if (seen) printf "%.1f", s}' "$1"
+}
 
 for m in $MECHS; do
   # NUM_SPECIES is NUM_GAS_SPECIES + NUM_SURFACE_SPECIES
@@ -125,8 +154,19 @@ for m in $MECHS; do
       # shellcheck disable=SC2206 # ARGS splits into inputs
       [ -n "${ARGS:-}" ] && opts+=($ARGS)
       echo "== $tag"
-      (cd "$here/.." && $LAUNCH "$exe" inputs.3d_Array4 "${opts[@]}") > "$log" 2>&1
+      timer=()
+      case $time_kind in
+        gnu) timer=(/usr/bin/time -v -o "$log.time") ;;
+        bsd) timer=(/usr/bin/time -l) ;;
+      esac
+      (cd "$here/.." && $LAUNCH "${timer[@]}" "$exe" inputs.3d_Array4 "${opts[@]}") > "$log" 2>&1
       code=$?
+      case $time_kind in
+        gnu) rss=$(awk -F': ' '/Maximum resident set size/ {printf "%.1f", $2 / 1024}' "$log.time" 2>/dev/null) ;;
+        bsd) rss=$(awk '/maximum resident set size/ {printf "%.1f", $1 / 1048576}' "$log") ;;
+        *) rss="" ;;
+      esac
+      mem="$(device_mib "$log"),$rss"
       status=ok
       [ $code -ne 0 ] && status="exit_$code"
       seen=$(grep -m1 -oE 'Number of species in mech is [0-9]+' "$log" | awk '{print $NF}')
@@ -164,7 +204,7 @@ for m in $MECHS; do
             END {printf "%s,%s,%s,%s", a + 0, r + 0, v, t}')
         fi
       fi
-      echo "$commit,$m,$size,$cells,$name,$status,$total,$steps,$diff" >> "$runs"
+      echo "$commit,$m,$size,$cells,$name,$status,$total,$steps,$diff,$mem" >> "$runs"
     done
     if [ "$KEEP" != 1 ]; then
       rm -rf "$OUT"/plt/"${m}_${size}_"*
