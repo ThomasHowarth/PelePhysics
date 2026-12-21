@@ -4,7 +4,7 @@
 #include <AMReX_ParmParse.H>
 #include <AMReX_FArrayBox.H>
 #include <AMReX_Geometry.H>
-#include <MersenneTwister.H>
+#include <AMReX_GpuContainers.H>
 
 namespace pele::physics::turbforcing {
 
@@ -30,8 +30,6 @@ struct TurbForcingParm
   int m_spectrum_type = 2;
   int m_moderate_zero_modes = 1;
   int m_mode_start = 0;
-  static constexpr int m_array_size = 33;
-  static constexpr int m_num_fdarray = 17;
 
   // Andrew Aspden's reference values for forcing scales
   static constexpr amrex::Real m_flr = 2.64e-2;
@@ -52,23 +50,42 @@ struct TurbForcingParm
   amrex::Real m_freqMin;
   amrex::Real m_freqMax;
   amrex::Real m_freqDiff;
+  // the domain's lengths (Lz the forced period, with hack_lz)
+  amrex::Real m_Lx;
+  amrex::Real m_Ly;
+  amrex::Real m_Lz;
+};
 
-  // forcedata will contain num_fdarray arrays of size
-  // (0,0,0)(array_size-1,array_size-1,array_size-1)
-  amrex::Real* m_forcedata;
+// A forced Fourier mode: its wavenumbers (in periods per length), and the
+// frequency, translation angle, amplitudes and phases drawn for it
+struct Mode
+{
+  int kx;
+  int ky;
+  int kz;
+  // frequency and translation angle (time)
+  amrex::Real FTX;
+  amrex::Real TAT;
+  // amplitudes
+  amrex::Real FAX;
+  amrex::Real FAY;
+  amrex::Real FAZ;
+  // phases: FPab is the phase in direction b of the term of amplitude FAa
+  amrex::Real FPXX;
+  amrex::Real FPXY;
+  amrex::Real FPXZ;
+  amrex::Real FPYX;
+  amrex::Real FPYY;
+  amrex::Real FPYZ;
+  amrex::Real FPZX;
+  amrex::Real FPZY;
+  amrex::Real FPZZ;
 };
 
 struct TurbForcing
 {
 public:
   TurbForcing() = default;
-
-  ~TurbForcing() = default;
-  // Owns the forcing data (m_tfp.m_forcedata)
-  TurbForcing(const TurbForcing&) = delete;
-  TurbForcing& operator=(const TurbForcing&) = delete;
-  TurbForcing(TurbForcing&&) = delete;
-  TurbForcing& operator=(TurbForcing&&) = delete;
 
   // initialises the parameters
   void init(amrex::GeometryData const& geomdata);
@@ -87,6 +104,9 @@ public:
 
 private:
   TurbForcingParm m_tfp;
+  // the forced modes, in the order init() drew them, which is the order
+  // addTurbVelForces() sums them in
+  amrex::Gpu::DeviceVector<Mode> m_modes;
   bool m_turbforcing_initialized = false;
 };
 

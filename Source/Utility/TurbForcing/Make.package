@@ -1,5 +1,5 @@
-CEXE_headers += TurbForcing.H MersenneTwister.H
-CEXE_sources += TurbForcing.cpp MersenneTwister.cpp
+CEXE_headers += TurbForcing.H
+CEXE_sources += TurbForcing.cpp
 
 VPATH_LOCATIONS += $(PELE_PHYSICS_HOME)/Source/Utility/TurbForcing
 INCLUDE_LOCATIONS += $(PELE_PHYSICS_HOME)/Source/Utility/TurbForcing

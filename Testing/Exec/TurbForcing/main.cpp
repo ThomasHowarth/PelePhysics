@@ -13,6 +13,8 @@
 //   periodic image of the domain's.
 // - A uniform density gives the incompressible force, and the force is
 //   added to what the array holds; init() again gives the same field.
+// - A 16:1 domain, with more modes in z than the fixed-size tables the
+//   modes were once kept in could hold, gives a finite force.
 
 #include <AMReX.H>
 #include <AMReX_FArrayBox.H>
@@ -24,7 +26,10 @@
 
 #include "TestCheck.H"
 
+#include <cmath>
+#include <iomanip>
 #include <memory>
+#include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
@@ -198,9 +203,10 @@ check_reference(
       err = amrex::max(err, amrex::Math::abs(f(r.cell, n) - r.f[n]) / scale);
     }
   }
-  check(
-    err < 1.0e-10,
-    name + ": the reference values (err " + std::to_string(err) + ")");
+  std::ostringstream what;
+  what << name << ": the reference values (err " << std::scientific
+       << std::setprecision(1) << err << ")";
+  check(err < 1.0e-10, what.str());
 }
 
 } // namespace
@@ -341,6 +347,24 @@ main(int argc, char* argv[])
       const auto f2 = force(*again, geom, dom, bl, 0.0, 1, 1.2);
       check(
         max_diff(f2, incomp, dom) == 0.0, "init() again gives the same force");
+    }
+
+    amrex::Print() << "\nMore modes than the old tables held\n";
+    {
+      // 16:1: wavenumbers in z up to 64 (the tables held 32), with the
+      // symmetry-breaking modes between them
+      const auto long_geom = geometry(16.0, 8, 128);
+      const auto tf = make_forcing(long_geom, {});
+      const amrex::Box& ldom = long_geom.Domain();
+      const auto f = force(*tf, long_geom, ldom, tiles(ldom, 8), 0.37);
+      const auto fa = f.const_array();
+      bool finite = true;
+      amrex::Real fmax = 0.0;
+      amrex::LoopOnCpu(ldom, 3, [&](int i, int j, int k, int n) {
+        finite = finite && std::isfinite(fa(i, j, k, n));
+        fmax = amrex::max(fmax, amrex::Math::abs(fa(i, j, k, n)));
+      });
+      check(finite && fmax > 0.0, "16:1: a finite, non-zero force");
     }
 
     status = check.summary("TurbForcing");
