@@ -33,7 +33,14 @@ interleaved), GMRES preconditioned by cuSparse and by the CEPTR
 LU, and ReactorRodas (Rodas4P2 and Rodas5P; Rodas5P also with the cells in their
 order, and with four times the scratch for the matrices of the threads in
 flight, `rodas.gpu_scratch_mb`). Sizes (`SIZES`):
-16^3, 32^3 and 64^3 cells, one box, so one batch. `runs.csv` has the steps: of the
+16^3, 32^3 and 64^3 cells, one box, so one batch.
+
+CVODE's vectors on GPUs: `build.sh` builds each mechanism twice, with the
+species first (CYOrder, the GPUs' default: each unknown's values of
+neighbouring cells together, as the CEPTR factors are) and with the cell
+first (YCOrder, `PELE_CVODE_FORCE_YCORDER`, which cuSolver and cuSparse
+need). A solver whose name ends in `_yc` runs the YCOrder build: the CEPTR
+solvers run with both, to compare. `ORDERS=cy ./build.sh` builds one. `runs.csv` has the steps: of the
 batch for CVODE on GPUs, the mean and the largest a cell for ReactorRodas.
 
 ## CPU

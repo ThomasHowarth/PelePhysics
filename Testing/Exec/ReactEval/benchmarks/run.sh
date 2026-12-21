@@ -11,7 +11,9 @@
 #   SOLVERS  the solvers, name:input=value,input=value,... (defaults below):
 #            ReactEval's inputs for each, chem_integrator=ReactorCvode where
 #            none is given. The first is the reference the others are
-#            compared with
+#            compared with. A name ending in _yc or _cy runs the build of
+#            that vector order (build.sh's ORDERS), any other the backend's
+#            default: cy on GPUs, yc on CPUs
 #   NDT      the steps (default 30)
 #   LAUNCH   what launches each run (default none; gpu.sbatch sets srun)
 #   OUT      the results' directory (default results/<backend>-<date>)
@@ -44,15 +46,19 @@ cv=chem_integrator=ReactorCvode
 ro=chem_integrator=ReactorRodas
 if [ "$BACKEND" = cuda ]; then
   SIZES=${SIZES:-"16x16x16 32x32x32 64x64x64"}
-  SOLVERS=${SOLVERS:-"cusolver:$cv,cvode.solve_type=sparse_direct
+  default_order=cy
+  SOLVERS=${SOLVERS:-"cusolver_yc:$cv,cvode.solve_type=sparse_direct
     ceptr:$cv,cvode.solve_type=ceptr_direct
-    gmres_cusparse:$cv,cvode.solve_type=precGMRES,cvode.precond_type=cuSparse_simplified_AJacobian
+    ceptr_yc:$cv,cvode.solve_type=ceptr_direct
+    gmres_cusparse_yc:$cv,cvode.solve_type=precGMRES,cvode.precond_type=cuSparse_simplified_AJacobian
     gmres_ceptr:$cv,cvode.solve_type=precGMRES,cvode.precond_type=ceptr_simplified_AJacobian
+    gmres_ceptr_yc:$cv,cvode.solve_type=precGMRES,cvode.precond_type=ceptr_simplified_AJacobian
     rodas4p2:$ro,rodas.method=rodas4p2
     rodas5p:$ro,rodas.method=rodas5p
     rodas5p_unordered:$ro,rodas.method=rodas5p,rodas.order_cells=0
     rodas5p_scratch4g:$ro,rodas.method=rodas5p,rodas.gpu_scratch_mb=4096"}
 else
+  default_order=yc
   SIZES=${SIZES:-"8x8x16"}
   SOLVERS=${SOLVERS:-"dense:$cv,cvode.solve_type=denseAJ_direct
     ceptr:$cv,cvode.solve_type=ceptr_direct
@@ -84,8 +90,6 @@ echo "commit,mechanism,size,cells,solver,region,calls,seconds" > "$times"
 echo "commit,mechanism,size,cells,solver,status,total_seconds,steps,steps_max,species_abs_diff,major_species_rel_diff,major_species,temp_abs_diff" > "$runs"
 
 for m in $MECHS; do
-  exe="$bin/$m.ex"
-  [ -x "$exe" ] || { echo "missing $exe" >&2; continue; }
   # NUM_SPECIES is NUM_GAS_SPECIES + NUM_SURFACE_SPECIES
   nspec=$(awk '/^#define NUM_(GAS|SURFACE)_SPECIES [0-9]+/ {n += $3} END {print n}'     "$here/../../../../Mechanisms/$m/mechanism.H")
   for size in $SIZES; do
@@ -96,6 +100,13 @@ for m in $MECHS; do
     for spec in $SOLVERS; do
       name=${spec%%:*}
       inputs=${spec#*:}
+      case "$name" in
+        *_yc) order=yc ;;
+        *_cy) order=cy ;;
+        *) order=$default_order ;;
+      esac
+      exe="$bin/$m-$order.ex"
+      [ -x "$exe" ] || { echo "missing $exe" >&2; continue; }
       tag="${m}_${size}_${name}"
       log="$OUT/logs/$tag.log"
       plt="$OUT/plt/$tag"

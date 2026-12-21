@@ -220,6 +220,13 @@ ReactorRodas::integrate_device_impl(
   const bool pi_control = m_pi_control;
   int* counter = v_counter.data();
   const int max_steps = m_max_steps;
+  // The states stay cell first (y[c * neq + i]), not species first as
+  // CVODE's vectors on GPUs (CYOrder): a thread reads its cell's once and
+  // writes them once, and the queue hands the threads of a warp cells that
+  // are not neighbours, so a cell's values together take the fewest cache
+  // lines. The vectors a step works on are the thread's own arrays
+  // (rodas_integrate), which CUDA and HIP interleave across a warp's
+  // threads, and its matrices are interleaved here: both coalesce already.
   amrex::ParallelFor(nth, [=] AMREX_GPU_DEVICE(amrex::Long t) noexcept {
     const auto next = [=]() {
       const int c = amrex::Gpu::Atomic::Add(counter, 1);

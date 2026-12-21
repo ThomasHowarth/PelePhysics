@@ -3,6 +3,7 @@
 
 #include "AMReX_Sundials.H"
 #include "ReactorBase.H"
+#include "ReactorCvodeOrdering.H"
 #include "ReactorCvodeUtils.H"
 #include "ReactorCvodePreconditioner.H"
 #include "ReactorCvodeJacobian.H"
@@ -44,15 +45,6 @@
 #include <sunlinsol/sunlinsol_cusolversp_batchqr.h>
 #endif
 
-// CYOrder is faster on GPUs, but only works for cvode.solve_type=GMRES.
-// We default to CYOrder in the specific case below,
-// while defining PELE_CVODE_FORCE_YCORDER enables more solvers but less GMRES
-// performance.
-#if (!defined(AMREX_USE_GPU) || defined(PELE_USE_MAGMA)) && \
-  !defined(PELE_CVODE_FORCE_YCORDER)
-#define PELE_CVODE_FORCE_YCORDER
-#endif
-
 namespace pele::physics::reactions {
 
 class ReactorCvode : public ReactorBase::Register<ReactorCvode>
@@ -60,11 +52,8 @@ class ReactorCvode : public ReactorBase::Register<ReactorCvode>
 public:
   static std::string identifier() { return "ReactorCvode"; }
 
-#ifdef PELE_CVODE_FORCE_YCORDER
-  using Ordering = utils::YCOrder;
-#else
-  using Ordering = utils::CYOrder;
-#endif
+  // YCOrder or CYOrder (ReactorCvodeOrdering.H)
+  using Ordering = cvode::VectorOrdering;
 
   int init(int reactor_type, int ncells) override;
 
@@ -205,8 +194,8 @@ private:
                      << 100.0 * static_cast<amrex::Real>(LU::nnz) /
                           static_cast<amrex::Real>(LU::n * LU::n)
                      << " % of the dense matrix"
-                     << (LU::rank1 && m_reactor_type ==
-                                        ReactorTypes::e_reactor_type
+                     << (LU::rank1 &&
+                             m_reactor_type == ReactorTypes::e_reactor_type
                            ? ", and a rank-1 rest (constant volume)"
                            : "")
                      << "\n";

@@ -11,6 +11,7 @@
 #include <sundials/sundials_matrix.h>
 #include <sundials/sundials_nvector.h>
 #include "PelePhysics.H"
+#include "ReactorCvodeOrdering.H"
 #include "ReactorTypes.H"
 #include "SparseLU.H"
 #include "mechanism.H"
@@ -234,7 +235,52 @@ using SparseLUCellStride = SparseLUInterleaved;
 using SparseLUCellStride = SparseLUContiguous;
 #endif
 
-// J of each cell at y (YCOrder: rho Y then T, cell by cell), scaled to the
+// Unknown i of cell icell in CVODE's vectors (VectorOrdering): x[i * xs],
+// x the cell's first unknown, xs 1 with YCOrder (a cell's unknowns
+// together), the number of cells with CYOrder (interleaved, as the factors
+// are on GPUs, so that the threads' accesses coalesce)
+#ifdef PELE_CVODE_FORCE_YCORDER
+using SparseLUVectorStride = SparseLUContiguous;
+#else
+using SparseLUVectorStride = amrex::Long;
+#endif
+
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE amrex::Long
+sparse_lu_vector_offset(const int icell) noexcept
+{
+#ifdef PELE_CVODE_FORCE_YCORDER
+  return static_cast<amrex::Long>(icell) * (NUM_SPECIES + 1);
+#else
+  return icell;
+#endif
+}
+
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE SparseLUVectorStride
+sparse_lu_vector_stride([[maybe_unused]] const int ncells) noexcept
+{
+#ifdef PELE_CVODE_FORCE_YCORDER
+  return SparseLUVectorStride{};
+#else
+  return SparseLUVectorStride{ncells};
+#endif
+}
+
+// One cell's state from y, in its own contiguous array
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void
+sparse_lu_gather(
+  const amrex::Real* AMREX_RESTRICT y,
+  const int icell,
+  const int ncells,
+  amrex::Real* AMREX_RESTRICT yc) noexcept
+{
+  const amrex::Real* AMREX_RESTRICT y0 = y + sparse_lu_vector_offset(icell);
+  const auto xs = sparse_lu_vector_stride(ncells);
+  for (int i = 0; i < NUM_SPECIES + 1; ++i) {
+    yc[i] = y0[i * xs];
+  }
+}
+
+// J of each cell at y (rho Y then T, in VectorOrdering), scaled to the
 // system's variables (jacobian_scale), so that forming I - gamma J, which
 // CVODE asks for more often, needs no scaling. A J in the pattern of the
 // factors (LU::direct) takes their layout; otherwise each cell's is kept
@@ -257,17 +303,19 @@ sparse_lu_jacobian(
     const amrex::Long cell_stride = contiguous ? LU::nnz : 1;
     const amrex::Long u_stride = contiguous ? LU::n : 1;
     amrex::ParallelFor(ncells, [=] AMREX_GPU_DEVICE(int icell) noexcept {
+      amrex::Real yc[NUM_SPECIES + 1];
+      sparse_lu_gather(y, icell, ncells, yc);
       sparse_lu_jacobian_direct<LU>(
-        y + static_cast<amrex::Long>(icell) * LU::n, consP,
-        jac + icell * cell_stride,
+        yc, consP, jac + icell * cell_stride,
         u != nullptr ? u + icell * u_stride : nullptr, stride);
     });
   } else {
     amrex::ignore_unused(u);
     amrex::ParallelFor(ncells, [=] AMREX_GPU_DEVICE(int icell) noexcept {
+      amrex::Real yc[NUM_SPECIES + 1];
+      sparse_lu_gather(y, icell, ncells, yc);
       amrex::Real c[NUM_SPECIES];
-      const amrex::Real T = sparse_lu_concentrations(
-        y + static_cast<amrex::Long>(icell) * LU::n, c);
+      const amrex::Real T = sparse_lu_concentrations(yc, c);
       amrex::Real* J = jac + static_cast<amrex::Long>(icell) * LU::njac;
       LU::jacobian(J, c, T, consP);
       const int* row_ptr = LU::row_ptr();
@@ -401,13 +449,12 @@ sparse_lu_solve_cells(
   const amrex::Long cell_stride = contiguous ? LU::nnz : 1;
   const amrex::Long z_stride = contiguous ? LU::n : 1;
   amrex::ParallelFor(ncells, [=] AMREX_GPU_DEVICE(int icell) noexcept {
-    amrex::Real* xc = x + static_cast<amrex::Long>(icell) * LU::n;
-    sparse_lu_solve<LU>(
-      lu + icell * cell_stride, xc, b + static_cast<amrex::Long>(icell) * LU::n,
-      stride);
+    const amrex::Long v0 = sparse_lu_vector_offset(icell);
+    const auto xs = sparse_lu_vector_stride(ncells);
+    sparse_lu_solve<LU>(lu + icell * cell_stride, x + v0, b + v0, stride, xs);
     if (z != nullptr) {
       sparse_lu_rank1_solve<LU>(
-        z + icell * z_stride, xc, JacobianRank1V{}, stride);
+        z + icell * z_stride, x + v0, JacobianRank1V{}, stride, xs);
     }
   });
 }

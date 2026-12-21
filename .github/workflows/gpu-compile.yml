@@ -70,7 +70,7 @@ jobs:
           start=$(date +%s)
           status=0
           /usr/bin/time -v -o time.txt \
-            make -j"$jobs" DIM=3 TINY_PROFILE=TRUE PELE_CVODE_FORCE_YCORDER=TRUE \
+            make -j"$jobs" DIM=3 TINY_PROFILE=TRUE \
               Chemistry_Model=${{ matrix.mech }} ${{ matrix.backend.args }} \
               > build.log 2>&1 || status=$?
           end=$(date +%s)

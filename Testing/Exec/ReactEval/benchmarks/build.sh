@@ -31,8 +31,25 @@ case "$BACKEND" in
   cpu) args=(COMP="$COMP") ;;
   *) echo "BACKEND must be cuda or cpu" >&2; exit 1 ;;
 esac
-# the CEPTR solvers need YCOrder; TINY_PROFILE gives the times run.sh reads
-args+=(DIM=3 TINY_PROFILE=TRUE PELE_CVODE_FORCE_YCORDER=TRUE)
+# TINY_PROFILE gives the times run.sh reads
+args+=(DIM=3 TINY_PROFILE=TRUE)
+# CVODE's vector orders to build, each mechanism once for each (<mech>-<order>
+# .ex): cy (species first, GPUs' default; the CEPTR solvers and GMRES) and yc
+# (cell first, CPUs' default; every solver). On GPUs both by default, so that
+# run.sh compares them and runs cuSolver; on CPUs yc, cy to test it there
+if [ "$BACKEND" = cpu ]; then
+  ORDERS=${ORDERS:-yc}
+else
+  ORDERS=${ORDERS:-"cy yc"}
+fi
+order_args() {
+  case "$1:$BACKEND" in
+    yc:cpu | cy:cuda) ;;
+    yc:*) echo PELE_CVODE_FORCE_YCORDER=TRUE ;;
+    cy:*) echo PELE_CVODE_CYORDER=TRUE ;;
+    *) echo "ORDERS: cy or yc, not $1" >&2; exit 1 ;;
+  esac
+}
 variant=$BACKEND
 if [ "${PELE_BATCHED_EXP:-}" = TRUE ]; then
   args+=(PELE_BATCHED_EXP=TRUE)
@@ -54,13 +71,18 @@ echo "== SUNDIALS"
 make TPL "${args[@]}" -j"$JOBS" > "$out/tpl.log" 2>&1 || { tail -30 "$out/tpl.log"; exit 1; }
 
 for m in $MECHS; do
-  echo "== $m"
-  # one build directory per mechanism and backend: make does not rebuild
-  # the mechanism when only Chemistry_Model changes
-  rm -f Pele3d.*.ex
-  make -j"$JOBS" "${args[@]}" Chemistry_Model="$m" TMP_BUILD_DIR="tmp_bench_${variant}_$m" \
-    > "$out/build_$m.log" 2>&1 || { tail -30 "$out/build_$m.log"; exit 1; }
-  cp "$(ls -t Pele3d.*.ex | head -1)" "$out/$m.ex"
+  for order in $ORDERS; do
+    echo "== $m ($order)"
+    oargs=$(order_args "$order") || exit 1
+    # one build directory per mechanism, backend and order: make does not
+    # rebuild the mechanism when only Chemistry_Model changes
+    rm -f Pele3d.*.ex
+    # shellcheck disable=SC2086 # oargs is empty or one argument
+    make -j"$JOBS" "${args[@]}" $oargs Chemistry_Model="$m" \
+      TMP_BUILD_DIR="tmp_bench_${variant}_${m}_$order" \
+      > "$out/build_${m}_$order.log" 2>&1 || { tail -30 "$out/build_${m}_$order.log"; exit 1; }
+    cp "$(ls -t Pele3d.*.ex | head -1)" "$out/$m-$order.ex"
+  done
 done
 
 echo "== fcompare"
@@ -75,6 +97,7 @@ cp "$(ls -t ../../../Submodules/amrex/Tools/Plotfile/fcompare.*.ex | head -1)" "
   echo "batched_exp=${PELE_BATCHED_EXP:-FALSE}"
   [ "$BACKEND" = cuda ] && echo "cuda_arch=$CUDA_ARCH"
   echo "comp=$COMP"
+  echo "orders=$ORDERS"
   echo "built=$(date -u +%Y-%m-%dT%H:%MZ)"
 } > "$out/BUILD_INFO"
 echo "built in $out"

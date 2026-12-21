@@ -225,13 +225,10 @@ ReactorCvode::initCvode(
       "solve_type=sparse_direct only available with CUDA with YCOrder");
 #endif
   } else if (a_udata->solve_type == cvode::ceptrDirect) {
-#ifdef PELE_CVODE_FORCE_YCORDER
+    // with either ordering (ReactorCvodeOrdering.H)
     if (setCeptrDirect(a_A, a_LS, a_cvode_mem) != 0) {
       return (1);
     }
-#else
-    amrex::Abort("solve_type=ceptr_direct only available with YCOrder");
-#endif
   } else if (a_udata->solve_type == cvode::magmaDirect) {
 #if defined(PELE_USE_MAGMA) && defined(PELE_CVODE_FORCE_YCORDER)
     a_LS =
@@ -264,7 +261,7 @@ ReactorCvode::initCvode(
       return (1);
     }
   } else if (a_udata->solve_type == cvode::precGMRES) {
-#ifdef PELE_CVODE_FORCE_YCORDER
+    // CYOrder: with the CEPTR preconditioner only (checked below)
     a_LS = SUNLinSol_SPGMR(
       a_y, SUN_PREC_LEFT, 0, *amrex::sundials::The_Sundials_Context());
     if (utils::check_flag(static_cast<void*>(a_LS), "SUNLinSol_SPGMR", 0)) {
@@ -278,9 +275,6 @@ ReactorCvode::initCvode(
     if (utils::check_flag(&flag, "CVodeSetJacTimes", 1)) {
       return (1);
     }
-#else
-    amrex::Abort("solve_type=precGMRES only available with YCOrder");
-#endif
   }
 
   // Analytical Jac. data for direct solver: sparse/magma direct use the same
@@ -307,16 +301,11 @@ ReactorCvode::initCvode(
     amrex::Abort("precond_type=sparseSimpleAJack only available with YCOrder");
 #endif
   } else if (a_udata->precond_type == cvode::ceptrSimpleAJac) {
-#ifdef PELE_CVODE_FORCE_YCORDER
     flag = CVodeSetPreconditioner(
       a_cvode_mem, cvode::Precond_ceptr, cvode::PSolve_ceptr);
     if (utils::check_flag(&flag, "CVodeSetPreconditioner", 1)) {
       return (1);
     }
-#else
-    amrex::Abort(
-      "precond_type=ceptr_simplified_AJacobian only available with YCOrder");
-#endif
   }
 
   // CVODE runtime options
@@ -455,15 +444,12 @@ ReactorCvode::initCvode(
 #endif
 
   } else if (a_udata->solve_type == cvode::ceptrDirect) {
-#ifdef PELE_CVODE_FORCE_YCORDER
+    // with either ordering (ReactorCvodeOrdering.H)
     a_A = cvode::SUNMatrix_SparseLU(
       ncells, m_reactor_type, *amrex::sundials::The_Sundials_Context());
     if (setCeptrDirect(a_A, a_LS, a_cvode_mem) != 0) {
       return (1);
     }
-#else
-    amrex::Abort("solve_type=ceptr_direct only available with YCOrder");
-#endif
   } else if (a_udata->solve_type == cvode::GMRES) {
     // Create the GMRES linear solver object
     a_LS = SUNLinSol_SPGMR(
@@ -479,7 +465,7 @@ ReactorCvode::initCvode(
       return (1);
     }
   } else if (a_udata->solve_type == cvode::precGMRES) {
-#ifdef PELE_CVODE_FORCE_YCORDER
+    // CYOrder: with the CEPTR preconditioner only (checked below)
     // Create the GMRES linear solver object
     a_LS = SUNLinSol_SPGMR(
       a_y, SUN_PREC_LEFT, 0, *amrex::sundials::The_Sundials_Context());
@@ -492,9 +478,6 @@ ReactorCvode::initCvode(
     if (utils::check_flag(&flag, "CVodeSetLinearSolver", 1) != 0) {
       return (1);
     }
-#else
-    amrex::Abort("solve_type=precGMRES only available with YCOrder");
-#endif
   } else {
     amrex::Abort("Wrong choice of linear solver");
   }

@@ -1,4 +1,4 @@
-CEXE_headers += ReactorUtils.H ReactorTypes.H ReactorBase.H ReactorBDF.H ReactorBDFsolver.H ReactorRK64.H ReactorRodas.H ReactorArkode.H ReactorNull.H ReactorCvode.H ReactorCvodeUtils.H ReactorCvodePreconditioner.H ReactorCvodeJacobian.H ReactorCvodeCeptrLinSolver.H
+CEXE_headers += ReactorUtils.H ReactorTypes.H ReactorBase.H ReactorBDF.H ReactorBDFsolver.H ReactorRK64.H ReactorRodas.H ReactorArkode.H ReactorNull.H ReactorCvode.H ReactorCvodeUtils.H ReactorCvodePreconditioner.H ReactorCvodeJacobian.H ReactorCvodeCeptrLinSolver.H ReactorCvodeOrdering.H
 CEXE_sources += ReactorUtils.cpp ReactorBase.cpp ReactorBDF.cpp ReactorRK64.cpp ReactorRodas.cpp ReactorArkode.cpp ReactorNull.cpp ReactorCvode.cpp ReactorCvodePreconditioner.cpp ReactorCvodeJacobian.cpp ReactorCvodeCeptrLinSolver.cpp
 
 VPATH_LOCATIONS += $(PELE_PHYSICS_HOME)/Source/Reactions

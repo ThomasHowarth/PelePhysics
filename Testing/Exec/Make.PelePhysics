@@ -46,6 +46,10 @@ endif
 ifeq ($(PELE_CVODE_FORCE_YCORDER), TRUE)
   DEFINES += -DPELE_CVODE_FORCE_YCORDER
 endif
+# CYOrder in a CPU build, to test it without a GPU (ReactorCvodeOrdering.H)
+ifeq ($(PELE_CVODE_CYORDER), TRUE)
+  DEFINES += -DPELE_CVODE_CYORDER
+endif
 
 # EOS
 # Both Fortran and cpp can be loaded for EOS
