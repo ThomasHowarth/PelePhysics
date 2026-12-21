@@ -91,7 +91,7 @@ and only the increment computed by the integrator is added back to the unclipped
 
 With ``ode.verbose`` larger than zero, the reactors print their options during initialization; with a value larger than one, ``ReactorCvode`` and ``ReactorArkode`` also print the solver statistics after each integration.
 
-For ``ReactorCvode`` and ``ReactorArkode``, the absolute tolerance is a vector with one entry per unknown. By default, all entries are equal to ``ode.atol``.
+For ``ReactorCvode``, ``ReactorArkode`` and ``ReactorRodas``, the absolute tolerance is a vector with one entry per unknown. By default, all entries are equal to ``ode.atol``.
 An application can also provide `typical values` of the species partial densities and of the temperature through the ``set_typ_vals_ode`` function of the reactor,
 which takes a vector of size ``NUM_SPECIES + 1`` with the temperature in the last entry. In this case, the absolute tolerance of each unknown is its typical value multiplied by ``ode.atol``,
 which then acts as a relative factor. The typical values are not used by the other reactors.
