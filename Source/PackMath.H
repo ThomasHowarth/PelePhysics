@@ -389,7 +389,10 @@ exp_array(const R* x, R* y, const int n) noexcept
 // each where it is. Opt-in: on an Apple M3 (NUIGalway), productionRate alone
 // took 10% less time, but each right-hand side of the CVODE solve 7% more,
 // where the scalar exps overlap the work around them.
-#if defined(PELE_HAS_PACKS) && defined(PELE_BATCHED_EXP)
+// The batches copy amrex::Real arrays into packs of doubles: not in single
+// precision.
+#if defined(PELE_HAS_PACKS) && defined(PELE_BATCHED_EXP) && \
+  !defined(AMREX_USE_FLOAT)
 #define PELE_EXP_BATCHES
 #define PELE_KEXP(i, x) (pele::physics::pack::is_pack<R> ? exp(x) : kexp[i])
 #else

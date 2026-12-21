@@ -151,7 +151,6 @@ void
 ReactorRodas::integrate(
   const int ncells, const Load& load, const Store& store, const amrex::Real dt)
 {
-  reset_stats();
   // the queue: the fastest-moving cells first (rodas_activity)
   std::vector<int> order(ncells);
   std::iota(order.begin(), order.end(), 0);
@@ -272,7 +271,10 @@ ReactorRodas::integrate_device_impl(
 
 void
 ReactorRodas::finish_device(
-  const int ncells, const RodasCellStats* d_stats, const amrex::Real* d_y)
+  Totals& tot,
+  const int ncells,
+  const RodasCellStats* d_stats,
+  const amrex::Real* d_y) const
 {
   std::vector<RodasCellStats> h_stats(ncells);
   amrex::Gpu::copy(
@@ -284,30 +286,24 @@ ReactorRodas::finish_device(
       const amrex::Real* p = d_y + static_cast<amrex::Long>(c) * neq;
       amrex::Gpu::copy(amrex::Gpu::deviceToHost, p + NUM_SPECIES, p + neq, &T);
     }
-    finish_cell(T, h_stats[c]);
+    finish_cell(tot, T, h_stats[c]);
   }
 }
 #endif
 
 void
-ReactorRodas::reset_stats()
-{
-  m_ncells = m_steps = m_rejects = m_zero_pivots = m_nfe = m_nje = 0;
-  m_steps_max = m_steps_min = 0;
-}
-
-void
-ReactorRodas::finish_cell(const amrex::Real T, const RodasCellStats& s)
+ReactorRodas::finish_cell(
+  Totals& tot, const amrex::Real T, const RodasCellStats& s) const
 {
   const long steps = s.steps;
-  m_steps_min = m_ncells == 0 ? steps : std::min(m_steps_min, steps);
-  m_steps_max = std::max(m_steps_max, steps);
-  ++m_ncells;
-  m_steps += s.steps;
-  m_rejects += s.rejects;
-  m_zero_pivots += s.zero_pivots;
-  m_nfe += s.nfe;
-  m_nje += s.nje;
+  tot.steps_min = tot.ncells == 0 ? steps : std::min(tot.steps_min, steps);
+  tot.steps_max = std::max(tot.steps_max, steps);
+  ++tot.ncells;
+  tot.steps += s.steps;
+  tot.rejects += s.rejects;
+  tot.zero_pivots += s.zero_pivots;
+  tot.nfe += s.nfe;
+  tot.nje += s.nje;
   if (s.failed) {
     std::string msg =
       "ReactorRodas: a cell's integration stopped after " +
@@ -323,27 +319,27 @@ ReactorRodas::finish_cell(const amrex::Real T, const RodasCellStats& s)
 }
 
 void
-ReactorRodas::print_stats() const
+ReactorRodas::print_stats(const Totals& tot) const
 {
-  if (m_ncells == 0) {
+  if (tot.ncells == 0) {
     return;
   }
-  const auto mean = [this](const long v) {
-    return static_cast<double>(v) / static_cast<double>(m_ncells);
+  const auto mean = [&tot](const long v) {
+    return static_cast<double>(v) / static_cast<double>(tot.ncells);
   };
   amrex::Print() << (m_method == Method::rodas4p2 ? "RODAS4P2" : "RODAS5P")
-                 << " statistics over " << m_ncells
+                 << " statistics over " << tot.ncells
                  << " cells (total, mean a cell):\n"
-                 << "  steps                " << m_steps << "  "
-                 << mean(m_steps) << " (min " << m_steps_min << ", max "
-                 << m_steps_max << ")\n"
-                 << "  error test failures  " << m_rejects << "  "
-                 << mean(m_rejects) << "\n"
-                 << "  zero pivots          " << m_zero_pivots << "  "
-                 << mean(m_zero_pivots) << "\n"
-                 << "  RHS evaluations      " << m_nfe << "  " << mean(m_nfe)
+                 << "  steps                " << tot.steps << "  "
+                 << mean(tot.steps) << " (min " << tot.steps_min << ", max "
+                 << tot.steps_max << ")\n"
+                 << "  error test failures  " << tot.rejects << "  "
+                 << mean(tot.rejects) << "\n"
+                 << "  zero pivots          " << tot.zero_pivots << "  "
+                 << mean(tot.zero_pivots) << "\n"
+                 << "  RHS evaluations      " << tot.nfe << "  " << mean(tot.nfe)
                  << "\n"
-                 << "  Jacobian evaluations " << m_nje << "  " << mean(m_nje)
+                 << "  Jacobian evaluations " << tot.nje << "  " << mean(tot.nje)
                  << "\n";
 }
 
@@ -363,10 +359,10 @@ ReactorRodas::react(
 )
 {
   BL_PROFILE("Pele::ReactorRodas::react()");
+  Totals tot;
   constexpr int neq = NUM_SPECIES + 1;
 #ifdef AMREX_USE_GPU
   // the data are on the host: to the device and back
-  reset_stats();
   const amrex::Long nc = ncells;
   amrex::Gpu::DeviceVector<amrex::Real> v_y(nc * neq);
   amrex::Gpu::DeviceVector<amrex::Real> v_src(nc * NUM_SPECIES);
@@ -385,7 +381,7 @@ ReactorRodas::react(
   for (int c = 0; c < ncells; ++c) {
     rX_in[c] += dt_react * rX_src_in[c];
   }
-  finish_device(ncells, v_stats.data(), v_y.data());
+  finish_device(tot, ncells, v_stats.data(), v_y.data());
 #else
   const auto load = [&](const int c, RodasCell& d) {
     const amrex::Long c0 = c;
@@ -397,19 +393,19 @@ ReactorRodas::react(
     [&](const int c, const amrex::Real* y, const RodasCellStats& s) {
       std::copy_n(y, neq, rY_in + static_cast<amrex::Long>(c) * neq);
       rX_in[c] += dt_react * rX_src_in[c];
-      finish_cell(y[NUM_SPECIES], s);
+      finish_cell(tot, y[NUM_SPECIES], s);
     };
   integrate(ncells, load, store, dt_react);
 #endif
   if (verbose > 1) {
-    print_stats();
+    print_stats(tot);
   }
 #ifdef MOD_REACTOR
   time += dt_react;
 #else
   amrex::ignore_unused(time);
 #endif
-  return ncells > 0 ? static_cast<int>(m_nfe / ncells) : 0;
+  return ncells > 0 ? static_cast<int>(tot.nfe / ncells) : 0;
 }
 
 int
@@ -431,10 +427,10 @@ ReactorRodas::react(
 )
 {
   BL_PROFILE("Pele::ReactorRodas::react()");
+  Totals tot;
 #ifdef AMREX_USE_GPU
   // every cell of the box, as ReactorCvode on GPUs (the mask is not used)
   amrex::ignore_unused(mask);
-  reset_stats();
   constexpr int neq = NUM_SPECIES + 1;
   const int ncells = static_cast<int>(box.numPts());
   const amrex::Long nc = ncells;
@@ -459,7 +455,7 @@ ReactorRodas::react(
   unflatten(
     box, ncells, rY_in, T_in, rEner_in, rEner_src_in, FC_in, v_y.data(),
     v_e.data(), d_nfe, dt_react);
-  finish_device(ncells, d_stats, v_y.data());
+  finish_device(tot, ncells, d_stats, v_y.data());
 #else
   // the cells to integrate (mask -1: none)
   std::vector<amrex::IntVect> cells;
@@ -495,20 +491,20 @@ ReactorRodas::react(
       if (s.failed) {
         FC_in(i, j, k, 0) = -static_cast<amrex::Real>(nfe) - 1.0;
       }
-      finish_cell(y[NUM_SPECIES], s);
+      finish_cell(tot, y[NUM_SPECIES], s);
     };
   const int ncells = static_cast<int>(cells.size());
   integrate(ncells, load, store, dt_react);
 #endif
   if (verbose > 1) {
-    print_stats();
+    print_stats(tot);
   }
 #ifdef MOD_REACTOR
   time += dt_react;
 #else
   amrex::ignore_unused(time);
 #endif
-  return ncells > 0 ? static_cast<int>(m_nfe / ncells) : 0;
+  return ncells > 0 ? static_cast<int>(tot.nfe / ncells) : 0;
 }
 
 } // namespace pele::physics::reactions

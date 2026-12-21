@@ -157,7 +157,7 @@ struct RodasCellStats
 {
   int steps = 0;       // accepted steps
   int rejects = 0;     // rejected by the error test
-  int zero_pivots = 0; // attempts stopped by a zero pivot (in any lane)
+  int zero_pivots = 0; // attempts stopped by a zero pivot (its own)
   int nfe = 0;         // right-hand side evaluations
   int nje = 0;         // Jacobian evaluations (and factorisations)
   bool failed = false; // stopped before the end (too many steps, h too small)
@@ -442,7 +442,7 @@ rodas_integrate(
       for (int w = 0; w < W; ++w) {
         if (fresh[w]) {
           h[w] = (d0[w] > 1e-5 && d1[w] > 1e-5)
-                   ? amrex::min(dt, 0.01 * d0[w] / d1[w])
+                   ? amrex::min<amrex::Real>(dt, 0.01 * d0[w] / d1[w])
                    : dt;
           fresh[w] = false;
         }
@@ -493,10 +493,14 @@ rodas_integrate(
         sparse_lu_rank1_factor<LU, R>(A, z, cvode::JacobianRank1V{}, stride);
     }
     if (singular != 0) {
+      // the lanes whose pivot was zero try a smaller step; the others, which
+      // the factorization stopped with, the same again
       for (int w = 0; w < W; ++w) {
-        ++stats[w].zero_pivots;
-        h[w] = 0.25 * hs[w];
-        rejected[w] = true;
+        if (((singular >> w) & 1) != 0) {
+          ++stats[w].zero_pivots;
+          h[w] = 0.25 * hs[w];
+          rejected[w] = true;
+        }
       }
       need_f0 = false;
     } else {
@@ -550,7 +554,7 @@ rodas_integrate(
         const amrex::Real e = amrex::max<amrex::Real>(err[w], 1e-10);
         amrex::Real fac = 0.9 * std::pow(e, -q);
         if (ok && pi_control && err_acc[w] > 0.0) {
-          fac = amrex::min(
+          fac = amrex::min<amrex::Real>(
             fac, 0.9 * (hs[w] / h_acc[w]) * std::pow(err_acc[w] / (e * e), q));
         }
         fac = amrex::min<amrex::Real>(6.0, amrex::max<amrex::Real>(0.2, fac));
@@ -743,11 +747,22 @@ private:
     const Store& store,
     amrex::Real dt);
 
+  // The statistics over the cells of one react() call: its own, since
+  // react() may run for several boxes at once (OpenMP threads)
+  struct Totals
+  {
+    long ncells{0}, steps{0}, rejects{0}, zero_pivots{0}, nfe{0}, nje{0},
+      steps_max{0}, steps_min{0};
+  };
+
 #ifdef AMREX_USE_GPU
-  // The statistics of the cells integrated on the device, added to the
-  // totals (failures reported)
+  // The statistics of the cells integrated on the device, added to tot
+  // (failures reported)
   void finish_device(
-    int ncells, const RodasCellStats* d_stats, const amrex::Real* d_y);
+    Totals& tot,
+    int ncells,
+    const RodasCellStats* d_stats,
+    const amrex::Real* d_y) const;
 #endif
 
   // Integrate ncells cells (load and store as rodas_integrate's), with the
@@ -756,16 +771,15 @@ private:
   void
   integrate(int ncells, const Load& load, const Store& store, amrex::Real dt);
 
-  // The result of one cell: its statistics added to the totals, and a
-  // failure reported
-  void finish_cell(amrex::Real T, const RodasCellStats& stats);
-
-  void reset_stats();
+  // The result of one cell: its statistics added to tot, and a failure
+  // reported
+  void
+  finish_cell(Totals& tot, amrex::Real T, const RodasCellStats& stats) const;
 
   // The cells integrated together
   int pack_width() const;
 
-  void print_stats() const;
+  void print_stats(const Totals& tot) const;
 
   amrex::Real relTol{1e-6};
   amrex::Real absTol{1e-10};
@@ -790,10 +804,6 @@ private:
   utils::FlattenOps<Ordering> flatten_ops;
   int m_reactor_type{0};
   bool m_clean_init_massfrac{false};
-
-  // Totals over the cells of one react() call (verbose > 1)
-  long m_ncells{0}, m_steps{0}, m_rejects{0}, m_zero_pivots{0}, m_nfe{0},
-    m_nje{0}, m_steps_max{0}, m_steps_min{0};
 };
 } // namespace pele::physics::reactions
 #endif

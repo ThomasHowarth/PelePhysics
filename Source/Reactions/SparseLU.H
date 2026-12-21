@@ -50,18 +50,18 @@ sparse_lu_one() noexcept
   }
 }
 
-// Whether x is zero: for a pack of cells (a vector type, T below), whether
-// any of its cells' is
+// The cells of x that are zero, a bit each (bit k: cell k of a pack of
+// cells, a vector type, T below; bit 0 for a number): 0 when none is
 template <typename T>
-AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE bool
-sparse_lu_any_zero(const T& x) noexcept
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE int
+sparse_lu_zero_lanes(const T& x) noexcept
 {
   if constexpr (std::is_arithmetic_v<T>) {
-    return x == 0.0;
+    return x == 0.0 ? 1 : 0;
   } else {
-    bool zero = false;
+    int zero = 0;
     for (int k = 0; k < static_cast<int>(sizeof(T) / sizeof(x[0])); ++k) {
-      zero = zero || x[k] == 0.0;
+      zero |= (x[k] == 0.0 ? 1 : 0) << k;
     }
     return zero;
   }
@@ -69,7 +69,9 @@ sparse_lu_any_zero(const T& x) noexcept
 
 // Factor A (the values of Pattern's layout, entry s at A[s * stride]) in
 // place: the multipliers below the diagonal, the upper factor above it and
-// the inverse of each pivot on it. Returns 0, or 1 when a pivot is zero.
+// the inverse of each pivot on it. Returns 0, or, when a pivot is zero, the
+// cells whose pivot it is (sparse_lu_zero_lanes: 1 for one cell), the
+// factorization left unfinished.
 // Each row is eliminated through the pattern in place, at the positions of
 // Pattern::update_pos, then, in the dense block, with row operations on its
 // contiguous entries.
@@ -77,7 +79,7 @@ sparse_lu_any_zero(const T& x) noexcept
 // T is T, or a pack of cells: a vector type (GCC and Clang vector
 // extensions) of W values, entry s of W cells, so that each operation does
 // the W cells' (the patterns' indices are the same for all). A zero pivot in
-// any of them is a zero pivot.
+// any of them stops the factorization.
 template <
   typename Pattern,
   typename T = amrex::Real,
@@ -160,8 +162,8 @@ sparse_lu_factor(T* AMREX_RESTRICT A, const Stride stride = Stride{}) noexcept
       }
     }
     const auto d = diag[i] * stride;
-    if (sparse_lu_any_zero(A[d])) {
-      return 1;
+    if (const int zero = sparse_lu_zero_lanes(A[d]); zero != 0) {
+      return zero;
     }
     A[d] = sparse_lu_one<T>() / A[d];
   }
@@ -295,8 +297,9 @@ sparse_lu_solve(
 //
 // sparse_lu_rank1_factor: z holds w on entry (unknown i at z[i * stride],
 // as the factors' entries); on return z / (1 - v.z), which is all the
-// solves need. v(i) gives v's unknown i. Returns 0, or 1 when 1 - v.z is
-// zero (M singular): as a zero pivot.
+// solves need. v(i) gives v's unknown i. Returns 0, or, when 1 - v.z is
+// zero (M singular), the cells whose it is, as sparse_lu_factor's zero
+// pivots.
 template <
   typename Pattern,
   typename T = amrex::Real,
@@ -317,8 +320,8 @@ sparse_lu_rank1_factor(
   for (int i = 0; i < Pattern::n; ++i) {
     d -= v(i) * z[i * stride];
   }
-  if (sparse_lu_any_zero(d)) {
-    return 1;
+  if (const int zero = sparse_lu_zero_lanes(d); zero != 0) {
+    return zero;
   }
   const T s = sparse_lu_one<T>() / d;
   for (int i = 0; i < Pattern::n; ++i) {

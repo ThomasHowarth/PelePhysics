@@ -373,7 +373,9 @@ check_lu(
   // the rank-1 rest's u (from jacobian_lu), and v: 1 in the species columns
   constexpr bool has_rank1 = LU::rank1;
   const bool rank1 = has_rank1 && consP == 0;
-  const auto v = [](const int i) { return i < NUM_SPECIES ? 1.0 : 0.0; };
+  const auto v = [](const int i) {
+    return i < NUM_SPECIES ? amrex::Real(1) : amrex::Real(0);
+  };
   std::vector<amrex::Real> u(N, 0.0);
   // M = I - gamma J, row-major, and in the LU layout
   std::vector<long double> M(N * N);
@@ -399,7 +401,7 @@ check_lu(
     std::vector<double> jmax(N, 0.0);
     for (int m = 0; m < N; ++m) {
       for (int k = 0; k < N; ++k) {
-        jmax[m] = std::max(jmax[m], std::abs(J[k * N + m]));
+        jmax[m] = std::max<double>(jmax[m], std::abs(J[k * N + m]));
       }
     }
     for (int m = 0; m < N; ++m) {

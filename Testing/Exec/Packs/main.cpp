@@ -151,7 +151,7 @@ worst_difference(
       double size = 1.0;
       double diff = 0.0;
       for (int k = 0; k < NV; ++k) {
-        size = std::max(size, std::abs(ref[k]));
+        size = std::max<double>(size, std::abs(ref[k]));
         const double d = std::abs(out[k][l] - ref[k]);
         diff = std::isnan(d) ? std::numeric_limits<double>::infinity()
                              : std::max(diff, d);
