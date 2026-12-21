@@ -189,11 +189,11 @@ check_reference(
   const auto geom = geometry(lz, NX, nz);
   const auto tf = make_forcing(geom, opts);
   const amrex::Real* dx = geom.CellSize();
-  const amrex::Real half = 0.5;
   const amrex::RealBox shifted(
-    {-half * dx[0], -half * dx[1], -half * dx[2]},
-    {amrex::Real(1.0) - half * dx[0], amrex::Real(1.0) - half * dx[1],
-     lz - half * dx[2]});
+    {amrex::Real(-0.5) * dx[0], amrex::Real(-0.5) * dx[1],
+     amrex::Real(-0.5) * dx[2]},
+    {1 - amrex::Real(0.5) * dx[0], 1 - amrex::Real(0.5) * dx[1],
+     lz - amrex::Real(0.5) * dx[2]});
   const amrex::Geometry corners(geom.Domain(), shifted, 0, {1, 1, 1});
   // the fields are O(1-100); the tolerance allows for other compilers' and
   // devices' sin and cos, the seed and the modes change them by O(1)

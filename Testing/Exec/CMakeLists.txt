@@ -316,7 +316,7 @@ if(PELE_DIM EQUAL 3)
 
   # TurbForcing: the force against the code's values before its refactor
   # (the seed and the modes), and the same on any boxes (unaligned, with
-  # ghost cells, ff_factor larger than the tiles)
+  # ghost cells)
   pele_test_exe(TurbForcing TurbForcing pp_gammalaw)
   pele_test_run(TurbForcing TurbForcing inputs)
   pele_cover(TurbForcing)
