@@ -264,6 +264,10 @@ rodas_jacobian(
   }
 }
 
+// The absolute tolerance of each unknown (rho Y then T): ode.atol, times
+// the typical values where they are set (set_typ_vals_ode), as CVODE's
+using RodasAtol = amrex::GpuArray<amrex::Real, NUM_SPECIES + 1>;
+
 // The data of one cell for rodas_integrate: its state (rho Y then T), and its
 // sources, constant over dt
 struct RodasCell
@@ -282,7 +286,7 @@ AMREX_GPU_HOST_DEVICE inline amrex::Real
 rodas_activity(
   const RodasCell& d,
   const amrex::Real rtol,
-  const amrex::Real atol,
+  const RodasAtol& atol,
   const int reactor_type)
 {
   constexpr int n = NUM_SPECIES + 1;
@@ -290,7 +294,7 @@ rodas_activity(
   rodas_rhs<amrex::Real>(d.y, f, d.rYsrc, d.rhoesrc, reactor_type);
   amrex::Real s = 0.0;
   for (int i = 0; i < n; ++i) {
-    const amrex::Real q = f[i] / (rtol * std::abs(d.y[i]) + atol);
+    const amrex::Real q = f[i] / (rtol * std::abs(d.y[i]) + atol[i]);
     s += q * q;
   }
   return std::sqrt(s / n);
@@ -308,7 +312,7 @@ rodas_activity(
 // keeps J; rodas_matrix_size() values each.
 //
 // Errors are measured as CVODE's: the weighted RMS norm, weights 1 / (rtol
-// |y_i| + atol), with |y_i| the larger of the step's start and end values
+// |y_i| + atol_i), with |y_i| the larger of the step's start and end values
 // (Hairer and Wanner's choice).
 template <
   typename Method,
@@ -325,7 +329,7 @@ rodas_integrate(
   const amrex::Real dt,
   const int reactor_type,
   const amrex::Real rtol,
-  const amrex::Real atol,
+  const RodasAtol& atol,
   const int max_steps,
   const bool pi_control,
   R* AMREX_RESTRICT A,
@@ -396,7 +400,7 @@ rodas_integrate(
       if (yb != nullptr) {
         ymax = pk::max(ymax, pk::max(yb[i], -yb[i]));
       }
-      const R q = v[i] / (rtol * ymax + atol);
+      const R q = v[i] / (rtol * ymax + atol[i]);
       s += q * q;
     }
     for (int w = 0; w < W; ++w) {
@@ -780,6 +784,9 @@ private:
   int pack_width() const;
 
   void print_stats(const Totals& tot) const;
+
+  // The absolute tolerances (RodasAtol)
+  RodasAtol atol_values() const;
 
   amrex::Real relTol{1e-6};
   amrex::Real absTol{1e-10};

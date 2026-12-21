@@ -68,11 +68,6 @@ ReactorRodas::init(int reactor_type, int /*ncells*/)
   pp.query("rtol", relTol);
   pp.query("atol", absTol);
   pp.query("clean_init_massfrac", m_clean_init_massfrac);
-  int use_typ_vals = 0;
-  pp.query("use_typ_vals", use_typ_vals);
-  if (use_typ_vals != 0) {
-    amrex::Abort("ReactorRodas: ode.use_typ_vals is not supported yet");
-  }
   amrex::ParmParse pr("rodas");
   pr.query("max_steps", m_max_steps);
   pr.query("abort_on_failure", m_abort_on_failure);
@@ -129,12 +124,13 @@ ReactorRodas::integrate_impl(
   const int ncells = static_cast<int>(order.size());
   int counter = 0;
   const auto next = [&]() { return counter < ncells ? order[counter++] : -1; };
+  const RodasAtol atol = atol_values();
   const auto run = [&](auto r) {
     using R = decltype(r);
     std::vector<R> A(rodas_matrix_size());
     std::vector<R> Jk(rodas_matrix_size());
     rodas_integrate<Method, R>(
-      next, load, store, dt, m_reactor_type, relTol, absTol, m_max_steps,
+      next, load, store, dt, m_reactor_type, relTol, atol, m_max_steps,
       m_pi_control, A.data(), Jk.data());
   };
 #ifdef PELE_RODAS_PACKS
@@ -156,10 +152,11 @@ ReactorRodas::integrate(
   std::iota(order.begin(), order.end(), 0);
   if (m_order_cells && ncells > 1) {
     std::vector<amrex::Real> key(ncells);
+    const RodasAtol atol = atol_values();
     RodasCell d;
     for (int c = 0; c < ncells; ++c) {
       load(c, d);
-      key[c] = rodas_activity(d, relTol, absTol, m_reactor_type);
+      key[c] = rodas_activity(d, relTol, atol, m_reactor_type);
     }
     order = order_by_key(key);
   }
@@ -198,7 +195,7 @@ ReactorRodas::integrate_device_impl(
   constexpr int neq = NUM_SPECIES + 1;
   const int reactor_type = m_reactor_type;
   const amrex::Real rtol = relTol;
-  const amrex::Real atol = absTol;
+  const RodasAtol atol = atol_values();
   // The queue: the fastest-moving cells first (rodas_activity), sorted on
   // the host
   amrex::Gpu::DeviceVector<int> v_order(ncells);
@@ -318,6 +315,17 @@ ReactorRodas::finish_cell(
   }
 }
 
+RodasAtol
+ReactorRodas::atol_values() const
+{
+  // as utils::set_sundials_solver_tols: typical values set when the first is
+  RodasAtol atol;
+  for (int i = 0; i < NUM_SPECIES + 1; ++i) {
+    atol[i] = m_typ_vals[0] > 0.0 ? m_typ_vals[i] * absTol : absTol;
+  }
+  return atol;
+}
+
 void
 ReactorRodas::print_stats(const Totals& tot) const
 {
@@ -337,10 +345,10 @@ ReactorRodas::print_stats(const Totals& tot) const
                  << mean(tot.rejects) << "\n"
                  << "  zero pivots          " << tot.zero_pivots << "  "
                  << mean(tot.zero_pivots) << "\n"
-                 << "  RHS evaluations      " << tot.nfe << "  " << mean(tot.nfe)
-                 << "\n"
-                 << "  Jacobian evaluations " << tot.nje << "  " << mean(tot.nje)
-                 << "\n";
+                 << "  RHS evaluations      " << tot.nfe << "  "
+                 << mean(tot.nfe) << "\n"
+                 << "  Jacobian evaluations " << tot.nje << "  "
+                 << mean(tot.nje) << "\n";
 }
 
 int
