@@ -6,8 +6,14 @@
 #   BACKEND  cuda (default) or cpu
 #   MECHS    the mechanisms (default: drm19 grimech30 dodecane_lu NUIGalway
 #            isooctane_lu)
-#   SIZES    the boxes, nx x ny x nz (default on GPUs 16x16x16 32x32x32
+#   SIZES    the domains, nx x ny x nz (default on GPUs 16x16x16 32x32x32
 #            64x64x64, on CPUs 8x8x16)
+#   MGS      the boxes' largest side (max_grid_size; default: the domain's,
+#            one box). Over MPI each rank integrates its boxes
+#   MPI, OMP TRUE runs build.sh's build of that name (bin/<variant>-mpi,
+#            -omp)
+#   TIME     0: no peak resident memory (/usr/bin/time; over MPI each rank
+#            would write it)
 #   SOLVERS  the solvers, name:input=value,input=value,... (defaults below):
 #            ReactEval's inputs for each, chem_integrator=ReactorCvode where
 #            none is given. The first is the reference the others are
@@ -48,6 +54,8 @@ MAJOR=${MAJOR:-1e-6}
 variant=$BACKEND
 [ -n "${TARGET:-}" ] && variant=$BACKEND-$TARGET
 [ "${PELE_BATCHED_EXP:-}" = TRUE ] && variant=$variant-batched
+[ "${MPI:-}" = TRUE ] && variant=$variant-mpi
+[ "${OMP:-}" = TRUE ] && variant=$variant-omp
 bin="$here/bin/$variant"
 cv=chem_integrator=ReactorCvode
 ro=chem_integrator=ReactorRodas
@@ -99,7 +107,9 @@ echo "commit,mechanism,size,cells,solver,status,total_seconds,steps,steps_max,sp
 
 # the peak resident memory: GNU time (-v, to a file) or BSD time (-l, in the
 # log), or none
-if /usr/bin/time -v true > /dev/null 2>&1; then
+if [ "${TIME:-1}" = 0 ]; then
+  time_kind=none
+elif /usr/bin/time -v true > /dev/null 2>&1; then
   time_kind=gnu
 elif /usr/bin/time -l true > /dev/null 2>&1; then
   time_kind=bsd
@@ -128,7 +138,7 @@ for m in $MECHS; do
   for size in $SIZES; do
     read -r nx ny nz <<< "${size//x/ }"
     cells=$((nx * ny * nz))
-    mgs=$(printf '%s\n' "$nx" "$ny" "$nz" | sort -n | tail -1)
+    mgs=${MGS:-$(printf '%s\n' "$nx" "$ny" "$nz" | sort -n | tail -1)}
     ref=""
     for spec in $SOLVERS; do
       name=${spec%%:*}
@@ -159,7 +169,7 @@ for m in $MECHS; do
         gnu) timer=(/usr/bin/time -v -o "$log.time") ;;
         bsd) timer=(/usr/bin/time -l) ;;
       esac
-      (cd "$here/.." && $LAUNCH "${timer[@]}" "$exe" inputs.3d_Array4 "${opts[@]}") > "$log" 2>&1
+      (cd "$here/.." && $LAUNCH ${timer[@]+"${timer[@]}"} "$exe" inputs.3d_Array4 "${opts[@]}") > "$log" 2>&1
       code=$?
       case $time_kind in
         gnu) rss=$(awk -F': ' '/Maximum resident set size/ {printf "%.1f", $2 / 1024}' "$log.time" 2>/dev/null) ;;

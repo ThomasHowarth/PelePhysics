@@ -58,6 +58,22 @@ batch for CVODE on GPUs, the mean and the largest a cell for ReactorRodas.
 
 The reference is `denseAJ_direct`; ReactorRodas runs on the target's packs of cells.
 
+On a Slurm node, per instruction set (`TARGETS`, `cpu.sbatch`): one core, and
+all of the node's cores (`MODE=node`, over MPI, and OpenMP with
+`--cpus-per-task` above 1):
+
+    BACKEND=cpu TARGETS="avx512 avx2 sse2" ./build.sh
+    BACKEND=cpu MPI=TRUE TARGETS="avx512 avx2 sse2" ./build.sh
+    sbatch --account=<account> --partition=<partition> --export=ALL cpu.sbatch
+    sbatch --account=<account> --partition=<partition> --ntasks-per-node=64 \
+      --export=ALL,MODE=node cpu.sbatch
+
+In node mode each core gets the cells of the one-core run (its 8x8x16 domain,
+whose state varies along y only, repeated along x and z), in boxes of 8^3:
+the node's time over the one-core run's is its efficiency per core, and
+cores x cells / time its throughput. `runs.csv`'s time is the slowest rank's;
+its steps are rank 0's, summed over its boxes.
+
 ## Comparing commits
 
 Build and run in a second checkout of the other commit (each row records the

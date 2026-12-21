@@ -24,6 +24,9 @@
 #              sse2 (2: x86-64's baseline), native (-march=native)
 #   MARCH      the CPU of avx512 and avx2 (default znver4: AMD Zen 4, e.g.
 #              EPYC 9004)
+#   MPI        TRUE: with MPI (all of a node's cores: cpu.sbatch's node
+#              mode); built apart, as bin/<variant>-mpi
+#   OMP        TRUE: with OpenMP too; built apart, as bin/<variant>-omp
 #
 # One CMake build (build/<variant>) for all of them: AMReX and SUNDIALS are
 # compiled once (PELE_BENCH_CY and PELE_BENCH_YC of PelePhysics' CMake). It
@@ -86,6 +89,14 @@ fi
 if [ "${PELE_BATCHED_EXP:-}" = TRUE ]; then
   args+=(-DPELE_BENCH_DEFINITIONS=PELE_BATCHED_EXP)
   variant=$variant-batched
+fi
+if [ "${MPI:-}" = TRUE ]; then
+  args+=(-DPELE_ENABLE_MPI=ON)
+  variant=$variant-mpi
+fi
+if [ "${OMP:-}" = TRUE ]; then
+  args+=(-DPELE_ENABLE_OPENMP=ON)
+  variant=$variant-omp
 fi
 out="$here/bin/$variant"
 tree="$here/build/$variant"
@@ -170,6 +181,8 @@ cd "$here"
   echo "commit=$(git rev-parse --short HEAD)$(git diff --quiet HEAD -- ../../../../Source ../../../../Mechanisms || echo -dirty)"
   echo "backend=$BACKEND"
   echo "batched_exp=${PELE_BATCHED_EXP:-FALSE}"
+  echo "mpi=${MPI:-FALSE}"
+  echo "omp=${OMP:-FALSE}"
   [ "$BACKEND" = cuda ] && echo "cuda_arch=$CUDA_ARCH"
   echo "comp=$COMP"
   [ -n "${TARGET:-}" ] && echo "target=$TARGET (${flags:-default flags})"
