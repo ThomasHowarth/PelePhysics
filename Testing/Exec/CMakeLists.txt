@@ -102,6 +102,29 @@ function(pele_cover)
   set_property(GLOBAL APPEND PROPERTY PELE_COVERING_SET ${ARGN})
 endfunction()
 
+# The benchmarks' ReactEval builds (PELE_BENCH_CY, PELE_BENCH_YC), and no
+# tests: build.sh builds them all in one tree, AMReX and SUNDIALS once, as
+# the target pele-bench (one target: Make's progress is of each target)
+if(pele_bench)
+  add_custom_target(pele-bench)
+  add_dependencies(pele-bench fcompare)
+  foreach(order cy yc)
+    if(order STREQUAL "cy")
+      set(def PELE_CVODE_CYORDER)
+    else()
+      set(def PELE_CVODE_FORCE_YCORDER)
+    endif()
+    string(TOUPPER ${order} o)
+    foreach(mech IN LISTS PELE_BENCH_${o})
+      pele_physics_lib(pp_bench_${mech}_${order} EOS Fuego CHEMISTRY ${mech} TRANSPORT Simple
+                       DEFINITIONS MOD_REACTOR ${def} ${PELE_BENCH_DEFINITIONS})
+      pele_test_exe(ReactEval-${mech}-${order} ReactEval pp_bench_${mech}_${order})
+      add_dependencies(pele-bench ReactEval-${mech}-${order})
+    endforeach()
+  endforeach()
+  return()
+endif()
+
 # UtilityUnitTest (with TurbForcing in 3D)
 pele_physics_lib(pp_gammalaw EOS GammaLaw CHEMISTRY Null TRANSPORT Constant
                  DEFINITIONS MOD_REACTOR)

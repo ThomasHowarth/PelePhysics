@@ -35,12 +35,20 @@ order, and with four times the scratch for the matrices of the threads in
 flight, `rodas.gpu_scratch_mb`). Sizes (`SIZES`):
 16^3, 32^3 and 64^3 cells, one box, so one batch.
 
-CVODE's vectors on GPUs: `build.sh` builds each mechanism twice, with the
-species first (CYOrder, the GPUs' default: each unknown's values of
-neighbouring cells together, as the CEPTR factors are) and with the cell
-first (YCOrder, `PELE_CVODE_FORCE_YCORDER`, which cuSolver and cuSparse
-need). A solver whose name ends in `_yc` runs the YCOrder build: the CEPTR
-solvers run with both, to compare. `ORDERS=cy ./build.sh` builds one. `runs.csv` has the steps: of the
+`build.sh` builds every executable in one CMake build (`build/<variant>`), so
+AMReX and SUNDIALS are compiled once, and prints how far through it is (the
+share done and the time taken; the compilers' output is in
+`bin/<variant>/build.log`). `JOBS` sets the parallel compiles (default 8): as
+many as the node has cores, if it is yours.
+
+CVODE's vectors on GPUs: `build.sh` builds each mechanism with the species
+first (CYOrder, the GPUs' default: each unknown's values of neighbouring
+cells together, as the CEPTR factors are), and those of `MECHS_YC` (default
+drm19, grimech30 and dodecane_lu: cuSolver runs out of memory on the others)
+also with the cell first (YCOrder, `PELE_CVODE_FORCE_YCORDER`, which
+cuSolver and cuSparse need). A solver whose name ends in `_yc` runs the
+YCOrder build: the CEPTR solvers run with both, to compare; a mechanism
+without it skips them. `runs.csv` has the steps: of the
 batch for CVODE on GPUs, the mean and the largest a cell for ReactorRodas.
 
 ## CPU

@@ -2,7 +2,8 @@
 # The CPU benchmarks on one core of a Slurm node, for each instruction set
 # that build.sh built (TARGETS): the CPU solvers, and ReactorRodas with the
 # target's packs of cells (SIMD) and one cell at a time. Build first, on the
-# login node (-march is explicit, so the login node's CPU does not matter):
+# login node (-march is explicit, so the login node's CPU does not matter),
+# with GCC and CMake loaded:
 #   BACKEND=cpu TARGETS="avx512 avx2 sse2" ./build.sh
 #   sbatch --account=<your account> cpu.sbatch
 # run.sh's settings (MECHS, SIZES, SOLVERS, NDT) pass through the

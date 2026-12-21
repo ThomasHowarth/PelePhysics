@@ -12,7 +12,7 @@
 #            ReactEval's inputs for each, chem_integrator=ReactorCvode where
 #            none is given. The first is the reference the others are
 #            compared with. A name ending in _yc or _cy runs the build of
-#            that vector order (build.sh's ORDERS), any other the backend's
+#            that vector order (build.sh's MECHS_YC, MECHS_CY), any other the backend's
 #            default: cy on GPUs, yc on CPUs
 #   NDT      the steps (default 30)
 #   LAUNCH   what launches each run (default none; gpu.sbatch sets srun)
