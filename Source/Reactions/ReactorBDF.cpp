@@ -32,7 +32,10 @@ get_rho_and_massfracs(
   }
 }
 
-AMREX_GPU_DEVICE AMREX_FORCE_INLINE void
+// Out of line: it holds the mechanism's dense Jacobian and two
+// productionRate calls, which both react() kernels would otherwise inline,
+// each its own copy (ReactorRodas does the same for its RHS and Jacobian)
+AMREX_GPU_DEVICE AMREX_NO_INLINE void
 get_bdf_matrix_and_rhs(
   amrex::Real soln[NUM_SPECIES + 1],
   amrex::Real soln_n[NUM_SPECIES + 1],
