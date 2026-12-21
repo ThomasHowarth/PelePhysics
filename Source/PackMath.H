@@ -38,12 +38,7 @@ inline constexpr bool is_pack = lanes<T>::value > 0;
 // T, in a parameter that does not deduce it (the temperature of the thermo
 // functions, which take an int or a float as well with amrex::Real values)
 template <typename T>
-struct identity
-{
-  using type = T;
-};
-template <typename T>
-using identity_t = typename identity<T>::type;
+using identity_t = std::type_identity_t<T>;
 
 // x as a value of R: for packs, in every lane
 template <typename R>
@@ -54,6 +49,30 @@ splat(const amrex::Real x) noexcept
     return R{} + x;
   } else {
     return R(x);
+  }
+}
+
+// Lane w of x: x itself when R is a number
+template <typename R>
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE amrex::Real
+lane(const R& x, [[maybe_unused]] const int w) noexcept
+{
+  if constexpr (is_pack<R>) {
+    return x[w];
+  } else {
+    return x;
+  }
+}
+
+// Set lane w of x to v (x itself when R is a number)
+template <typename R>
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void
+set_lane(R& x, [[maybe_unused]] const int w, const amrex::Real v) noexcept
+{
+  if constexpr (is_pack<R>) {
+    x[w] = v;
+  } else {
+    x = v;
   }
 }
 

@@ -25,6 +25,7 @@
 // the memory is that of the threads in flight (rodas.gpu_scratch_mb), not of
 // the cells.
 
+#include "PhysicsConstants.H"
 #include "ReactorBase.H"
 #include "ReactorCvodeCeptrLinSolver.H"
 #include "SparseLU.H"
@@ -41,14 +42,11 @@
 
 namespace pele::physics::reactions {
 
-// The Rosenbrock methods (Rodas4P2 and Rodas5P; RODAS4, Rodas4P, Rodas6P
-// and the W-method ROS34PW2 were tried and dropped: on NUIGalway, Rodas5P
-// was fastest, and ROS34PW2 took six times its steps, with J kept between
-// steps or approximate or not), in the form of Hairer and Wanner's RODAS code:
-// with W = I / (gamma h) - J, stage i solves
+// The Rosenbrock methods (Rodas4P2 and Rodas5P), in the form of Hairer and
+// Wanner's RODAS code: with W = I / (gamma h) - J, stage i solves
 //   W u_i = f(y + sum_j a(i, j) u_j) + sum_j (c(i, j) / h) u_j   (j < i)
 // Both are stiffly accurate: the step's solution is the last stage's
-// argument plus its u; the error estimate is sum_i e(i) u_i. Coefficients are
+// argument plus its u, and the error estimate is the last u. Coefficients are
 // functions rather than arrays: device code cannot index a static constexpr
 // member array at run time.
 
@@ -88,11 +86,6 @@ struct Rodas4p2
       {-4.408651676063871, -6.692003137674639, 24.625568527593117,
        16.627521966636085, -5.714285714285718}};
     return t[i][j];
-  }
-  // the error: u_6 alone
-  AMREX_GPU_HOST_DEVICE static constexpr amrex::Real e(const int i) noexcept
-  {
-    return i == stages - 1 ? 1.0 : 0.0;
   }
   static constexpr amrex::Real err_order = 4.0;
 };
@@ -143,10 +136,6 @@ struct Rodas5p
        -9.48861652309627}};
     return t[i][j];
   }
-  AMREX_GPU_HOST_DEVICE static constexpr amrex::Real e(const int i) noexcept
-  {
-    return i == stages - 1 ? 1.0 : 0.0;
-  }
   static constexpr amrex::Real err_order = 5.0;
 };
 
@@ -174,29 +163,8 @@ struct RodasCellStats
   bool failed = false; // stopped before the end (too many steps, h too small)
 };
 
-// Lane w of x: x itself when R is a number
-template <typename R>
-AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE amrex::Real
-rodas_lane(const R& x, const int w) noexcept
-{
-  if constexpr (pele::physics::pack::is_pack<R>) {
-    return x[w];
-  } else {
-    amrex::ignore_unused(w);
-    return x;
-  }
-}
-template <typename R>
-AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void
-rodas_set_lane(R& x, const int w, const amrex::Real v) noexcept
-{
-  if constexpr (pele::physics::pack::is_pack<R>) {
-    x[w] = v;
-  } else {
-    amrex::ignore_unused(w);
-    x = v;
-  }
-}
+// The Jacobian's LU (CEPTR's JacobianLU, with SparseLUCells' scaling)
+using RodasLU = cvode::SystemLU;
 
 // The right-hand side, with T a variable of the state (see above): y and ydot
 // are rho Y then T, in the reactors' (CGS) units. R is amrex::Real or a pack
@@ -212,7 +180,7 @@ rodas_rhs(
 {
   namespace pk = pele::physics::pack;
   // the gas constant, erg / (mol K)
-  constexpr amrex::Real Ru = 8.31446261815324e+07;
+  constexpr amrex::Real Ru = Constants::RU;
   const R T = y[NUM_SPECIES];
   R c[NUM_SPECIES];
   for (int k = 0; k < NUM_SPECIES; ++k) {
@@ -257,23 +225,22 @@ rodas_rhs(
   ydot[NUM_SPECIES] = src / (rhocv * Ru);
 }
 
-// The values a thread keeps for its matrix, in J and in W: LU::nnz in the
-// pattern of the factors, then, with a rank-1 rest (LU::rank1), n more: u
-// in J's (J = J_pattern + u v^T at constant volume), z in W's (the
+// The values a thread keeps for its matrix, in J and in W: RodasLU::nnz in
+// the pattern of the factors, then, with a rank-1 rest (RodasLU::rank1), n
+// more: u in J's (J = J_pattern + u v^T at constant volume), z in W's (the
 // Sherman-Morrison formula's, sparse_lu_rank1_factor)
-template <typename LU>
 constexpr int
 rodas_matrix_size() noexcept
 {
-  return LU::nnz + (LU::rank1 ? LU::n : 0);
+  return RodasLU::nnz + (RodasLU::rank1 ? RodasLU::n : 0);
 }
 
 // J of the cells of y (rho Y then T; R: a cell or a pack of them) in the
-// pattern of LU's factors, entry s at A[s * stride], scaled to the reactor's
-// variables (cvode::jacobian_scale); with LU::rank1, at constant volume, the
-// rank-1 rest's u after them, unknown i at A[(LU::nnz + i) * stride]. LU is
-// the Jacobian's (SystemLU).
-template <typename LU, typename R, typename Stride>
+// pattern of RodasLU's factors, entry s at A[s * stride], scaled to the
+// reactor's variables (cvode::sparse_lu_scale_jacobian); with
+// RodasLU::rank1, at constant volume, the rank-1 rest's u after them,
+// unknown i at A[(RodasLU::nnz + i) * stride].
+template <typename R, typename Stride>
 PELE_RODAS_CALLEE void
 rodas_jacobian(
   const R* AMREX_RESTRICT y,
@@ -281,6 +248,7 @@ rodas_jacobian(
   R* AMREX_RESTRICT A,
   const Stride stride)
 {
+  using LU = RodasLU;
   if constexpr (LU::direct) {
     R c[NUM_SPECIES]; // SI concentrations
     for (int k = 0; k < NUM_SPECIES; ++k) {
@@ -288,18 +256,7 @@ rodas_jacobian(
     }
     R* u = (LU::rank1 && consP == 0) ? A + LU::nnz * stride : nullptr;
     LU::jacobian_lu(A, u, c, y[NUM_SPECIES], consP, stride);
-    const int* row_ptr = LU::row_ptr();
-    const int* col_idx = LU::col_idx();
-    for (int i = 0; i < LU::n; ++i) {
-      for (int s = row_ptr[i]; s < row_ptr[i + 1]; ++s) {
-        A[s * stride] *= cvode::jacobian_scale(i, col_idx[s]);
-      }
-    }
-    if (u != nullptr) {
-      for (int i = 0; i < LU::n; ++i) {
-        u[i * stride] *= cvode::jacobian_rank1_u_scale(i);
-      }
-    }
+    cvode::sparse_lu_scale_jacobian<LU>(A, u, stride);
   } else {
     // mechanisms that do not write J in the factors' pattern (init stops
     // ReactorRodas)
@@ -348,16 +305,13 @@ rodas_activity(
 // next. When none is left, it integrates its last cell again, discarded, so
 // that every lane's arithmetic stays valid. A is scratch for the system
 // matrix, entry s at A[s * stride] (on GPUs, the threads' interleaved); Jk
-// keeps J; rodas_matrix_size values each. Both are in R's numbers,
-// amrex::Real: a single-precision build runs in single precision
-// throughout.
+// keeps J; rodas_matrix_size() values each.
 //
 // Errors are measured as CVODE's: the weighted RMS norm, weights 1 / (rtol
 // |y_i| + atol), with |y_i| the larger of the step's start and end values
 // (Hairer and Wanner's choice).
 template <
   typename Method,
-  typename LU,
   typename R,
   typename Next,
   typename Load,
@@ -380,6 +334,7 @@ rodas_integrate(
 {
   namespace pk = pele::physics::pack;
   using M = Method;
+  using LU = RodasLU;
   constexpr int n = LU::n;
   constexpr int W = pk::is_pack<R> ? pk::lanes<R>::value : 1;
   const int consP =
@@ -411,20 +366,19 @@ rodas_integrate(
   // accepted) or a lane has taken another cell. After a rejection or a zero
   // pivot, with the states where they were, only W is factored again, for
   // the new h.
-  bool jac_new = true; // J must be evaluated
-  bool moved = false;  // a lane's state has moved since J was
+  bool jac_stale = true; // J must be evaluated
 
   const auto load_lane = [&](const int w, const int c) {
-    jac_new = true;
+    jac_stale = true;
     RodasCell d;
     load(c, d);
     for (int i = 0; i < n; ++i) {
-      rodas_set_lane(y[i], w, d.y[i]);
+      pk::set_lane(y[i], w, d.y[i]);
     }
     for (int k = 0; k < NUM_SPECIES; ++k) {
-      rodas_set_lane(rYsrc[k], w, d.rYsrc[k]);
+      pk::set_lane(rYsrc[k], w, d.rYsrc[k]);
     }
-    rodas_set_lane(rhoesrc, w, d.rhoesrc);
+    pk::set_lane(rhoesrc, w, d.rhoesrc);
     t[w] = 0.0;
     rejected[w] = false;
     fresh[w] = true;
@@ -446,7 +400,7 @@ rodas_integrate(
       s += q * q;
     }
     for (int w = 0; w < W; ++w) {
-      e[w] = std::sqrt(rodas_lane(s, w) / n);
+      e[w] = std::sqrt(pk::lane(s, w) / n);
     }
   };
 
@@ -501,19 +455,18 @@ rodas_integrate(
     R inv_h = pk::splat<R>(0.0);
     for (int w = 0; w < W; ++w) {
       hs[w] = t[w] + 1.05 * h[w] >= dt ? dt - t[w] : h[w];
-      rodas_set_lane(inv_gh, w, 1.0 / (M::gamma * hs[w]));
-      rodas_set_lane(inv_h, w, 1.0 / hs[w]);
+      pk::set_lane(inv_gh, w, 1.0 / (M::gamma * hs[w]));
+      pk::set_lane(inv_h, w, 1.0 / hs[w]);
     }
 
     // W = I / (gamma h) - J, in the pattern of its factors, factored in
     // place, J evaluated on R (a pack: every lane at once)
-    if (jac_new || moved) {
-      rodas_jacobian<LU>(y, consP, Jk, stride);
+    if (jac_stale) {
+      rodas_jacobian(y, consP, Jk, stride);
       for (int w = 0; w < W; ++w) {
         ++stats[w].nje;
       }
-      jac_new = false;
-      moved = false;
+      jac_stale = false;
     }
     for (int s = 0; s < LU::nnz; ++s) {
       A[s * stride] = -Jk[s * stride];
@@ -552,10 +505,17 @@ rodas_integrate(
       }
       solve(u[0]);
       for (int s = 1; s < M::stages; ++s) {
+        // the stage's coefficients, out of the loops over the unknowns
+        amrex::Real a[M::stages];
+        R ch[M::stages]; // c(s, j) / h
+        for (int j = 0; j < s; ++j) {
+          a[j] = M::a(s, j);
+          ch[j] = M::c(s, j) * inv_h;
+        }
         for (int i = 0; i < n; ++i) {
           R v = y[i];
           for (int j = 0; j < s; ++j) {
-            v += M::a(s, j) * u[j][i];
+            v += a[j] * u[j][i];
           }
           yi[i] = v;
         }
@@ -563,7 +523,7 @@ rodas_integrate(
         for (int i = 0; i < n; ++i) {
           R v = u[s][i];
           for (int j = 0; j < s; ++j) {
-            v += (M::c(s, j) * inv_h) * u[j][i];
+            v += ch[j] * u[j][i];
           }
           u[s][i] = v;
         }
@@ -572,18 +532,9 @@ rodas_integrate(
       for (int i = 0; i < n; ++i) {
         ynew[i] = yi[i] + u[M::stages - 1][i];
       }
-      // the error estimate, in yi, which is free
-      for (int i = 0; i < n; ++i) {
-        R v = M::e(M::stages - 1) * u[M::stages - 1][i];
-        for (int j = 0; j < M::stages - 1; ++j) {
-          if (M::e(j) != 0.0) {
-            v += M::e(j) * u[j][i];
-          }
-        }
-        yi[i] = v;
-      }
+      // the error estimate: the last stage's u
       amrex::Real err[W];
-      wrms(yi, y, ynew, err);
+      wrms(u[M::stages - 1], y, ynew, err);
 
       // accept or reject, lane by lane, and the next step sizes: the factor
       // 0.9 err^(-1/q), and after an accepted step, with pi_control, at most
@@ -611,7 +562,7 @@ rodas_integrate(
           }
           h_acc[w] = hs[w];
           err_acc[w] = amrex::max<amrex::Real>(1e-2, err[w]);
-          rodas_set_lane(acc, w, 1.0);
+          pk::set_lane(acc, w, 1.0);
           any_acc = true;
         } else {
           ++stats[w].rejects;
@@ -623,7 +574,7 @@ rodas_integrate(
         y[i] = pk::select(acc > 0.5, ynew[i], y[i]);
       }
       need_f0 = any_acc;
-      moved = moved || any_acc;
+      jac_stale = jac_stale || any_acc;
     }
 
     // Lanes done (or stopped) store their cell and take the next
@@ -639,7 +590,7 @@ rodas_integrate(
       if (live[w]) {
         stats[w].failed = stop;
         for (int i = 0; i < n; ++i) {
-          yl[i] = rodas_lane(y[i], w);
+          yl[i] = pk::lane(y[i], w);
         }
         store(cell[w], yl, stats[w]);
       }
@@ -759,9 +710,8 @@ public:
     RodasCellStats* stats,
     amrex::Real dt);
 
-  // integrate_device for a method and a matrix (public as
-  // integrate_device)
-  template <typename Method, typename LU>
+  // integrate_device for a method (public as integrate_device)
+  template <typename Method>
   void integrate_device_impl(
     int ncells,
     amrex::Real* y,
@@ -774,20 +724,19 @@ public:
 private:
   enum class Method { rodas4p2, rodas5p };
 
-  // f(method, matrix) for the settings: the method and LU as
-  // std::type_identity
+  // f(method) for rodas.method, the method as std::type_identity
   template <typename Fn>
   void dispatch(const Fn& f) const
   {
     if (m_method == Method::rodas4p2) {
-      f(std::type_identity<Rodas4p2>{}, std::type_identity<cvode::SystemLU>{});
+      f(std::type_identity<Rodas4p2>{});
     } else {
-      f(std::type_identity<Rodas5p>{}, std::type_identity<cvode::SystemLU>{});
+      f(std::type_identity<Rodas5p>{});
     }
   }
 
-  // integrate for a method and a matrix, the cells taken in order
-  template <typename Method, typename LU, typename Load, typename Store>
+  // integrate for a method, the cells taken in order
+  template <typename Method, typename Load, typename Store>
   void integrate_impl(
     const std::vector<int>& order,
     const Load& load,
@@ -826,10 +775,9 @@ private:
   int m_pack{0};
   // rodas.method
   Method m_method{Method::rodas5p};
-  // rodas.order_cells (the fastest-moving cells first)
   // rodas.controller: pi (Gustafsson's predictive controller) or standard
   bool m_pi_control{true};
-  // on by default on GPUs, where a warp's threads wait for its slowest; on
+  // rodas.order_cells (the fastest-moving cells first): on by default on GPUs, where a warp's threads wait for its slowest; on
   // CPUs, whose lanes are refilled, it costs its right-hand sides for little
 #ifdef AMREX_USE_GPU
   bool m_order_cells{true};

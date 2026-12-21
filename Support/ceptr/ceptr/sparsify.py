@@ -14,9 +14,8 @@ the scaled variables y[i] / s[i]. An entry from a major species into a trace
 one (s[k] >> s[m]) counts for more than its size; one from a trace species
 into a major one for less.
 Its LU factors are sparser than the full matrix's, which fills in. A
-preconditioner (CVODE's precGMRES) or a W-method (ReactorRodas's ROS34PW2,
-whose order holds with any matrix in place of J) can use it, and the fewer
-entries the cheaper the factorization.
+preconditioner (CVODE's precGMRES) can use it, and the fewer entries the
+cheaper the factorization.
 
 The states are those of constant-pressure ignitions, run with Cantera over a
 grid of equivalence ratios, initial temperatures and pressures; h is

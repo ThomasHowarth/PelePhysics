@@ -328,14 +328,7 @@ reference_solve(
   }
 }
 
-std::string
-sci(const double v)
-{
-  std::ostringstream os;
-  os.precision(2);
-  os << std::scientific << v;
-  return os.str();
-}
+using pele::testing::sci;
 
 struct LuResult
 {

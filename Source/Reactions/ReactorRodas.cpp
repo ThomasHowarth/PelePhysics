@@ -6,6 +6,42 @@
 
 namespace pele::physics::reactions {
 
+namespace {
+// The cells in the queue's order: by key, largest first (stable)
+std::vector<int>
+order_by_key(const std::vector<amrex::Real>& key)
+{
+  std::vector<int> order(key.size());
+  std::iota(order.begin(), order.end(), 0);
+  std::stable_sort(order.begin(), order.end(), [&](const int a, const int b) {
+    return key[a] > key[b];
+  });
+  return order;
+}
+
+#ifdef AMREX_USE_GPU
+// Cell c's data from the device arrays (y: rho Y then T, cell by cell)
+AMREX_GPU_DEVICE AMREX_FORCE_INLINE void
+load_cell(
+  const amrex::Real* y,
+  const amrex::Real* rYsrc,
+  const amrex::Real* rhoesrc,
+  const int c,
+  RodasCell& d) noexcept
+{
+  constexpr int neq = NUM_SPECIES + 1;
+  const amrex::Long c0 = c;
+  for (int i = 0; i < neq; ++i) {
+    d.y[i] = y[c0 * neq + i];
+  }
+  for (int k = 0; k < NUM_SPECIES; ++k) {
+    d.rYsrc[k] = rYsrc[c0 * NUM_SPECIES + k];
+  }
+  d.rhoesrc = rhoesrc[c];
+}
+#endif
+} // namespace
+
 int
 ReactorRodas::init(int reactor_type, int /*ncells*/)
 {
@@ -22,7 +58,7 @@ ReactorRodas::init(int reactor_type, int /*ncells*/)
     "ReactorRodas needs the range of the mechanism's thermodynamic fits "
     "(PELE_THERMO_TMIN, PELE_THERMO_TMAX): regenerate it with CEPTR");
 #endif
-  if constexpr (!cvode::SystemLU::direct) {
+  if constexpr (!RodasLU::direct) {
     amrex::Abort(
       "ReactorRodas needs J written in the pattern of its LU factors "
       "(JacobianLU::direct): regenerate the mechanism with CEPTR");
@@ -82,7 +118,7 @@ ReactorRodas::pack_width() const
   return 1;
 }
 
-template <typename Method, typename LU, typename Load, typename Store>
+template <typename Method, typename Load, typename Store>
 void
 ReactorRodas::integrate_impl(
   const std::vector<int>& order,
@@ -95,9 +131,9 @@ ReactorRodas::integrate_impl(
   const auto next = [&]() { return counter < ncells ? order[counter++] : -1; };
   const auto run = [&](auto r) {
     using R = decltype(r);
-    std::vector<R> A(rodas_matrix_size<LU>());
-    std::vector<R> Jk(rodas_matrix_size<LU>());
-    rodas_integrate<Method, LU, R>(
+    std::vector<R> A(rodas_matrix_size());
+    std::vector<R> Jk(rodas_matrix_size());
+    rodas_integrate<Method, R>(
       next, load, store, dt, m_reactor_type, relTol, absTol, m_max_steps,
       m_pi_control, A.data(), Jk.data());
   };
@@ -126,14 +162,10 @@ ReactorRodas::integrate(
       load(c, d);
       key[c] = rodas_activity(d, relTol, absTol, m_reactor_type);
     }
-    std::stable_sort(order.begin(), order.end(), [&](const int a, const int b) {
-      return key[a] > key[b];
-    });
+    order = order_by_key(key);
   }
-  dispatch([&](auto method, auto lu) {
-    integrate_impl<
-      typename decltype(method)::type, typename decltype(lu)::type>(
-      order, load, store, dt);
+  dispatch([&](auto method) {
+    integrate_impl<typename decltype(method)::type>(order, load, store, dt);
   });
 }
 
@@ -148,14 +180,13 @@ ReactorRodas::integrate_device(
   const amrex::Real dt)
 {
   BL_PROFILE("Pele::ReactorRodas::integrate_device()");
-  dispatch([&](auto method, auto lu) {
-    integrate_device_impl<
-      typename decltype(method)::type, typename decltype(lu)::type>(
+  dispatch([&](auto method) {
+    integrate_device_impl<typename decltype(method)::type>(
       ncells, y, rYsrc, rhoesrc, stats, dt);
   });
 }
 
-template <typename Method, typename LU>
+template <typename Method>
 void
 ReactorRodas::integrate_device_impl(
   const int ncells,
@@ -177,25 +208,14 @@ ReactorRodas::integrate_device_impl(
     amrex::Gpu::DeviceVector<amrex::Real> v_key(ncells);
     amrex::Real* key = v_key.data();
     amrex::ParallelFor(ncells, [=] AMREX_GPU_DEVICE(int c) noexcept {
-      const amrex::Long c0 = c;
       RodasCell d;
-      for (int i = 0; i < neq; ++i) {
-        d.y[i] = y[c0 * neq + i];
-      }
-      for (int k = 0; k < NUM_SPECIES; ++k) {
-        d.rYsrc[k] = rYsrc[c0 * NUM_SPECIES + k];
-      }
-      d.rhoesrc = rhoesrc[c];
+      load_cell(y, rYsrc, rhoesrc, c, d);
       key[c] = rodas_activity(d, rtol, atol, reactor_type);
     });
     std::vector<amrex::Real> h_key(ncells);
-    std::vector<int> h_order(ncells);
     amrex::Gpu::copy(
       amrex::Gpu::deviceToHost, v_key.begin(), v_key.end(), h_key.begin());
-    std::iota(h_order.begin(), h_order.end(), 0);
-    std::stable_sort(
-      h_order.begin(), h_order.end(),
-      [&](const int a, const int b) { return h_key[a] > h_key[b]; });
+    const std::vector<int> h_order = order_by_key(h_key);
     amrex::Gpu::copy(
       amrex::Gpu::hostToDevice, h_order.begin(), h_order.end(),
       v_order.begin());
@@ -209,11 +229,11 @@ ReactorRodas::integrate_device_impl(
   const amrex::Long budget =
     static_cast<amrex::Long>(m_gpu_scratch_mb) * 1024 * 1024;
   const amrex::Long per_thread =
-    static_cast<amrex::Long>(rodas_matrix_size<LU>()) * 2 * sizeof(amrex::Real);
+    static_cast<amrex::Long>(rodas_matrix_size()) * 2 * sizeof(amrex::Real);
   const amrex::Long nth = std::max<amrex::Long>(
     1, std::min<amrex::Long>(ncells, budget / per_thread));
-  amrex::Gpu::DeviceVector<amrex::Real> v_A(rodas_matrix_size<LU>() * nth);
-  amrex::Gpu::DeviceVector<amrex::Real> v_J(rodas_matrix_size<LU>() * nth);
+  amrex::Gpu::DeviceVector<amrex::Real> v_A(rodas_matrix_size() * nth);
+  amrex::Gpu::DeviceVector<amrex::Real> v_J(rodas_matrix_size() * nth);
   amrex::Gpu::DeviceVector<int> v_counter(1, 0);
   amrex::Real* A = v_A.data();
   amrex::Real* Jk = v_J.data();
@@ -233,14 +253,7 @@ ReactorRodas::integrate_device_impl(
       return c < ncells ? order[c] : -1;
     };
     const auto load = [=](const int c, RodasCell& d) {
-      const amrex::Long c0 = c;
-      for (int i = 0; i < neq; ++i) {
-        d.y[i] = y[c0 * neq + i];
-      }
-      for (int k = 0; k < NUM_SPECIES; ++k) {
-        d.rYsrc[k] = rYsrc[c0 * NUM_SPECIES + k];
-      }
-      d.rhoesrc = rhoesrc[c];
+      load_cell(y, rYsrc, rhoesrc, c, d);
     };
     const auto store =
       [=](const int c, const amrex::Real* yc, const RodasCellStats& sc) {
@@ -250,7 +263,7 @@ ReactorRodas::integrate_device_impl(
         }
         stats[c] = sc;
       };
-    rodas_integrate<Method, LU, amrex::Real>(
+    rodas_integrate<Method, amrex::Real>(
       next, load, store, dt, reactor_type, rtol, atol, max_steps, pi_control,
       A + t, Jk + t, nth);
   });
@@ -373,7 +386,6 @@ ReactorRodas::react(
     rX_in[c] += dt_react * rX_src_in[c];
   }
   finish_device(ncells, v_stats.data(), v_y.data());
-  const long nfe_tot = m_nfe;
 #else
   const auto load = [&](const int c, RodasCell& d) {
     const amrex::Long c0 = c;
@@ -381,12 +393,10 @@ ReactorRodas::react(
     std::copy_n(rYsrc_in + c0 * NUM_SPECIES, NUM_SPECIES, d.rYsrc);
     d.rhoesrc = rX_src_in[c];
   };
-  long nfe_tot = 0;
   const auto store =
     [&](const int c, const amrex::Real* y, const RodasCellStats& s) {
       std::copy_n(y, neq, rY_in + static_cast<amrex::Long>(c) * neq);
       rX_in[c] += dt_react * rX_src_in[c];
-      nfe_tot += s.nfe;
       finish_cell(y[NUM_SPECIES], s);
     };
   integrate(ncells, load, store, dt_react);
@@ -399,7 +409,7 @@ ReactorRodas::react(
 #else
   amrex::ignore_unused(time);
 #endif
-  return ncells > 0 ? static_cast<int>(nfe_tot / ncells) : 0;
+  return ncells > 0 ? static_cast<int>(m_nfe / ncells) : 0;
 }
 
 int
@@ -450,7 +460,6 @@ ReactorRodas::react(
     box, ncells, rY_in, T_in, rEner_in, rEner_src_in, FC_in, v_y.data(),
     v_e.data(), d_nfe, dt_react);
   finish_device(ncells, d_stats, v_y.data());
-  const long nfe_tot = m_nfe;
 #else
   // the cells to integrate (mask -1: none)
   std::vector<amrex::IntVect> cells;
@@ -473,7 +482,6 @@ ReactorRodas::react(
       d.rYsrc, &rhoe_c, &d.rhoesrc);
     rhoe[c] = rhoe_c;
   };
-  long nfe_tot = 0;
   const auto store =
     [&](const int c, const amrex::Real* y, const RodasCellStats& s) {
       const amrex::IntVect& iv = cells[c];
@@ -487,7 +495,6 @@ ReactorRodas::react(
       if (s.failed) {
         FC_in(i, j, k, 0) = -static_cast<amrex::Real>(nfe) - 1.0;
       }
-      nfe_tot += nfe;
       finish_cell(y[NUM_SPECIES], s);
     };
   const int ncells = static_cast<int>(cells.size());
@@ -501,7 +508,7 @@ ReactorRodas::react(
 #else
   amrex::ignore_unused(time);
 #endif
-  return ncells > 0 ? static_cast<int>(nfe_tot / ncells) : 0;
+  return ncells > 0 ? static_cast<int>(m_nfe / ncells) : 0;
 }
 
 } // namespace pele::physics::reactions

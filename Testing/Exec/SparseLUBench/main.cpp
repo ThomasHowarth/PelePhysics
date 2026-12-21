@@ -1,4 +1,4 @@
-// Benchmark of the sparse LU kernels of the custom CVODE solvers
+// Benchmark of the sparse LU kernels of the CEPTR solvers
 // (Source/Reactions/SparseLU.H) on one core, for the full Jacobian's pattern
 // (JacobianLU) and the preconditioner's (JacobianPrecondLU): the time per
 // cell of a factorization of I - gamma J and of a solve, for random states of

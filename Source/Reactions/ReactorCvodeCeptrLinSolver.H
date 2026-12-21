@@ -162,6 +162,29 @@ struct JacobianRank1V
   }
 };
 
+// J in the pattern of LU's factors (entry s at J[s * stride]), as
+// LU::jacobian_lu writes it, scaled to the system's variables
+// (jacobian_scale); with u (LU::rank1, at constant volume), the rank-1
+// rest's u (unknown i at u[i * stride]) too. R: a number or a pack of cells.
+template <typename LU, typename R, typename Stride>
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void
+sparse_lu_scale_jacobian(
+  R* AMREX_RESTRICT J, R* AMREX_RESTRICT u, const Stride stride) noexcept
+{
+  const int* row_ptr = LU::row_ptr();
+  const int* col_idx = LU::col_idx();
+  for (int i = 0; i < LU::n; ++i) {
+    for (int s = row_ptr[i]; s < row_ptr[i + 1]; ++s) {
+      J[s * stride] *= jacobian_scale(i, col_idx[s]);
+    }
+  }
+  if (u != nullptr) {
+    for (int i = 0; i < LU::n; ++i) {
+      u[i * stride] *= jacobian_rank1_u_scale(i);
+    }
+  }
+}
+
 // The values of J kept per cell: in the pattern of the factors, or as
 // LU::jacobian writes it
 template <typename LU>
@@ -209,18 +232,7 @@ sparse_lu_jacobian_direct(
   amrex::Real c[NUM_SPECIES];
   const amrex::Real T = sparse_lu_concentrations(yc, c);
   LU::jacobian_lu(J, u, c, T, consP, stride);
-  const int* row_ptr = LU::row_ptr();
-  const int* col_idx = LU::col_idx();
-  for (int i = 0; i < LU::n; ++i) {
-    for (int s = row_ptr[i]; s < row_ptr[i + 1]; ++s) {
-      J[s * stride] *= jacobian_scale(i, col_idx[s]);
-    }
-  }
-  if (u != nullptr) {
-    for (int i = 0; i < LU::n; ++i) {
-      u[i * stride] *= jacobian_rank1_u_scale(i);
-    }
-  }
+  sparse_lu_scale_jacobian<LU>(J, u, stride);
 }
 
 // The cells' values in one of two layouts, fixed by the build. On CPUs,
@@ -228,41 +240,46 @@ sparse_lu_jacobian_direct(
 // c * size + s), the stride between a cell's entries a compile-time 1. On
 // GPUs, interleaved: entry s of cell c at s * ncells + c, so that
 // neighbouring threads, one cell each, touch neighbouring addresses.
-using SparseLUInterleaved = amrex::Long;
 #ifdef AMREX_USE_GPU
-using SparseLUCellStride = SparseLUInterleaved;
+using SparseLUCellStride = amrex::Long;
 #else
 using SparseLUCellStride = SparseLUContiguous;
 #endif
 
-// Unknown i of cell icell in CVODE's vectors (VectorOrdering): x[i * xs],
-// x the cell's first unknown, xs 1 with YCOrder (a cell's unknowns
-// together), the number of cells with CYOrder (interleaved, as the factors
-// are on GPUs, so that the threads' accesses coalesce)
-#ifdef PELE_CVODE_FORCE_YCORDER
-using SparseLUVectorStride = SparseLUContiguous;
-#else
-using SparseLUVectorStride = amrex::Long;
-#endif
+// The stride between a cell's entries: 1 (contiguous), or the number of
+// cells (interleaved)
+template <typename Stride>
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE Stride
+sparse_lu_stride([[maybe_unused]] const int ncells) noexcept
+{
+  if constexpr (std::is_same_v<Stride, SparseLUContiguous>) {
+    return Stride{};
+  } else {
+    return Stride{ncells};
+  }
+}
+
+// Unknown i of cell icell in CVODE's vectors (cvode::VectorOrdering):
+// x[i * xs], x the cell's first unknown, xs 1 with YCOrder (a cell's
+// unknowns together), the number of cells with CYOrder (interleaved, as the
+// factors are on GPUs, so that the threads' accesses coalesce)
+inline constexpr bool sparse_lu_vectors_contiguous =
+  std::is_same_v<VectorOrdering, utils::YCOrder>;
+using SparseLUVectorStride = std::
+  conditional_t<sparse_lu_vectors_contiguous, SparseLUContiguous, amrex::Long>;
 
 AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE amrex::Long
 sparse_lu_vector_offset(const int icell) noexcept
 {
-#ifdef PELE_CVODE_FORCE_YCORDER
-  return static_cast<amrex::Long>(icell) * (NUM_SPECIES + 1);
-#else
-  return icell;
-#endif
+  return sparse_lu_vectors_contiguous
+           ? static_cast<amrex::Long>(icell) * (NUM_SPECIES + 1)
+           : static_cast<amrex::Long>(icell);
 }
 
 AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE SparseLUVectorStride
-sparse_lu_vector_stride([[maybe_unused]] const int ncells) noexcept
+sparse_lu_vector_stride(const int ncells) noexcept
 {
-#ifdef PELE_CVODE_FORCE_YCORDER
-  return SparseLUVectorStride{};
-#else
-  return SparseLUVectorStride{ncells};
-#endif
+  return sparse_lu_stride<SparseLUVectorStride>(ncells);
 }
 
 // One cell's state from y, in its own contiguous array
@@ -524,11 +541,7 @@ private:
   // the stride between a cell's entries: the number of cells, interleaved
   SparseLUCellStride stride() const
   {
-#ifdef AMREX_USE_GPU
-    return SparseLUCellStride{m_ncells};
-#else
-    return SparseLUCellStride{};
-#endif
+    return sparse_lu_stride<SparseLUCellStride>(m_ncells);
   }
 
   int m_ncells = 0;

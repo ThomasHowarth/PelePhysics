@@ -9,9 +9,20 @@
 #include <AMReX_Print.H>
 #include <AMReX_REAL.H>
 
+#include <sstream>
 #include <string>
 
 namespace pele::testing {
+
+// x in scientific notation, 2 digits after the point
+inline std::string
+sci(const double x)
+{
+  std::ostringstream s;
+  s.precision(2);
+  s << std::scientific << x;
+  return s.str();
+}
 
 // Prints a line per check and counts the outcomes. A check tagged with the
 // fix it needs (e.g. "#732") is an expected failure: failing prints XFAIL and

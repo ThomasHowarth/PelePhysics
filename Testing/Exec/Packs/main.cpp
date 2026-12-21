@@ -27,14 +27,7 @@
 
 namespace {
 
-std::string
-sci(const double x)
-{
-  std::ostringstream s;
-  s.precision(2);
-  s << std::scientific << x;
-  return s.str();
-}
+using pele::testing::sci;
 
 #ifdef PELE_HAS_PACKS
 
