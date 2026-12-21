@@ -22,6 +22,8 @@
 #            statistics, summed over the cells on CPUs)
 #   PELE_BATCHED_EXP  TRUE runs build.sh's build of that name
 #            (bin/<backend>-batched)
+#   TARGET   CPUs: runs build.sh's build for that instruction set
+#            (bin/cpu-<target>)
 #
 # Results: OUT/times.csv (one row per run and profiled region: exclusive
 # time) and OUT/runs.csv (one row per run: status, total time, the steps
@@ -40,7 +42,8 @@ LAUNCH=${LAUNCH:-}
 KEEP=${KEEP:-0}
 MAJOR=${MAJOR:-1e-6}
 variant=$BACKEND
-[ "${PELE_BATCHED_EXP:-}" = TRUE ] && variant=$BACKEND-batched
+[ -n "${TARGET:-}" ] && variant=$BACKEND-$TARGET
+[ "${PELE_BATCHED_EXP:-}" = TRUE ] && variant=$variant-batched
 bin="$here/bin/$variant"
 cv=chem_integrator=ReactorCvode
 ro=chem_integrator=ReactorRodas
@@ -64,7 +67,8 @@ else
     ceptr:$cv,cvode.solve_type=ceptr_direct
     gmres_ceptr:$cv,cvode.solve_type=precGMRES,cvode.precond_type=ceptr_simplified_AJacobian
     rodas4p2:$ro,rodas.method=rodas4p2
-    rodas5p:$ro,rodas.method=rodas5p"}
+    rodas5p:$ro,rodas.method=rodas5p
+    rodas5p_scalar:$ro,rodas.method=rodas5p,rodas.pack=1"}
 fi
 OUT=${OUT:-"$here/results/$variant-$(date +%Y%m%d-%H%M)"}
 mkdir -p "$OUT/logs" "$OUT/plt"
@@ -74,7 +78,7 @@ cp "$bin/BUILD_INFO" "$OUT/"
 # nvidia-smi without the CUDA module's stub libraries (stubs/lib64 on
 # LD_LIBRARY_PATH gives it the stub libnvidia-ml.so in place of the driver's)
 no_stubs=$(printf '%s' "${LD_LIBRARY_PATH:-}" | tr ':' '\n' | grep -v '/stubs' | paste -sd: -)
-{ hostname; LD_LIBRARY_PATH="$no_stubs" nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader 2>/dev/null; } > "$OUT/machine.txt"
+{ hostname; lscpu 2>/dev/null | grep 'Model name'; LD_LIBRARY_PATH="$no_stubs" nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader 2>/dev/null; } > "$OUT/machine.txt"
 
 fuel_of() {
   case "$1" in

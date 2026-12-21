@@ -10,6 +10,14 @@
 #   JOBS       make's parallel jobs (default 8)
 #   PELE_BATCHED_EXP  TRUE: productionRate's exps of T evaluated together on
 #              CPUs (Source/PackMath.H); built apart, as bin/$BACKEND-batched
+#   TARGETS    CPUs: the instruction sets to build for, each apart, as
+#              bin/cpu-<target> (default: none, the compiler's default
+#              target, as bin/cpu). The packs of cells (ReactorRodas,
+#              Source/PackMath.H) take the widest registers: avx512 (8
+#              lanes: -march=$MARCH), avx2 (4: -march=$MARCH -mno-avx512f),
+#              sse2 (2: x86-64's baseline), native (-march=native)
+#   MARCH      the CPU of avx512 and avx2 (default znver4: AMD Zen 4, e.g.
+#              EPYC 9004)
 #
 # The executables go to bin/$BACKEND/<mechanism>.ex, with BUILD_INFO (the
 # commit and options), which run.sh writes into its results.
@@ -20,6 +28,13 @@
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
+# several instruction sets: one build each
+if [ -n "${TARGETS:-}" ] && [ -z "${TARGET:-}" ]; then
+  for t in $TARGETS; do
+    TARGET=$t "$0" "$@"
+  done
+  exit 0
+fi
 BACKEND=${BACKEND:-cuda}
 CUDA_ARCH=${CUDA_ARCH:-89}
 COMP=${COMP:-gnu}
@@ -51,9 +66,22 @@ order_args() {
   esac
 }
 variant=$BACKEND
+if [ -n "${TARGET:-}" ]; then
+  [ "$BACKEND" = cpu ] || { echo "TARGETS are for BACKEND=cpu" >&2; exit 1; }
+  MARCH=${MARCH:-znver4}
+  case "$TARGET" in
+    avx512) flags="-march=$MARCH" ;;
+    avx2) flags="-march=$MARCH -mno-avx512f" ;;
+    sse2) flags="" ;;
+    native) flags="-march=native" ;;
+    *) echo "TARGETS: avx512, avx2, sse2 or native, not $TARGET" >&2; exit 1 ;;
+  esac
+  args+=(XTRA_CXXFLAGS="$flags")
+  variant=$BACKEND-$TARGET
+fi
 if [ "${PELE_BATCHED_EXP:-}" = TRUE ]; then
   args+=(PELE_BATCHED_EXP=TRUE)
-  variant=$BACKEND-batched
+  variant=$variant-batched
 fi
 
 out="$here/bin/$variant"
@@ -97,6 +125,7 @@ cp "$(ls -t ../../../Submodules/amrex/Tools/Plotfile/fcompare.*.ex | head -1)" "
   echo "batched_exp=${PELE_BATCHED_EXP:-FALSE}"
   [ "$BACKEND" = cuda ] && echo "cuda_arch=$CUDA_ARCH"
   echo "comp=$COMP"
+  [ -n "${TARGET:-}" ] && echo "target=$TARGET (${flags:-default flags})"
   echo "orders=$ORDERS"
   echo "built=$(date -u +%Y-%m-%dT%H:%MZ)"
 } > "$out/BUILD_INFO"
