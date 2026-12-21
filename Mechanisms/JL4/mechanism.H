@@ -3062,9 +3062,9 @@ aJacobian_impl(
   for (int i = 0; i < n_entries; i++) {
     J[el(i)] = pele::physics::pack::splat<R>(0.0);
   }
-  // the LU layout of the full Jacobian, at constant volume: the rank-1 rest of
-  // J, u 1^T over the species columns, u in jac_u (n+1 values, stride apart)
-  if constexpr (Layout == 2 && !Precond) {
+  // the LU layouts, at constant volume: the rank-1 rest of J, u 1^T over the
+  // species columns, u in jac_u (n+1 values, stride apart)
+  if constexpr (Layout == 2) {
     if (consP == 0 && jac_u != nullptr) {
       for (int i = 0; i < 8; i++) {
         jac_u[el(i)] = pele::physics::pack::splat<R>(0.0);
@@ -3386,7 +3386,7 @@ aJacobian_impl(
     Jt[el(7)] = -tmp1 + tmp2 * dcmixdT - tmp3 * dehmixdT;
     // u's temperature row, as the species columns' of Jt: dTdot/d[X] takes
     // -tmp3 sum eh_RT[m] u[m] from the rank-1 rest
-    if constexpr (Layout == 2 && !Precond) {
+    if constexpr (Layout == 2) {
       if (consP == 0 && jac_u != nullptr) {
         R ueh = pele::physics::pack::splat<R>(0.0);
         for (int m = 0; m < 7; ++m) {

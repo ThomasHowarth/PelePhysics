@@ -132,10 +132,10 @@ class JacobianPattern:
         self.entries = {v: cgjs.arrow_entries(n + 1) for v in cgjs.VARIANTS}
         # the entries of "f" in the constant-pressure form (JacobianLU), and
         # whether the entries being written are the constant-volume form's
-        self.system = cgjs.arrow_entries(n + 1)
+        self.system = {v: cgjs.arrow_entries(n + 1) for v in cgjs.VARIANTS}
         self.consv = False
-        # whether the constant-volume form has a rank-1 part
-        self.rank1 = False
+        # the variants whose constant-volume form has a rank-1 part
+        self.rank1 = set()
         # the CSR forms of aJacobian and aJacobian_precond abort
         self.qss = qss
         if qss:
@@ -158,14 +158,14 @@ class JacobianPattern:
         for v in variants:
             self.entries[v].add((k, m))
         lu = self._lu_variants(variants)
-        if "f" in lu:
-            self.system.add((k, m))
+        for v in lu:
+            self.system[v].add((k, m))
         lvalue = f"J[el(at(@E{k}_{m}_{variants}_{lu}@))]"
         return f"(Precond ? jac_dropped : {lvalue})" if dropped else lvalue
 
     def _lu_variants(self, variants):
         """Return the variants whose LU layout holds what is written."""
-        return variants.replace("f", "") if self.consv else variants
+        return "" if self.consv else variants
 
     def row_entry(self, m, variants="fp"):
         """Return the C++ lvalue of entry (k, m) for the loop variable k.
@@ -176,8 +176,8 @@ class JacobianPattern:
         for v in variants:
             self.entries[v].update((k, m) for k in range(self.n_species))
         lu = self._lu_variants(variants)
-        if "f" in lu:
-            self.system.update((k, m) for k in range(self.n_species))
+        for v in lu:
+            self.system[v].update((k, m) for k in range(self.n_species))
         return f"J[el(at(@R{m}_{variants}_{lu}@))]"
 
     def layout(self, variant):
@@ -192,11 +192,9 @@ class JacobianPattern:
     def lu(self, variant):
         """Return the symbolic LU factorization (gjs.SparseLU) of a variant."""
         if variant not in self._lus:
-            # the template's system matrix: the constant-pressure form
+            # the template's system matrices: the constant-pressure form
             entries = (
-                self.system
-                if variant == "f" and self.has_template
-                else self.entries[variant]
+                self.system[variant] if self.has_template else self.entries[variant]
             )
             self._lus[variant] = cgjs.SparseLU(self.n_species + 1, entries)
         return self._lus[variant]
@@ -599,12 +597,11 @@ def write_ajac_template(
     cw.writer(
         fstream,
         cw.comment(
-            "the LU layout of the full Jacobian, at constant volume: the rank-1"
-            " rest of J, u 1^T over the species columns, u in jac_u (n+1"
-            " values, stride apart)"
+            "the LU layouts, at constant volume: the rank-1 rest of J, u 1^T"
+            " over the species columns, u in jac_u (n+1 values, stride apart)"
         ),
     )
-    cw.writer(fstream, "if constexpr (Layout == 2 && !Precond) {")
+    cw.writer(fstream, "if constexpr (Layout == 2) {")
     cw.writer(fstream, "if (consP == 0 && jac_u != nullptr) {")
     cw.writer(fstream, f"for (int i=0; i<{n_species + 1}; i++) {{")
     cw.writer(fstream, "jac_u[el(i)] = 0.0;")
@@ -848,7 +845,7 @@ def write_temperature_row(fstream, n_species, pattern):
             " takes -tmp3 sum eh_RT[m] u[m] from the rank-1 rest"
         ),
     )
-    cw.writer(fstream, "if constexpr (Layout == 2 && !Precond) {")
+    cw.writer(fstream, "if constexpr (Layout == 2) {")
     cw.writer(fstream, "if (consP == 0 && jac_u != nullptr) {")
     cw.writer(fstream, "amrex::Real ueh = 0.0;")
     cw.writer(fstream, f"for (int m = 0; m < {n}; ++m) {{")
@@ -1580,10 +1577,11 @@ def ajac_reaction_d(
     #    cw.writer(fstream,'dcdc_fac = q_nocor;')
 
     if has_alpha or falloff:
-        # the approximation always takes the consP == 0 form, without the
-        # falloff's dependence on the concentrations: then only the mass
-        # action. The LU layout of the full Jacobian always takes the consP ==
-        # 1 form, and at constant volume the rank-1 rest apart, in jac_u
+        # the approximation leaves out a falloff's dependence on the
+        # concentrations: then only the mass action. Otherwise, at constant
+        # pressure, both take the consP == 1 form, and at constant volume
+        # the consP == 0 form; the LU layouts take the consP == 1 form at
+        # either, with, at constant volume, the rank-1 rest apart, in jac_u
         # (JacobianPattern)
         if falloff:
             cw.writer(fstream, "if constexpr (Precond) {")
@@ -1600,7 +1598,7 @@ def ajac_reaction_d(
             )
             cw.writer(fstream, "} else if (consP == 1 || Layout == 2) {")
         else:
-            cw.writer(fstream, "if (!Precond && (consP == 1 || Layout == 2)) {")
+            cw.writer(fstream, "if (consP == 1 || Layout == 2) {")
 
         for k in range(n_species):
             dqdc_s = denhancement_d(mechanism, species_info, reaction, k, True)
@@ -1637,7 +1635,9 @@ def ajac_reaction_d(
                 for m in sorted(all_dict.keys()):
                     if all_dict[m][1] != 0:
                         s1 = accumulate(
-                            pattern.entry(k, m, "f"), all_dict[m][1], "dqdci"
+                            pattern.entry(k, m, "f" if falloff else "fp"),
+                            all_dict[m][1],
+                            "dqdci",
                         )
                         s2 = cw.comment(f"dwdot[{all_dict[m][0]}]/d[{symb_k}]")
                         cw.writer(fstream, s1.ljust(30) + s2)
@@ -1647,9 +1647,10 @@ def ajac_reaction_d(
         default = reaction.third_body.default_efficiency
         rows = [m for m in sorted(all_dict.keys()) if all_dict[m][1] != 0]
         if default != 0 and rows:
-            pattern.rank1 = True
+            # the approximation runs this branch unless the reaction falls off
+            pattern.rank1.update("f" if falloff else "fp")
             factor = "dcdc_fac" if falloff else "q_nocor"
-            cw.writer(fstream, "if constexpr (Layout == 2 && !Precond) {")
+            cw.writer(fstream, "if constexpr (Layout == 2) {")
             cw.writer(fstream, "if (consP == 0) {")
             cw.writer(fstream, f"dqdci = {default:.15g} * {factor};")
             for m in rows:

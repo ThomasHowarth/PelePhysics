@@ -174,27 +174,29 @@ def test_jacobian_pattern_rows():
 
 
 def test_jacobian_pattern_constant_volume():
-    """The constant-volume form's entries stay out of JacobianLU's pattern.
+    """The constant-volume form's entries stay out of the LU patterns.
 
-    They join aJacobian's CSR pattern, and the precond variant's LU layout
-    when it writes them, but the full Jacobian's LU layout holds the
-    constant-pressure form only (its rank-1 rest is written apart): their
-    position there is 0, in code the LU layout never runs.
+    They join the CSR patterns, but the LU layouts hold the constant-pressure
+    form only (the rank-1 rest is written apart): their position there is 0,
+    in code the LU layout never runs.
     """
     pattern = cj.JacobianPattern(3)
     pattern.consv = True
-    assert pattern.entry(1, 0, "fp") == "J[el(at(@E1_0_fp_p@))]"
+    assert pattern.entry(1, 0, "fp") == "J[el(at(@E1_0_fp_@))]"
     assert "@R2_f_@" in pattern.row_entry(2, "f")
     pattern.consv = False
     assert (1, 0) in pattern.entries["f"]
     assert (1, 0) in pattern.entries["p"]
-    assert (1, 0) not in pattern.system
+    assert (1, 0) not in pattern.system["f"]
+    assert (1, 0) not in pattern.system["p"]
     assert not {(k, 2) for k in range(3)} - pattern.entries["f"]
-    assert (0, 2) not in pattern.system
+    assert (0, 2) not in pattern.system["f"]
+    # the constant-pressure form's entries are in both
+    assert pattern.entry(0, 1, "fp") == "J[el(at(@E0_1_fp_fp@))]"
     pattern.has_template = True
     assert (1, 0) not in pattern.lu("f").slots
-    assert (1, 0) in pattern.lu("p").slots
-    # the full LU position falls back to the precond's; with neither, 0
+    assert (1, 0) not in pattern.lu("p").slots
+    assert (0, 1) in pattern.lu("p").slots
     assert pattern.resolve("@E0_2_f_@").endswith(", 0, 0")
 
 

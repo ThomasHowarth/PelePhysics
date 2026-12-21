@@ -338,7 +338,7 @@ def write_pattern(fstream, pattern, variant, available):
         ),
     )
     cw.writer(fstream, f"static constexpr bool direct = {cw.cpp_bool(direct)};")
-    rank1 = direct and variant == "f" and pattern.rank1
+    rank1 = direct and variant in pattern.rank1
     cw.writer(
         fstream,
         cw.comment(
