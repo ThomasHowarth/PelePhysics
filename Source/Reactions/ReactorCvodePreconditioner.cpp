@@ -2,7 +2,10 @@
 
 namespace pele::physics::reactions::cvode {
 #ifdef AMREX_USE_GPU
-#ifdef AMREX_USE_CUDA
+// cuSparse_simplified_AJacobian (cuSolver's batched QR), which needs YCOrder:
+// its kernels, which inline the mechanism's Jacobian, are not compiled
+// otherwise
+#if defined(AMREX_USE_CUDA) && defined(PELE_CVODE_FORCE_YCORDER)
 int
 Precond(
   amrex::Real /*tn*/,
@@ -138,7 +141,7 @@ Precond(
   amrex::Real /* gamma */,
   void* /* user_data */)
 {
-  amrex::Abort("Only implemented for CUDA.");
+  amrex::Abort("Only implemented for CUDA with YCOrder.");
   return 1;
 }
 
@@ -154,7 +157,7 @@ PSolve(
   int /* lr */,
   void* /* user_data */)
 {
-  amrex::Abort("Only implemented for CUDA.");
+  amrex::Abort("Only implemented for CUDA with YCOrder.");
   return 1;
 }
 

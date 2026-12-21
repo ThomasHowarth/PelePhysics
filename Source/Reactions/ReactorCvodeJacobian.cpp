@@ -24,7 +24,9 @@ cJac(
   auto react_type = udata->reactor_type;
 
   if (solveType == sparseDirect) {
-#ifdef AMREX_USE_CUDA
+    // cuSolver's batched QR, which needs YCOrder: its kernel, which inlines
+    // the mechanism's Jacobian, is not compiled otherwise
+#if defined(AMREX_USE_CUDA) && defined(PELE_CVODE_FORCE_YCORDER)
     amrex::Real* yvec_d = N_VGetDeviceArrayPointer(y_in);
     amrex::Real* Jdata = SUNMatrix_cuSparse_Data(J);
     int* csr_row_count_d = SUNMatrix_cuSparse_IndexPointers(J);
@@ -53,7 +55,8 @@ cJac(
     amrex::Gpu::Device::streamSynchronize();
 #else
     amrex::Abort(
-      "Calling cJac with solve_type = sparse_direct only works with CUDA !");
+      "Calling cJac with solve_type = sparse_direct only works with CUDA "
+      "with YCOrder !");
 #endif
   } else if (solveType == magmaDirect) {
 #ifdef PELE_USE_MAGMA
