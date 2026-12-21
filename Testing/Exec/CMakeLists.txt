@@ -27,6 +27,7 @@ function(_pele_test_areas out exe dir)
   set(areas_UtilityUnitTest utility)
   set(areas_PMFReader utility)
   set(areas_TurbInflow utility)
+  set(areas_TurbForcing utility)
   set(areas_TranEval transport)
   set(areas_EosEval eos)
   set(areas_ReactEval reactions)
@@ -312,6 +313,13 @@ if(PELE_DIM EQUAL 3)
   set_tests_properties(TurbInflow.Generate PROPERTIES FIXTURES_SETUP turbinflow_file)
   set_tests_properties(TurbInflow PROPERTIES FIXTURES_REQUIRED turbinflow_file)
   pele_cover(TurbInflow)
+
+  # TurbForcing: the force against the code's values before its refactor
+  # (the seed and the modes), and the same on any boxes (unaligned, with
+  # ghost cells, ff_factor larger than the tiles)
+  pele_test_exe(TurbForcing TurbForcing pp_gammalaw)
+  pele_test_run(TurbForcing TurbForcing inputs)
+  pele_cover(TurbForcing)
 endif()
 
 # Jacobian: dodecane_lu_qss's analytical Jacobian against finite

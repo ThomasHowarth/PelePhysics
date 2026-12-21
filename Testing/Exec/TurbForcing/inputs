@@ -1,0 +1,3 @@
+# The test sets the turbforce options of each case itself
+amrex.throw_exception = 1
+amrex.signal_handling = 0

@@ -514,9 +514,6 @@ TurbForcing::addTurbVelForces(
     }
   }
 
-  const int* f_lo = bx.loVect();
-  const int* f_hi = bx.hiVect();
-
   const auto xstep = static_cast<int>(std::lround(Lx / m_tfp.m_Lmin));
   const auto ystep = static_cast<int>(std::lround(Ly / m_tfp.m_Lmin));
   const auto zstep = static_cast<int>(std::lround(Lz / m_tfp.m_Lmin));
@@ -574,12 +571,6 @@ TurbForcing::addTurbVelForces(
   amrex::Array4<amrex::Real> FPZZ(
     &m_tfp.m_forcedata[(i_arr++) * num_elmts], fd_begin, fd_end, fd_ncomp);
 
-  const amrex::RealBox loc =
-    amrex::RealBox(bx, geomdata.CellSize(), geomdata.ProbLo());
-  const auto& loc_lo = loc.lo();
-  const amrex::GpuArray<const amrex::Real, AMREX_SPACEDIM> xlo = {
-    AMREX_D_DECL(loc_lo[0], loc_lo[1], loc_lo[2])};
-
   //
   // Construct force at fewer points and then interpolate.
   // This is much faster on CPU.
@@ -589,54 +580,35 @@ TurbForcing::addTurbVelForces(
   const amrex::Real hy = dx[1];
   const amrex::Real hz = dx[2];
 
-  const int ilo = f_lo[0];
-  const int jlo = f_lo[1];
-  const int klo = f_lo[2];
-
-  const int ihi = f_hi[0];
-  const int jhi = f_hi[1];
-  const int khi = f_hi[2];
-
   // coarse cell size
-  const amrex::Real ff_hx = hx * m_tfp.m_ff_factor;
-  const amrex::Real ff_hy = hy * m_tfp.m_ff_factor;
-  const amrex::Real ff_hz = hz * m_tfp.m_ff_factor;
+  const int ff_factor = m_tfp.m_ff_factor;
+  const amrex::Real ff_hx = hx * ff_factor;
+  const amrex::Real ff_hy = hy * ff_factor;
+  const amrex::Real ff_hz = hz * ff_factor;
 
-  // coarse bounds (without accounting for ghost cells)
-  // FIXME -- think about how bx (the box we want to fill) may not be the same
-  // as the force box!
-  int ff_ilo = ilo / m_tfp.m_ff_factor;
-  int ff_jlo = jlo / m_tfp.m_ff_factor;
-  int ff_klo = klo / m_tfp.m_ff_factor;
-
-  int ff_ihi = (ihi + 1) / m_tfp.m_ff_factor;
-  int ff_jhi = (jhi + 1) / m_tfp.m_ff_factor;
-  int ff_khi = (khi + 1) / m_tfp.m_ff_factor;
-
-  // adjust for ghost cells
-  if (ilo < (ff_ilo * m_tfp.m_ff_factor)) {
-    ff_ilo = ff_ilo - 1;
-  }
-  if (jlo < (ff_jlo * m_tfp.m_ff_factor)) {
-    ff_jlo = ff_jlo - 1;
-  }
-  if (klo < (ff_klo * m_tfp.m_ff_factor)) {
-    ff_klo = ff_klo - 1;
-  }
-  if (ihi == (ff_ihi * m_tfp.m_ff_factor)) {
-    ff_ihi = ff_ihi + 1;
-  }
-  if (jhi == (ff_jhi * m_tfp.m_ff_factor)) {
-    ff_jhi = ff_jhi + 1;
-  }
-  if (khi == (ff_khi * m_tfp.m_ff_factor)) {
-    ff_khi = ff_khi + 1;
-  }
+  // The coarse nodes are every ff_factor-th face of the domain's cells:
+  // coarse node I is on the face of fine cell I*ff_factor, whichever box is
+  // filled, so that the force does not depend on the box (a tile, a box with
+  // ghost cells, ...). A fine cell i lies between the coarse nodes
+  // coarsen(i) and coarsen(i)+1 (coarsen rounds down, below index 0 too).
+  const amrex::Box ffbx(
+    amrex::coarsen(bx.smallEnd(), ff_factor),
+    amrex::coarsen(bx.bigEnd(), ff_factor) + 1);
+  const amrex::IntVect ff_lo = ffbx.smallEnd();
+  const int ff_ilo = ff_lo[0];
+  const int ff_jlo = ff_lo[1];
+  const int ff_klo = ff_lo[2];
+  // the fine cell whose low face is the first coarse node, and its position
+  const amrex::IntVect lo = ff_lo * ff_factor;
+  const int ilo = lo[0];
+  const int jlo = lo[1];
+  const int klo = lo[2];
+  const amrex::GpuArray<const amrex::Real, AMREX_SPACEDIM> xlo = {AMREX_D_DECL(
+    problo[0] + hx * static_cast<amrex::Real>(ilo),
+    problo[1] + hy * static_cast<amrex::Real>(jlo),
+    problo[2] + hz * static_cast<amrex::Real>(klo))};
 
   // allocate coarse force array
-  amrex::Box ffbx(
-    amrex::IntVect(AMREX_D_DECL(ff_ilo, ff_jlo, ff_klo)),
-    amrex::IntVect(AMREX_D_DECL(ff_ihi, ff_jhi, ff_khi)));
   amrex::FArrayBox ff_force(ffbx, AMREX_SPACEDIM, amrex::The_Async_Arena());
   const auto& ffarr = ff_force.array();
 
@@ -756,11 +728,10 @@ TurbForcing::addTurbVelForces(
   if (a_incompressible == 0) {
     amrex::ParallelFor(
       bx, AMREX_SPACEDIM,
-      [=, ff_factor = m_tfp.m_ff_factor] AMREX_GPU_DEVICE(
-        int i, int j, int k, int n) noexcept {
-        const int ff_k = k / ff_factor;
-        const int ff_j = j / ff_factor;
-        const int ff_i = i / ff_factor;
+      [=] AMREX_GPU_DEVICE(int i, int j, int k, int n) noexcept {
+        const int ff_k = amrex::coarsen(k, ff_factor);
+        const int ff_j = amrex::coarsen(j, ff_factor);
+        const int ff_i = amrex::coarsen(i, ff_factor);
 
         const amrex::Real zd =
           (hz * (k - klo + 0.5) - ff_hz * (ff_k - ff_klo)) / ff_hz;
@@ -786,12 +757,11 @@ TurbForcing::addTurbVelForces(
   } else {
     amrex::ParallelFor(
       bx, AMREX_SPACEDIM,
-      [=, ff_factor = m_tfp.m_ff_factor,
-       a_rho =
-         a_rho_incompressible] AMREX_GPU_DEVICE(int i, int j, int k, int n) noexcept {
-        const int ff_k = k / ff_factor;
-        const int ff_j = j / ff_factor;
-        const int ff_i = i / ff_factor;
+      [=, a_rho = a_rho_incompressible] AMREX_GPU_DEVICE(
+        int i, int j, int k, int n) noexcept {
+        const int ff_k = amrex::coarsen(k, ff_factor);
+        const int ff_j = amrex::coarsen(j, ff_factor);
+        const int ff_i = amrex::coarsen(i, ff_factor);
 
         const amrex::Real zd =
           (hz * (k - klo + 0.5) - ff_hz * (ff_k - ff_klo)) / ff_hz;
