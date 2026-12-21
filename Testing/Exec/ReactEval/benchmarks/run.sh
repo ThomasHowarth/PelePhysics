@@ -84,6 +84,9 @@ else
 fi
 OUT=${OUT:-"$here/results/$variant-$(date +%Y%m%d-%H%M)"}
 mkdir -p "$OUT/logs" "$OUT/plt"
+# absolute: the executables run from ReactEval/, one level up, and write
+# their plotfiles into $OUT/plt
+OUT=$(cd "$OUT" && pwd)
 [ -f "$bin/BUILD_INFO" ] || { echo "no build in $bin: run build.sh" >&2; exit 1; }
 commit=$(sed -n 's/^commit=//p' "$bin/BUILD_INFO")
 cp "$bin/BUILD_INFO" "$OUT/"
