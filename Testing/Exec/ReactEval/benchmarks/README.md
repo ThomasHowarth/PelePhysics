@@ -74,6 +74,17 @@ the node's time over the one-core run's is its efficiency per core, and
 cores x cells / time its throughput. `runs.csv`'s time is the slowest rank's;
 its steps are rank 0's, summed over its boxes.
 
+All of a GPU node's GPUs, one MPI rank each (`gpu.sbatch`, `MODE=node`):
+
+    BACKEND=cuda MPI=TRUE ./build.sh
+    sbatch --account=<account> --gres=gpu:4 --ntasks-per-node=4 \
+      --export=ALL,MODE=node gpu.sbatch
+
+Each GPU gets the cells of the one-GPU run at `BOX`^3 (default 64): that box
+repeated along x and z (128x64x128 for four GPUs), one box a rank. AMReX
+gives each rank its own GPU. The device memory in `runs.csv` is the largest
+of a rank's.
+
 ## Comparing commits
 
 Build and run in a second checkout of the other commit (each row records the
