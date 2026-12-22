@@ -221,13 +221,27 @@ ReactorRodas::integrate_device_impl(
   }
   // The threads in flight, each with its matrix (interleaved: entry s of
   // thread t at A[s * nth + t]), within rodas.gpu_scratch_mb; each takes
-  // cells until none are left
+  // cells until none are left. No more than the device holds at once
+  // (AMReX's device properties; SYCL's are unknown, -1): the threads of a
+  // later wave start once the first have emptied the queue, and would only
+  // take memory
   const amrex::Long budget =
     static_cast<amrex::Long>(m_gpu_scratch_mb) * 1024 * 1024;
   const amrex::Long per_thread =
     static_cast<amrex::Long>(rodas_matrix_size()) * 2 * sizeof(amrex::Real);
-  const amrex::Long nth = std::max<amrex::Long>(
-    1, std::min<amrex::Long>(ncells, budget / per_thread));
+  const amrex::Long resident =
+    static_cast<amrex::Long>(amrex::Gpu::Device::numMultiProcessors()) *
+    amrex::Gpu::Device::maxThreadsPerMultiProcessor();
+  amrex::Long nth = std::min<amrex::Long>(ncells, budget / per_thread);
+  if (resident > 0) {
+    nth = std::min(nth, resident);
+  }
+  nth = std::max<amrex::Long>(1, nth);
+  if (verbose > 1) {
+    amrex::Print() << "ReactorRodas: " << nth << " threads in flight, "
+                   << (nth * per_thread) / (1024 * 1024)
+                   << " MiB of matrices\n";
+  }
   amrex::Gpu::DeviceVector<amrex::Real> v_A(rodas_matrix_size() * nth);
   amrex::Gpu::DeviceVector<amrex::Real> v_J(rodas_matrix_size() * nth);
   amrex::Gpu::DeviceVector<int> v_counter(1, 0);

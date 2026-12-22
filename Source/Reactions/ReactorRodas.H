@@ -22,8 +22,8 @@
 // On GPUs, one kernel integrates the box's cells over the whole step: each
 // thread takes cells from a counter the threads share until none are left,
 // with its matrix interleaved with the other threads' (coalesced), so that
-// the memory is that of the threads in flight (rodas.gpu_scratch_mb), not of
-// the cells.
+// the memory is that of the threads in flight (rodas.gpu_scratch_mb, and no
+// more threads than the device holds at once), not of the cells.
 
 #include "PhysicsConstants.H"
 #include "ReactorBase.H"
