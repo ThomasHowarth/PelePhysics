@@ -21,7 +21,7 @@
 # run.sh's settings (MECHS, SIZES, SOLVERS, NDT) pass through the
 # environment: sbatch --export=ALL,SIZES=8x8x8 ... So do TARGETS (default:
 # those built) and PELE_MODULES, the modules to load, which must be those of
-# the build.
+# the build (default: gompi/2025a CMake, on the login node before build.sh).
 #SBATCH --job-name=simd-bench
 #SBATCH --time=10:00:00
 #SBATCH --nodes=1
@@ -32,7 +32,7 @@
 
 cd "$SLURM_SUBMIT_DIR" || exit 1
 module purge
-module load ${PELE_MODULES:-GCC}
+module load ${PELE_MODULES:-gompi/2025a CMake}
 echo "$SLURM_NODELIST"
 lscpu | grep 'Model name'
 grep -q avx512f /proc/cpuinfo && echo "AVX-512: yes" || echo "AVX-512: no"

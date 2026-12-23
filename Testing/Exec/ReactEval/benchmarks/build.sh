@@ -1,7 +1,9 @@
 #!/bin/bash
 # Build ReactEval for the benchmarks, one executable per mechanism and vector
 # order, and AMReX's fcompare. Run from anywhere, with the compilers and
-# CMake loaded (on the GPU cluster: module load gompi/2025a CMake CUDA).
+# CMake loaded. On the cluster, the modules the jobs load:
+#   CPU: module load gompi/2025a CMake
+#   GPU: module load gompi/2025a CMake CUDA/12.8.0
 #
 #   BACKEND    cuda (default) or cpu
 #   CUDA_ARCH  CUDA's compute capability (default 89: L40S; 90: H100)

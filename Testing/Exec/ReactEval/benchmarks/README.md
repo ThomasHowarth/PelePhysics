@@ -8,15 +8,16 @@ state's differences from a reference solver's.
 
 On the login node, from this directory:
 
-    module load gompi/2025a CMake CUDA
+    module purge; module load gompi/2025a CMake CUDA/12.8.0
     ./build.sh                       # CUDA_ARCH=89 (L40S) by default; 90 for H100
     sbatch --account=<account> gpu.sbatch
 
 The CUDA of the build must be no newer than the GPU nodes' driver supports: the
 "CUDA Version" of `nvidia-smi` at the top of the job's output. With a newer one
 every run stops with CUDA error 35 ("CUDA driver version is insufficient for
-CUDA runtime version"). Build with an older CUDA (`module avail CUDA`), from
-clean, and give the job the same modules:
+CUDA runtime version"). The jobs load gompi/2025a CMake CUDA/12.8.0 (GPU) and
+gompi/2025a CMake (CPU), the modules to build with. For others, build with
+them from clean and give the job the same modules:
 
     export PELE_MODULES="<toolchain> CMake CUDA/<version>"
     module purge; module load $PELE_MODULES
@@ -53,6 +54,7 @@ batch for CVODE on GPUs, the mean and the largest a cell for ReactorRodas.
 
 ## CPU
 
+    module purge; module load gompi/2025a CMake
     BACKEND=cpu ./build.sh
     BACKEND=cpu ./run.sh             # one core; SIZES=8x8x16 by default
 

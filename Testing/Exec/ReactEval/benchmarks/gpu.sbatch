@@ -4,7 +4,8 @@
 #   sbatch --account=<your account> gpu.sbatch
 # run.sh's settings (MECHS, SIZES, SOLVERS, NDT) pass through the
 # environment: sbatch --export=ALL,SIZES=32x32x32 ... So does PELE_MODULES,
-# the modules to load, which must be those of the build.
+# the modules to load, which must be those of the build (default:
+# gompi/2025a CMake CUDA/12.8.0, on the login node before build.sh).
 #
 # MODE=node: every GPU of the node, one MPI rank each, built with
 #   BACKEND=cuda MPI=TRUE ./build.sh
@@ -26,7 +27,7 @@ cd "$SLURM_SUBMIT_DIR" || exit 1
 module purge
 # the modules of the build (build.sh): CUDA no newer than the GPU nodes'
 # driver supports (nvidia-smi's "CUDA Version"), else CUDA error 35
-module load ${PELE_MODULES:-gompi/2025a CMake CUDA}
+module load ${PELE_MODULES:-gompi/2025a CMake CUDA/12.8.0}
 echo "$SLURM_NODELIST"
 # The CUDA module puts its stub libraries (lib64/stubs: libcuda.so and
 # libnvidia-ml.so for linking where there is no driver) on LD_LIBRARY_PATH.
