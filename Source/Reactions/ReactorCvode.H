@@ -44,14 +44,6 @@
 #include <sunlinsol/sunlinsol_cusolversp_batchqr.h>
 #endif
 
-// CYOrder is faster on GPUs, but only works for cvode.solve_type=GMRES.
-// We default to CYOrder in the specific case below,
-// while defining PELE_CVODE_FORCE_YCORDER enables more solvers but less GMRES
-// performance.
-#if !defined(AMREX_USE_GPU) || defined(PELE_USE_MAGMA)
-#define PELE_CVODE_FORCE_YCORDER
-#endif
-
 namespace pele::physics::reactions {
 
 class ReactorCvode : public ReactorBase::Register<ReactorCvode>
