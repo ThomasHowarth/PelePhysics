@@ -11,6 +11,8 @@
 #include <cmath>
 #include <string>
 
+#include "SharedFunctions.H"
+
 /* Elements
 0  H
 1  O
@@ -50,6 +52,10 @@
 #define NUM_IONS 0
 
 #define NUM_FIT 4
+
+// thermo fits hold in [TMIN, TMAX]; GET_T_GIVEN_EY/HY extrapolate
+#define PELE_THERMO_TMIN 300.0
+#define PELE_THERMO_TMAX 3500.0
 
 //  ALWAYS on CPU stuff -- can have different def depending on if we are CPU or
 //  GPU based. Defined in mechanism.cpp MISC
@@ -401,18 +407,26 @@ cp_R_minus(amrex::Real* species, const amrex::Real T)
 }
 
 // compute Cp/R at the given temperature
-AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void
+PELE_SHARED_HOST_DEVICE void
 cp_R(amrex::Real* species, const amrex::Real T)
+#if PELE_SHARED_BODY
 {
   cp_R_minus<0>(species, T);
 }
+#else
+  ;
+#endif
 
 // compute Cv/R at the given temperature
-AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void
+PELE_SHARED_HOST_DEVICE void
 cv_R(amrex::Real* species, const amrex::Real T)
+#if PELE_SHARED_BODY
 {
   cp_R_minus<1>(species, T);
 }
+#else
+  ;
+#endif
 
 // compute the g/(RT) - Shift at the given temperature
 template <int Shift>
@@ -611,15 +625,20 @@ gibbs_minus(amrex::Real* species, const amrex::Real T)
 }
 
 // compute the g/(RT) at the given temperature
-AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void
+PELE_SHARED_HOST_DEVICE void
 gibbs(amrex::Real* species, const amrex::Real T)
+#if PELE_SHARED_BODY
 {
   gibbs_minus<0>(species, T);
 }
+#else
+  ;
+#endif
 
 // compute the g/(RT) at the given temperature
-AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void
+PELE_SHARED_HOST_DEVICE void
 gibbs_qss(amrex::Real* species, const amrex::Real T)
+#if PELE_SHARED_BODY
 {
   const amrex::Real invT = 1.0 / T;
   const amrex::Real logT = log(T);
@@ -677,13 +696,20 @@ gibbs_qss(amrex::Real* species, const amrex::Real T)
                                 T * (3.242771005000000e-15)))); // CH2OH
   }
 }
+#else
+  ;
+#endif
 
 // compute the a/(RT) at the given temperature
-AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void
+PELE_SHARED_HOST_DEVICE void
 helmholtz(amrex::Real* species, const amrex::Real T)
+#if PELE_SHARED_BODY
 {
   gibbs_minus<1>(species, T);
 }
+#else
+  ;
+#endif
 
 // compute the h/(RT) - Shift at the given temperature (Eq 20)
 template <int Shift>
@@ -855,22 +881,31 @@ speciesEnthalpy_minus(amrex::Real* species, const amrex::Real T)
 }
 
 // compute the h/(RT) at the given temperature (Eq 20)
-AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void
+PELE_SHARED_HOST_DEVICE void
 speciesEnthalpy(amrex::Real* species, const amrex::Real T)
+#if PELE_SHARED_BODY
 {
   speciesEnthalpy_minus<0>(species, T);
 }
+#else
+  ;
+#endif
 
 // compute the e/(RT) at the given temperature
-AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void
+PELE_SHARED_HOST_DEVICE void
 speciesInternalEnergy(amrex::Real* species, const amrex::Real T)
+#if PELE_SHARED_BODY
 {
   speciesEnthalpy_minus<1>(species, T);
 }
+#else
+  ;
+#endif
 
 // compute the h/(RT) at the given temperature (Eq 20)
-AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void
+PELE_SHARED_HOST_DEVICE void
 speciesEnthalpy_qss(amrex::Real* species, const amrex::Real T)
+#if PELE_SHARED_BODY
 {
   const amrex::Real invT = 1.0 / T;
 
@@ -919,10 +954,14 @@ speciesEnthalpy_qss(amrex::Real* species, const amrex::Real T)
                                 T * (-1.297108402000000e-14)))); // CH2OH
   }
 }
+#else
+  ;
+#endif
 
 // compute the S/R at the given temperature (Eq 21)
-AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void
+PELE_SHARED_HOST_DEVICE void
 speciesEntropy(amrex::Real* species, const amrex::Real T)
+#if PELE_SHARED_BODY
 {
   const amrex::Real logT = log(T);
 
@@ -1069,10 +1108,14 @@ speciesEntropy(amrex::Real* species, const amrex::Real T)
                                  T * (-1.688337750000000e-15)))); // N2
   }
 }
+#else
+  ;
+#endif
 
 // compute d(Cp/R)/dT and d(Cv/R)/dT at the given temperature
-AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void
+PELE_SHARED_HOST_DEVICE void
 dcvpRdT(amrex::Real* species, const amrex::Real T)
+#if PELE_SHARED_BODY
 {
 
   // species with midpoint at T=1000 kelvin
@@ -1184,6 +1227,9 @@ dcvpRdT(amrex::Real* species, const amrex::Real T)
            T * (3.029111400000000e-10 + T * (-2.701340400000000e-14))); // N2
   }
 }
+#else
+  ;
+#endif
 
 // Returns the mean specific heat at CP (Eq. 33)
 AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void
@@ -1399,11 +1445,15 @@ CKCPBS_minus(const amrex::Real T, const amrex::Real y[], amrex::Real& cpbs)
 }
 
 // Returns the mean specific heat at CP (Eq. 34)
-AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void
+PELE_SHARED_HOST_DEVICE void
 CKCPBS(const amrex::Real T, const amrex::Real y[], amrex::Real& cpbs)
+#if PELE_SHARED_BODY
 {
   CKCPBS_minus<0>(T, y, cpbs);
 }
+#else
+  ;
+#endif
 
 // Returns the mean specific heat at CV (Eq. 35)
 AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void
@@ -1422,11 +1472,15 @@ CKCVBL(const amrex::Real T, const amrex::Real x[], amrex::Real& cvbl)
 }
 
 // Returns the mean specific heat at CV (Eq. 36)
-AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void
+PELE_SHARED_HOST_DEVICE void
 CKCVBS(const amrex::Real T, const amrex::Real y[], amrex::Real& cvbs)
+#if PELE_SHARED_BODY
 {
   CKCPBS_minus<1>(T, y, cvbs);
 }
+#else
+  ;
+#endif
 
 // Returns the mean enthalpy of the mixture in molar units
 AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void
@@ -1644,11 +1698,15 @@ CKHBMS_minus(const amrex::Real T, const amrex::Real y[], amrex::Real& hbms)
 }
 
 // Returns mean enthalpy of mixture in mass units
-AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void
+PELE_SHARED_HOST_DEVICE void
 CKHBMS(const amrex::Real T, const amrex::Real y[], amrex::Real& hbms)
+#if PELE_SHARED_BODY
 {
   CKHBMS_minus<0>(T, y, hbms);
 }
+#else
+  ;
+#endif
 
 // get mean internal energy in molar units
 AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void
@@ -1668,11 +1726,15 @@ CKUBML(const amrex::Real T, const amrex::Real x[], amrex::Real& ubml)
 }
 
 // get mean internal energy in mass units
-AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void
+PELE_SHARED_HOST_DEVICE void
 CKUBMS(const amrex::Real T, const amrex::Real y[], amrex::Real& ubms)
+#if PELE_SHARED_BODY
 {
   CKHBMS_minus<1>(T, y, ubms);
 }
+#else
+  ;
+#endif
 
 // mean h and cp, minus Shift times RT/W and R/W, in one pass
 template <int Shift>
@@ -2061,26 +2123,34 @@ CKHBMS_CPBS_minus(
 }
 
 // hbms and cpbs in mass units, in one pass
-AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void
+PELE_SHARED_HOST_DEVICE void
 CKHBMS_CPBS(
   const amrex::Real T,
   const amrex::Real y[],
   amrex::Real& hbms,
   amrex::Real& cpbs)
+#if PELE_SHARED_BODY
 {
   CKHBMS_CPBS_minus<0>(T, y, hbms, cpbs);
 }
+#else
+  ;
+#endif
 
 // ubms and cvbs in mass units, in one pass
-AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void
+PELE_SHARED_HOST_DEVICE void
 CKUBMS_CVBS(
   const amrex::Real T,
   const amrex::Real y[],
   amrex::Real& ubms,
   amrex::Real& cvbs)
+#if PELE_SHARED_BODY
 {
   CKHBMS_CPBS_minus<1>(T, y, ubms, cvbs);
 }
+#else
+  ;
+#endif
 
 // get mixture entropy in molar units
 AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void
@@ -2157,8 +2227,8 @@ GET_T_GIVEN_EY(
   const int maxiter = 200;
   const amrex::Real tol = 1.e-6;
 #endif
-  const amrex::Real tmin = 300.0;  // max lower bound for thermo def
-  const amrex::Real tmax = 3500.0; // min upper bound for thermo def
+  const amrex::Real tmin = PELE_THERMO_TMIN;
+  const amrex::Real tmax = PELE_THERMO_TMAX;
   amrex::Real e1, eb, cv, dt;
   amrex::Real t1 = t;
   // the bounds are evaluated once the solution may lie outside
@@ -2228,8 +2298,8 @@ GET_T_GIVEN_HY(
   const int maxiter = 200;
   const amrex::Real tol = 1.e-6;
 #endif
-  const amrex::Real tmin = 300.0;  // max lower bound for thermo def
-  const amrex::Real tmax = 3500.0; // min upper bound for thermo def
+  const amrex::Real tmin = PELE_THERMO_TMIN;
+  const amrex::Real tmax = PELE_THERMO_TMAX;
   amrex::Real h1, hb, cp, dt;
   amrex::Real t1 = t;
   // the bounds are evaluated once the solution may lie outside
@@ -4381,11 +4451,12 @@ comp_qfqr(
                    : exp(-(g_RT[3] - g_RT[6] - g_RT[11] + g_RT_qss[3])));
 }
 
-AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void
+PELE_SHARED_HOST_DEVICE void
 productionRate(
   amrex::Real* AMREX_RESTRICT wdot,
   const amrex::Real* AMREX_RESTRICT sc,
   const amrex::Real T)
+#if PELE_SHARED_BODY
 {
   const amrex::Real invT = 1.0 / T;
   [[maybe_unused]] const amrex::Real logT = log(T);
@@ -5619,6 +5690,9 @@ productionRate(
     wdot[11] += qdot;
   }
 }
+#else
+  ;
+#endif
 
 // GPU version of productionRate: no more use of thermo namespace vectors
 AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void
@@ -7044,18 +7118,23 @@ CKCHRGMASS(amrex::Real zk[])
 }
 
 // compute an approx to the reaction Jacobian
-AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void
+PELE_SHARED_HOST_DEVICE
+void
 aJacobian_precond(
   amrex::Real* /*J*/,
   const amrex::Real* /*sc*/,
   const amrex::Real /*T*/,
   const int /*HP*/)
+#if PELE_SHARED_BODY
 {
 
   // Analytical Jacobian with QSSA is only supported with symbolic
   // implementation. Re-build in ceptr with -qsj flag.
   amrex::Abort();
 }
+#else
+  ;
+#endif
 
 // compute an approx to the reaction Jacobian (for preconditioning)
 AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void
@@ -7078,12 +7157,13 @@ DWDOT_SIMPLIFIED(
   }
 }
 
-AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void
+PELE_SHARED_HOST_DEVICE void
 aJacobian(
   amrex::Real* AMREX_RESTRICT J,
   amrex::Real* AMREX_RESTRICT sc,
   amrex::Real T,
   const int consP)
+#if PELE_SHARED_BODY
 {
 #if defined(PELE_COMPILE_AJACOBIAN) || !defined(AMREX_USE_HIP)
   const amrex::Real invT = 1.0 / T;
@@ -9884,6 +9964,28 @@ aJacobian(
     }
     eh_RT = &e_RT[0];
   }
+  // outside the fits' range, h or e as the EOS has them: extrapolated linearly
+  // from Tb, the nearest bound, with c(Tb)
+  const amrex::Real Tb =
+    T < amrex::Real(PELE_THERMO_TMIN)
+      ? amrex::Real(PELE_THERMO_TMIN)
+      : (T > amrex::Real(PELE_THERMO_TMAX) ? amrex::Real(PELE_THERMO_TMAX) : T);
+  if (Tb != T) {
+    if (consP == 1) {
+      cp_R(c_R, Tb);
+    } else {
+      cv_R(c_R, Tb);
+    }
+    speciesEnthalpy(e_RT, Tb);
+    // e/RT = h/RT - 1 for an ideal gas
+    const amrex::Real eh_shift =
+      consP == 1 ? amrex::Real(0.0) : amrex::Real(1.0);
+    for (int k = 0; k < 13; ++k) {
+      e_RT[k] = ((e_RT[k] - eh_shift) * Tb + c_R[k] * (T - Tb)) * invT;
+      dcRdT[k] = 0.0;
+    }
+    eh_RT = &e_RT[0];
+  }
 
   amrex::Real cmix = 0.0, ehmix = 0.0, dcmixdT = 0.0, dehmixdT = 0.0;
   for (int k = 0; k < 13; ++k) {
@@ -9912,6 +10014,9 @@ aJacobian(
   amrex::Abort();
 #endif
 }
+#else
+  ;
+#endif
 
 // compute the reaction Jacobian
 AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void
@@ -10064,8 +10169,10 @@ egtransetNLIN(int* NLIN)
 }
 
 // Poly fits for the viscosities, dim NO*KK
-AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void
+PELE_SHARED_HOST_DEVICE
+void
 egtransetCOFETA(amrex::Real* COFETA)
+#if PELE_SHARED_BODY
 {
   static constexpr amrex::Real fit[52] = {
     -1.36873857E+01, 9.35842797E-01,  -4.02427518E-02, 1.84930670E-03,
@@ -10085,10 +10192,15 @@ egtransetCOFETA(amrex::Real* COFETA)
     COFETA[i] = fit[i];
   }
 }
+#else
+  ;
+#endif
 
 // Poly fits for the conductivities, dim NO*KK
-AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void
+PELE_SHARED_HOST_DEVICE
+void
 egtransetCOFLAM(amrex::Real* COFLAM)
+#if PELE_SHARED_BODY
 {
   static constexpr amrex::Real fit[52] = {
     8.43271753E+00,  -1.66935217E-01, 7.99823241E-02,  -1.27814832E-03,
@@ -10108,10 +10220,15 @@ egtransetCOFLAM(amrex::Real* COFLAM)
     COFLAM[i] = fit[i];
   }
 }
+#else
+  ;
+#endif
 
 // Poly fits for the diffusion coefficients, dim NO*KK*KK
-AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void
+PELE_SHARED_HOST_DEVICE
+void
 egtransetCOFD(amrex::Real* COFD)
+#if PELE_SHARED_BODY
 {
   static constexpr amrex::Real fit[364] = {
     -1.01101572E+01, 2.09734978E+00, -6.15187222E-02, 2.84073834E-03,
@@ -10209,6 +10326,9 @@ egtransetCOFD(amrex::Real* COFD)
     COFD[i] = fit[i];
   }
 }
+#else
+  ;
+#endif
 
 // List of specs with small weight, dim NLITE
 AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void
@@ -10221,8 +10341,10 @@ egtransetKTDIF(int* KTDIF)
 }
 
 // Poly fits for thermal diff ratios, dim NO*NLITE*KK
-AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void
+PELE_SHARED_HOST_DEVICE
+void
 egtransetCOFTD(amrex::Real* COFTD)
+#if PELE_SHARED_BODY
 {
   static constexpr amrex::Real fit[104] = {
     0.00000000E+00,  0.00000000E+00,  0.00000000E+00,  0.00000000E+00,
@@ -10255,6 +10377,9 @@ egtransetCOFTD(amrex::Real* COFTD)
     COFTD[i] = fit[i];
   }
 }
+#else
+  ;
+#endif
 
 // compute the critical parameters for each species
 AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void
