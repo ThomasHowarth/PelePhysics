@@ -179,14 +179,15 @@ def generate_trans_routine_integer(fstream, nametab, expression):
     cw.writer(fstream, f"*{nametab[4]:s} = {expression:d};}}")
 
 
-def write_table(fstream, function, name, ctype, values, table="table"):
+def write_table(fstream, function, name, ctype, values, table="table", shared=False):
     """Write a function filling name with values, from a constexpr table.
 
     One array initialiser instead of one assignment per value: the same
     values, in far fewer lines. Reals print as %.8E, with -0 as 0 (its sign is
     rounding noise of the fits, and would move clang-format's column padding).
+    With shared, a function filling values is cw.SHARED.
     """
-    cw.writer(fstream, "AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE")
+    cw.writer(fstream, cw.SHARED if shared and values else cw.INLINE)
     if not values:
         cw.writer(fstream, f"void {function}({ctype}* /*{name}*/) {{}}")
         return
@@ -212,6 +213,7 @@ def write_fits(fstream, function, name, fits):
         "amrex::Real",
         [c for fit in fits for c in fit[::-1]],
         table=cw.FIT_TABLE,
+        shared=True,
     )
 
 

@@ -1,5 +1,6 @@
 """Generate C++ files for a mechanism."""
 
+import io
 import os
 import pathlib
 import shutil
@@ -278,7 +279,7 @@ class Converter:
 
     def writer(self):
         """Write out the C++ files."""
-        with open(self.hdrname, "w") as hdr, open(self.cppname, "w") as cpp:
+        with io.StringIO() as hdr, open(self.cppname, "w") as cpp:
             # This is for the cpp file
             cw.writer(cpp, self.mechanism_cpp_includes())
             cri.rmap(cpp, self.reaction_info)
@@ -551,6 +552,7 @@ class Converter:
             cgjs.emptygjs(hdr)
             cw.writer(hdr)
             cw.writer(hdr, "#endif")
+            self.hdrname.write_text(cw.share_bodies(hdr.getvalue()))
 
     def mechanism_cpp_includes(self):
         """Write the mechanism cpp includes."""
@@ -740,6 +742,8 @@ class Converter:
         cw.writer(fstream, "#include <algorithm>")
         cw.writer(fstream, "#include <cmath>")
         cw.writer(fstream, "#include <string>")
+        cw.writer(fstream)
+        cw.writer(fstream, '#include "SharedFunctions.H"')
         cw.writer(fstream)
         cw.writer(fstream, "/* Elements")
 

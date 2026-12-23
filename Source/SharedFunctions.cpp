@@ -1,10 +1,11 @@
-// The one copy of each shared function (SharedFunctions.H). Defined before
-// any include.
+// The one copy of each shared function (SharedFunctions.H): the mechanism's
+// (mechanism.H) and PelePhysics'. Defined before any include.
 #define PELE_SHARED_FUNCTIONS_SOURCE
 #include "SharedFunctions.H"
 
 #if PELE_USE_SHARED_FUNCTIONS
 
+#include "mechanism.H"
 #include "ReactorUtils.H"
 
 namespace pele::physics::reactions::utils {

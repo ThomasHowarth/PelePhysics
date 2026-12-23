@@ -15,11 +15,12 @@
 // Source/Make.package (unless PELE_SHARED_FUNCTIONS=FALSE) and
 // pele_physics_lib define it.
 //
-// To share a function, mark it PELE_SHARED_DEVICE (or PELE_SHARED_HOST_DEVICE)
-// in place of AMREX_GPU_DEVICE AMREX_FORCE_INLINE, give it its body only #if
-// PELE_SHARED_BODY (else ";"), include its header in SharedFunctions.cpp, and
-// instantiate there each version of a template its callers use. A version left
-// out shows as an undefined symbol when the GPU build links.
+// To share a function, mark it PELE_SHARED_DEVICE (PELE_SHARED_HOST_DEVICE,
+// which CEPTR writes for the mechanism's) in place of AMREX_GPU_DEVICE
+// AMREX_FORCE_INLINE, give it its body only #if PELE_SHARED_BODY (else ";"),
+// include its header in SharedFunctions.cpp, and instantiate there each
+// version of a template its callers use. A version left out shows as an
+// undefined symbol when the GPU build links.
 
 #if defined(PELE_BUILDS_SHARED_FUNCTIONS) && defined(AMREX_USE_GPU_RDC) && \
   (defined(AMREX_USE_CUDA) || defined(AMREX_USE_HIP))

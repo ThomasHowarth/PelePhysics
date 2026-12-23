@@ -1,5 +1,7 @@
 """Helper functions for printing."""
 
+import re
+
 
 def comment(string):
     """Comment a string."""
@@ -44,3 +46,56 @@ def copy_loop(fstream, n, assignments):
     for assignment in assignments:
         writer(fstream, assignment)
     writer(fstream, "}")
+
+
+# The qualifiers of the generated functions: inline, or SHARED, compiled once
+# in GPU builds with relocatable device code (Source/SharedFunctions.H).
+# share_bodies guards the bodies of the SHARED ones.
+INLINE = "AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE"
+SHARED = "PELE_SHARED_HOST_DEVICE"
+
+# What brackets are matched over: comments, literals (skipped) and brackets
+_TOKENS = re.compile(
+    r"//[^\n]*|/\*.*?\*/|\"(?:\\.|[^\"\\\n])*\"|'(?:\\.|[^'\\\n])*'|[{}()]",
+    re.DOTALL,
+)
+_CLOSING = {"(": ")", "{": "}"}
+_MARKED = re.compile(rf"^{SHARED}\b", re.MULTILINE)
+_BODY = re.compile(r"\s*\{")
+
+
+def _match(text, i):
+    """Return the index of the bracket closing the one at i."""
+    opening = text[i]
+    closing = _CLOSING[opening]
+    depth = 0
+    for tok in _TOKENS.finditer(text, i):
+        if tok[0] == opening:
+            depth += 1
+        elif tok[0] == closing:
+            depth -= 1
+            if depth == 0:
+                return tok.start()
+    raise ValueError(f"unmatched {opening} at {i}")
+
+
+def share_bodies(text):
+    """Give each function marked SHARED its body only #if PELE_SHARED_BODY.
+
+    Elsewhere the function is only declared: its callers call the copy that
+    SharedFunctions.cpp compiles. The qualifier begins its line, where the
+    writers put it.
+    """
+    out = []
+    start = 0
+    while (m := _MARKED.search(text, start)) is not None:
+        p = _match(text, text.index("(", m.start()))
+        body = _BODY.match(text, p + 1)
+        assert body, f"{SHARED} without a body: {text[m.start() : p + 1]}"
+        b = body.end() - 1
+        e = _match(text, b)
+        out.append(text[start : p + 1])
+        out.append(f"\n#if PELE_SHARED_BODY\n{text[b : e + 1]}\n#else\n;\n#endif\n")
+        start = e + 1
+    out.append(text[start:])
+    return "".join(out)
