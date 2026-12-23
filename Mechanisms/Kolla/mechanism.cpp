@@ -1,3 +1,4 @@
+#define PELE_MECHANISM_SOURCE
 #include "mechanism.H"
 #include <AMReX_Array.H>
 const int rmap[NUM_REACTIONS] = {8,  15, 21, 4,  5,  6,  7,  25, 0,  1,

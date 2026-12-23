@@ -1,3 +1,4 @@
+#define PELE_MECHANISM_SOURCE
 #include "mechanism.H"
 #include <AMReX_Array.H>
 
