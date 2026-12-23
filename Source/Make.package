@@ -1,1 +1,9 @@
 CEXE_headers += PelePhysics.H PhysicsConstants.H PelePhysicsConstraints.H
+CEXE_sources += SharedFunctions.cpp
+CEXE_headers += SharedFunctions.H
+# GNU Make compiles SharedFunctions.cpp, and every file with relocatable
+# device code where AMReX uses it: share the functions (SharedFunctions.H).
+# PELE_SHARED_FUNCTIONS=FALSE keeps them inline, as before.
+ifneq ($(PELE_SHARED_FUNCTIONS),FALSE)
+  DEFINES += -DPELE_BUILDS_SHARED_FUNCTIONS
+endif

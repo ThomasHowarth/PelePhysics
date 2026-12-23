@@ -150,6 +150,13 @@ function(pele_physics_lib target)
 
   add_library(${target} OBJECT)
   set(dirs ${src} ${src}/Eos ${pp}/Mechanisms)
+  # Source's own sources: SharedFunctions.cpp, which the functions shared
+  # between files need (Source/SharedFunctions.H). They are shared only with
+  # relocatable device code, which setup_target_for_cuda_compilation (CUDA)
+  # and AMReX's interface flags (HIP) give every file of the library.
+  _pele_make_package(s ${src})
+  target_sources(${target} PRIVATE ${s})
+  list(APPEND defs PELE_BUILDS_SHARED_FUNCTIONS)
   foreach(p IN LISTS packages)
     _pele_make_package(s ${src}/${p})
     target_sources(${target} PRIVATE ${s})

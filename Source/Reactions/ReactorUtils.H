@@ -6,6 +6,7 @@
 #include "mechanism.H"
 #include "PelePhysics.H"
 #include "ReactorTypes.H"
+#include "SharedFunctions.H"
 #include "AMReX_Sundials.H"
 
 #include <arkode/arkode_arkstep.h>
@@ -361,8 +362,10 @@ public:
   }
 };
 
+// Compiled once, in GPU builds with relocatable device code
+// (SharedFunctions.H)
 template <typename OrderType>
-AMREX_GPU_DEVICE AMREX_FORCE_INLINE void
+PELE_SHARED_DEVICE void
 fKernelSpec(
   const int icell,
   const int ncells,
@@ -375,6 +378,7 @@ fKernelSpec(
   const amrex::Real* rYs,
   const pele::physics::eos::EosParm<pele::physics::PhysicsType::eos_type>*
     eosparm = nullptr)
+#if PELE_SHARED_BODY
 {
   auto eos = pele::physics::PhysicsType::eos(eosparm);
   amrex::Real rho_pt = 0.0, rho_pt_inv = 0.0;
@@ -419,6 +423,9 @@ fKernelSpec(
   ydot_d[vec_index<OrderType>(NUM_SPECIES, icell, ncells)] =
     rhoesrc * (rho_pt_inv / Cv_pt);
 }
+#else
+  ;
+#endif
 
 #ifdef AMREX_USE_GPU
 N_Vector
