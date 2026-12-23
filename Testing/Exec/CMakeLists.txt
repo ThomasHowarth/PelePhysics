@@ -325,7 +325,8 @@ if(PELE_DIM EQUAL 2 AND AMReX_GPU_BACKEND STREQUAL "NONE")
   set_target_properties(Jacobian PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/Jacobian PELE_TEST_DIR Jacobian
     PELE_TEST_AREAS ceptr)
-  target_include_directories(Jacobian SYSTEM PRIVATE ${mech})
+  # Source: SharedFunctions.H, which mechanism.H includes
+  target_include_directories(Jacobian SYSTEM PRIVATE ${mech} ${CMAKE_CURRENT_SOURCE_DIR}/../../Source)
   target_link_libraries(Jacobian PRIVATE AMReX::amrex)
   _pele_run_dir(run Jacobian Jacobian)
   pele_add_test(NAME Jacobian COMMAND $<TARGET_FILE:Jacobian> WORKING_DIRECTORY ${run}
