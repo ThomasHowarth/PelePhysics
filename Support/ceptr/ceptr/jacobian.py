@@ -47,7 +47,7 @@ def ajac(
         cw.writer(fstream, cw.comment("compute an approx to the reaction Jacobian"))
     else:
         cw.writer(fstream, cw.comment("compute the reaction Jacobian"))
-    cw.writer(fstream, "AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE")
+    cw.writer(fstream, cw.SHARED)
     function = "aJacobian_precond" if precond else "aJacobian"
     flag = "HP" if precond else "consP"
     if n_reactions > 0 and not stub:
@@ -364,7 +364,7 @@ def ajac_symbolic(
     # main
     cw.writer(
         fstream,
-        "AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void "
+        f"{cw.SHARED} void "
         " aJacobian(amrex::Real * AMREX_RESTRICT J,"
         " amrex::Real * AMREX_RESTRICT sc, amrex::Real T, const int consP)",
     )

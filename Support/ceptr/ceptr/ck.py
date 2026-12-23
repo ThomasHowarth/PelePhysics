@@ -198,7 +198,7 @@ def write_mass_mean(fstream, name, base, shift, out, comment):
     cw.writer(fstream, cw.comment(comment))
     cw.writer(
         fstream,
-        f"AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void {name}"
+        f"{cw.SHARED} void {name}"
         + cc.sym
         + f"(const amrex::Real T, const amrex::Real y[], amrex::Real& {out})",
     )
@@ -2312,7 +2312,7 @@ def write_mean_and_heat_capacity(fstream, fname, shift, mean_out, cap_out):
     )
     cw.writer(
         fstream,
-        f"AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void {fname}"
+        f"{cw.SHARED} void {fname}"
         + cc.sym
         + "(const amrex::Real T, const amrex::Real y[],"
         f" amrex::Real& {mean_out}, amrex::Real& {cap_out})",

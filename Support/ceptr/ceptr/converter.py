@@ -555,10 +555,18 @@ class Converter:
             cgjs.emptygjs(hdr)
             cw.writer(hdr)
             cw.writer(hdr, "#endif")
+        with open(self.hdrname) as hdr:
+            text = hdr.read()
+        with open(self.hdrname, "w") as hdr:
+            hdr.write(cw.share_bodies(text))
 
     def mechanism_cpp_includes(self):
         """Write the mechanism cpp includes."""
-        return '#include "mechanism.H"\n#include <AMReX_Array.H>'
+        # the file that compiles the functions marked cw.SHARED
+        return (
+            "#define PELE_MECHANISM_SOURCE\n"
+            '#include "mechanism.H"\n#include <AMReX_Array.H>'
+        )
 
     def formatter(self):
         """Format with clang-format."""
@@ -744,6 +752,26 @@ class Converter:
         cw.writer(fstream, "#include <algorithm>")
         cw.writer(fstream, "#include <cmath>")
         cw.writer(fstream, "#include <string>")
+        cw.writer(fstream)
+        cw.writer(
+            fstream,
+            cw.comment(
+                f"{cw.SHARED}: compiled once, in mechanism.cpp, in GPU builds with"
+            ),
+        )
+        cw.writer(
+            fstream,
+            cw.comment("relocatable device code (SharedFunctions.H); otherwise inline"),
+        )
+        cw.writer(fstream, '#if __has_include("SharedFunctions.H")')
+        cw.writer(fstream, '#include "SharedFunctions.H"')
+        cw.writer(fstream, "#endif")
+        cw.writer(fstream, f"#ifndef {cw.SHARED}")
+        cw.writer(
+            fstream, f"#define {cw.SHARED} AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE"
+        )
+        cw.writer(fstream, "#define PELE_MECH_BODY 1")
+        cw.writer(fstream, "#endif")
         cw.writer(fstream)
         cw.writer(fstream, "/* Elements")
 

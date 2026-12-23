@@ -222,9 +222,11 @@ def generate_thermo_routine(
     if not inline:
         if shift:
             cw.writer(fstream, "template <int Shift>")
+        # the templates are compiled only in the functions shared from them
+        qualifier = "AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE" if shift else cw.SHARED
         cw.writer(
             fstream,
-            "AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void"
+            f"{qualifier} void"
             f" {name}{'_minus' if shift else ''}(amrex::Real"
             " * species, const amrex::Real T)",
         )
@@ -371,8 +373,7 @@ def write_minus(fstream, name, base, shift):
     """Write name as base_minus<shift> (see generate_thermo_routine)."""
     cw.writer(
         fstream,
-        f"AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void {name}(amrex::Real"
-        " * species, const amrex::Real T)",
+        f"{cw.SHARED} void {name}(amrex::Real * species, const amrex::Real T)",
     )
     cw.writer(fstream, "{")
     cw.writer(fstream, f"{base}_minus<{shift}>(species, T);")
