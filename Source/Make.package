@@ -1,1 +1,8 @@
 CEXE_headers += PelePhysics.H PhysicsConstants.H PelePhysicsConstraints.H
+CEXE_sources += SharedFunctions.cpp
+CEXE_headers += SharedFunctions.H
+# Large functions compiled once (SharedFunctions.H); PELE_SHARED_FUNCTIONS=FALSE
+# keeps them inline
+ifneq ($(PELE_SHARED_FUNCTIONS),FALSE)
+  DEFINES += -DPELE_BUILDS_SHARED_FUNCTIONS
+endif
