@@ -2,9 +2,8 @@
 
 namespace pele::physics::reactions::cvode {
 #ifdef AMREX_USE_GPU
-// cuSparse_simplified_AJacobian (cuSolver's batched QR), which needs YCOrder:
-// its kernels, which inline the mechanism's Jacobian, are not compiled
-// otherwise
+// cuSparse_simplified_AJacobian (cuSolver's batched QR): YCOrder only
+// (ReactorCvodeUtils.H)
 #if defined(AMREX_USE_CUDA) && defined(PELE_CVODE_FORCE_YCORDER)
 int
 Precond(

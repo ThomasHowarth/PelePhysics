@@ -24,8 +24,7 @@ cJac(
   auto react_type = udata->reactor_type;
 
   if (solveType == sparseDirect) {
-    // cuSolver's batched QR, which needs YCOrder: its kernel, which inlines
-    // the mechanism's Jacobian, is not compiled otherwise
+    // cuSolver's batched QR: YCOrder only (ReactorCvodeUtils.H)
 #if defined(AMREX_USE_CUDA) && defined(PELE_CVODE_FORCE_YCORDER)
     amrex::Real* yvec_d = N_VGetDeviceArrayPointer(y_in);
     amrex::Real* Jdata = SUNMatrix_cuSparse_Data(J);

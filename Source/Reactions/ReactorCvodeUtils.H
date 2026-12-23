@@ -4,8 +4,10 @@
 // CYOrder is faster on GPUs, but only works for cvode.solve_type=GMRES.
 // We default to CYOrder in the specific case below,
 // while defining PELE_CVODE_FORCE_YCORDER enables more solvers but less GMRES
-// performance. Here, so that every CVODE file sees it (the solvers' kernels
-// are compiled only with YCOrder); it may also be given on the command line.
+// performance. The sparse direct (cuSolver) and cuSparse preconditioner
+// kernels, which inline the mechanism's Jacobian, are compiled only with
+// YCOrder. Here, so that every CVODE file sees it; it may also be given on
+// the command line.
 #if (!defined(AMREX_USE_GPU) || defined(PELE_USE_MAGMA)) && \
   !defined(PELE_CVODE_FORCE_YCORDER)
 #define PELE_CVODE_FORCE_YCORDER

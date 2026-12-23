@@ -32,10 +32,14 @@ get_rho_and_massfracs(
   }
 }
 
-// Out of line: it holds the mechanism's dense Jacobian and two
+// Out of line on GPUs: it holds the mechanism's dense Jacobian and two
 // productionRate calls, which both react() kernels would otherwise inline,
-// each its own copy (ReactorRodas does the same for its RHS and Jacobian)
+// each its own copy. Inline on CPUs, as before.
+#ifdef AMREX_USE_GPU
 AMREX_GPU_DEVICE AMREX_NO_INLINE void
+#else
+AMREX_GPU_DEVICE AMREX_FORCE_INLINE void
+#endif
 get_bdf_matrix_and_rhs(
   amrex::Real soln[NUM_SPECIES + 1],
   amrex::Real soln_n[NUM_SPECIES + 1],
