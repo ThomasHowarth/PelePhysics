@@ -18,6 +18,50 @@ def write_internal_energy_from_enthalpy(fstream, n_species):
     cw.writer(fstream, "}")
 
 
+def write_extrapolated_thermo(fstream, n_species):
+    """Write c_R, dcRdT and eh_RT outside the fits' range, as the EOS has them.
+
+    Outside [PELE_THERMO_TMIN, PELE_THERMO_TMAX] the EOS (GET_T_GIVEN_EY and
+    _HY) and so the right-hand side extrapolate h or e linearly in T from Tb,
+    the nearest bound: c is c(Tb), dc/dT is 0, and e/RT (h/RT) is
+    (e(Tb)/RTb) Tb/T + c(Tb)/R (T - Tb)/T, written into e_RT (which consP
+    leaves unused). Within the range nothing changes.
+    """
+    cw.writer(
+        fstream,
+        cw.comment(
+            "outside the fits' range, h or e as the EOS has them: extrapolated"
+            " linearly from Tb, the nearest bound, with c(Tb)"
+        ),
+    )
+    cw.writer(
+        fstream,
+        "const amrex::Real Tb = T < amrex::Real(PELE_THERMO_TMIN) ?"
+        " amrex::Real(PELE_THERMO_TMIN) : (T > amrex::Real(PELE_THERMO_TMAX) ?"
+        " amrex::Real(PELE_THERMO_TMAX) : T);",
+    )
+    cw.writer(fstream, "if (Tb != T) {")
+    cw.writer(fstream, "if (consP == 1) {")
+    cw.writer(fstream, "cp_R(c_R, Tb);")
+    cw.writer(fstream, "} else {")
+    cw.writer(fstream, "cv_R(c_R, Tb);")
+    cw.writer(fstream, "}")
+    cw.writer(fstream, "speciesEnthalpy(e_RT, Tb);")
+    cw.writer(fstream, cw.comment("e/RT = h/RT - 1 for an ideal gas"))
+    cw.writer(
+        fstream,
+        "const amrex::Real eh_shift = consP == 1 ? amrex::Real(0.0) : amrex::Real(1.0);",
+    )
+    cw.writer(fstream, f"for (int k = 0; k < {n_species}; ++k) {{")
+    cw.writer(
+        fstream, "e_RT[k] = ((e_RT[k] - eh_shift) * Tb + c_R[k] * (T - Tb)) * invT;"
+    )
+    cw.writer(fstream, "dcRdT[k] = 0.0;")
+    cw.writer(fstream, "}")
+    cw.writer(fstream, "eh_RT = &e_RT[0];")
+    cw.writer(fstream, "}")
+
+
 def ajac(
     fstream,
     mechanism,
@@ -296,6 +340,7 @@ def write_ajac_template(fstream, mechanism, species_info, reaction_info, syms=No
     cw.writer(fstream, "eh_RT = &e_RT[0];")
 
     cw.writer(fstream, "}")
+    write_extrapolated_thermo(fstream, n_species)
 
     cw.writer(fstream)
 
@@ -556,6 +601,7 @@ def ajac_symbolic(
     cw.writer(fstream, "eh_RT = &e_RT[0];")
 
     cw.writer(fstream, "}")
+    write_extrapolated_thermo(fstream, n_species)
 
     cw.writer(fstream)
 
